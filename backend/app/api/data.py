@@ -1,3 +1,4 @@
+from pydantic import BaseModel
 """
 Data API endpoints for market data fetching and management
 """
@@ -486,6 +487,39 @@ async def clear_cache(
     except Exception:
         logger.error("Market data cache clear failed")
         raise HTTPException(status_code=500, detail="Failed to clear cache")
+
+
+
+class LakeSyncRequest(BaseModel):
+    profile: str = "core_longterm"
+    concurrency: int = 4
+
+
+@router.get("/lake/health")
+async def get_lake_health():
+    """Return live Data Lake availability, contract version, and per-dataset freshness."""
+    from app.services.market_data_gateway import MarketDataGateway
+
+    return await MarketDataGateway.lake_health()
+
+
+@router.post("/sync")
+async def trigger_lake_sync(payload: Optional[LakeSyncRequest] = None):
+    """Trigger an atomic SHA-256 delta sync of the local bfinance Data Lake."""
+    from app.services.market_data_gateway import MarketDataGateway
+
+    req = payload or LakeSyncRequest()
+    if req.profile not in ("core_longterm", "core_no_fo", "full"):
+        raise HTTPException(status_code=400, detail=f"Invalid sync profile: {req.profile!r}")
+    try:
+        return await MarketDataGateway.sync_lake(
+            profile=req.profile,
+            concurrency=max(1, min(int(req.concurrency), 8)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Lake sync failed: {exc}")
 
 
 @router.get("/{ticker}", response_model=StockTimeseriesResponse)

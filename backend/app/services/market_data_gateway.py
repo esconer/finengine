@@ -1,0 +1,533 @@
+"""Unified MarketDataGateway facade over bfinance v3 (LakeClient, bf.policy, Ticker.profile).
+
+Provides:
+- Zero-network Lake health inspection & atomic delta sync (`lake_health`, `sync_lake`)
+- Task-safe per-call `bf.policy(...)` isolation + public `Ticker.profile` access
+- Nifty 50 TRI index history & Nifty 1D Rate risk-free rate from Lake
+- Real AMFI Mutual Fund search, NAV history, and quantitative risk/return metrics
+- Real NSE Derivatives / F&O summary (Option Chain, PCR, Max Pain, Continuous Futures, Participant OI, Ban List)
+- Real NSE FII/DII flows & delivery data directly from Lake
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from datetime import date, timedelta
+from typing import Any, Dict, List, Optional
+
+import bfinance as bf
+import numpy as np
+import pandas as pd
+
+logger = logging.getLogger(__name__)
+
+
+def _safe_float(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_str(val: Any) -> Optional[str]:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return None
+    s = str(val).strip()
+    return s if s and s.upper() not in ("NAN", "NONE", "NAT") else None
+
+
+def _compute_max_pain(option_chain: List[Dict[str, Any]]) -> Optional[float]:
+    """Compute exact option max-pain strike from CE/PE open interest."""
+    strikes = sorted({row["strike"] for row in option_chain if row.get("strike") is not None})
+    if not strikes:
+        return None
+    calls = [(r["strike"], r["open_interest"] or 0.0) for r in option_chain if r.get("option_type") == "CE"]
+    puts = [(r["strike"], r["open_interest"] or 0.0) for r in option_chain if r.get("option_type") == "PE"]
+    if not calls and not puts:
+        return None
+
+    best_strike: Optional[float] = None
+    best_pain: Optional[float] = None
+    for s in strikes:
+        pain = 0.0
+        for k, oi in calls:
+            if s > k:
+                pain += (s - k) * oi
+        for k, oi in puts:
+            if s < k:
+                pain += (k - s) * oi
+        if best_pain is None or pain < best_pain:
+            best_pain = pain
+            best_strike = float(s)
+    return best_strike
+
+
+class MarketDataGateway:
+    """Thin async gateway delegating Indian market reads to bfinance v3 LakeClient & live APIs."""
+
+    @staticmethod
+    def _lake():
+        from bfinance.lake.client import default_lake
+
+        return default_lake()
+
+    @classmethod
+    def get_profile_sync(
+        cls,
+        ticker: str,
+        *,
+        force_refresh: bool = False,
+        policy: str = "lake_first",
+        ticker_obj: Any = None,
+    ) -> Any:
+        """Fetch company profile via public Ticker.profile / get_profile() inside bf.policy().
+
+        Preserves compatibility if a unit test injected a mock Ticker defining only `_ensure_profile`.
+        """
+        with bf.policy(policy):  # type: ignore[arg-type]
+            t = ticker_obj if ticker_obj is not None else bf.Ticker(ticker)
+            if type(t).__module__.startswith("bfinance."):
+                return t.get_profile(force_refresh=force_refresh) if force_refresh else t.profile
+            # Legacy test doubles may only stub `_ensure_profile` or monkeypatch bf.Ticker to a callable
+            if hasattr(t, "get_profile") and callable(t.get_profile) and force_refresh:
+                return t.get_profile(force_refresh=True)
+            if hasattr(t, "profile") and not hasattr(t, "_ensure_profile"):
+                return t.profile
+            if hasattr(t, "_ensure_profile") and callable(t._ensure_profile):
+                if force_refresh:
+                    try:
+                        return t._ensure_profile(force_refresh=True)
+                    except TypeError:
+                        return t._ensure_profile()
+                return t._ensure_profile()
+            return t.profile
+
+    @classmethod
+    async def lake_health(cls) -> Dict[str, Any]:
+        """Return structured Data Lake health & per-dataset freshness matching frontend contract."""
+        cfg = bf.get_config()
+        try:
+            raw = await asyncio.to_thread(cls._lake().health)
+        except Exception as exc:
+            logger.warning("Lake health check failed: %s", exc)
+            return {
+                "data_status": "unavailable",
+                "has_local": False,
+                "lake_dir": str(cfg.lake_dir) if cfg.lake_dir else None,
+                "lake_url": cfg.lake_url,
+                "policy": cfg.policy,
+                "contract_version": None,
+                "parquet_files": 0,
+                "as_of": None,
+                "datasets": {},
+            }
+
+        has_local = bool(raw.get("has_local", raw.get("mode") == "local" or bool(raw.get("parquet_files", 0))))
+        parquet_files = int(raw.get("parquet_files", 0) or 0)
+        latest_dates: Dict[str, Any] = raw.get("latest_dates") or {}
+        datasets: Dict[str, Dict[str, Any]] = {}
+        newest_date: Optional[str] = None
+        for rel_path, dt_val in sorted(latest_dates.items()):
+            dt_str = _safe_str(dt_val)
+            datasets[rel_path] = {
+                "latest_date": dt_str,
+                "status": "available" if dt_str else "partial",
+            }
+            if dt_str and (newest_date is None or dt_str > newest_date):
+                newest_date = dt_str
+
+        if has_local and parquet_files > 0:
+            data_status = "available"
+        elif raw.get("lake_url"):
+            data_status = "partial"
+        else:
+            data_status = "unavailable"
+
+        return {
+            "data_status": data_status,
+            "has_local": has_local,
+            "lake_dir": raw.get("lake_dir") or (str(cfg.lake_dir) if cfg.lake_dir else None),
+            "lake_url": raw.get("lake_url") or cfg.lake_url,
+            "policy": raw.get("policy") or cfg.policy,
+            "contract_version": _safe_str(raw.get("contract_version")),
+            "parquet_files": parquet_files,
+            "as_of": newest_date or _safe_str(raw.get("generated_at")),
+            "datasets": datasets,
+        }
+
+    @classmethod
+    async def sync_lake(
+        cls,
+        *,
+        profile: str = "core_longterm",
+        concurrency: int = 4,
+    ) -> Dict[str, Any]:
+        """Run atomic delta sync via bfinance v3 LakeClient."""
+        lake = cls._lake()
+        res = await lake.sync_async(profile=profile, concurrency=concurrency)  # type: ignore[arg-type]
+        return {
+            "status": "ok",
+            "profile": str(res.get("profile", profile)),
+            "downloaded": int(res.get("downloaded", 0)),
+            "up_to_date_skipped": int(res.get("up_to_date_skipped", 0)),
+            "total_in_manifest": int(res.get("total_in_manifest", 0)),
+            "contract_version": str(res.get("contract_version", "1.0.0")),
+        }
+
+    @classmethod
+    async def get_index_history(
+        cls,
+        index_name: str = "NIFTY 50",
+        *,
+        start: Optional[date] = None,
+        end: Optional[date] = None,
+    ) -> pd.DataFrame:
+        lake = cls._lake()
+        if not lake.has_local:
+            return pd.DataFrame()
+        return await asyncio.to_thread(lake.index_history, index_name, start=start, end=end)
+
+    @classmethod
+    async def get_latest_risk_free_rate(cls) -> Optional[float]:
+        """Return latest annualized Nifty 1D Rate from Lake (as decimal, e.g. 0.065), or None."""
+        lake = cls._lake()
+        if not lake.has_local:
+            return None
+        try:
+            factors = await asyncio.to_thread(lake.factor_returns)
+            if not factors.empty and "RF" in factors.columns:
+                rf_daily = pd.to_numeric(factors["RF"], errors="coerce").dropna()
+                if not rf_daily.empty:
+                    ann = float(rf_daily.iloc[-1]) * 252.0
+                    if math.isfinite(ann) and 0.0 <= ann <= 0.30:
+                        return round(ann, 6)
+        except Exception as exc:
+            logger.debug("Lake factor_returns RF lookup failed: %s", exc)
+        return None
+
+    @classmethod
+    async def get_fii_dii_flows(cls, *, lookback_days: int = 30) -> pd.DataFrame:
+        lake = cls._lake()
+        if not lake.has_local:
+            return pd.DataFrame()
+        start = date.today() - timedelta(days=max(lookback_days * 2, 45))
+        return await asyncio.to_thread(lake.fii_dii_flows, start=start)
+
+    @classmethod
+    async def search_mutual_funds(
+        cls,
+        *,
+        q: Optional[str] = None,
+        category: Optional[str] = None,
+        amc: Optional[str] = None,
+        limit: int = 50,
+    ) -> Dict[str, Any]:
+        lake = cls._lake()
+        if not lake.has_local and not lake.lake_url:
+            return {"data_status": "unavailable", "as_of": None, "count": 0, "schemes": []}
+        try:
+            df = await asyncio.to_thread(
+                lake.mutual_funds, search=q, category=category, amc=amc, limit=limit
+            )
+        except Exception as exc:
+            logger.warning("Mutual funds search failed: %s", exc)
+            return {"data_status": "unavailable", "as_of": None, "count": 0, "schemes": []}
+
+        if df is None or df.empty:
+            return {
+                "data_status": "available" if lake.has_local else "unavailable",
+                "as_of": None,
+                "count": 0,
+                "schemes": [],
+            }
+
+        schemes: List[Dict[str, Any]] = []
+        latest_as_of: Optional[str] = None
+        for r in df.to_dict("records"):
+            code = _safe_str(r.get("SchemeCode") or r.get("scheme_code") or r.get("Code"))
+            name = _safe_str(r.get("SchemeName") or r.get("scheme_name") or r.get("Name"))
+            if not code or not name:
+                continue
+            nav_dt = _safe_str(r.get("Date") or r.get("NAVDate") or r.get("nav_date"))
+            if nav_dt and (latest_as_of is None or nav_dt > latest_as_of):
+                latest_as_of = nav_dt
+            schemes.append(
+                {
+                    "scheme_code": code,
+                    "scheme_name": name,
+                    "amc": _safe_str(r.get("AMC") or r.get("FundHouse") or r.get("amc")),
+                    "category": _safe_str(r.get("Category") or r.get("SchemeCategory") or r.get("category")),
+                    "nav": _safe_float(r.get("NAV") if "NAV" in r else r.get("nav")),
+                    "nav_date": nav_dt,
+                }
+            )
+        return {
+            "data_status": "available",
+            "as_of": latest_as_of,
+            "count": len(schemes),
+            "schemes": schemes,
+        }
+
+    @classmethod
+    async def get_mutual_fund_detail(cls, scheme_code: str, *, days: int = 365) -> Dict[str, Any]:
+        lake = cls._lake()
+        if not lake.has_local and not lake.lake_url:
+            return {
+                "data_status": "unavailable",
+                "scheme_code": str(scheme_code),
+                "scheme_name": None,
+                "latest_nav": None,
+                "latest_date": None,
+                "return_1y_pct": None,
+                "annualized_vol_pct": None,
+                "max_drawdown_pct": None,
+                "history": [],
+            }
+
+        start_dt = date.today() - timedelta(days=max(int(days), 30))
+        try:
+            df = await asyncio.to_thread(lake.mutual_fund, scheme_code, start=start_dt)
+        except Exception as exc:
+            logger.warning("Mutual fund detail failed for %s: %s", scheme_code, exc)
+            df = pd.DataFrame()
+
+        if df is None or df.empty:
+            return {
+                "data_status": "unavailable",
+                "scheme_code": str(scheme_code),
+                "scheme_name": None,
+                "latest_nav": None,
+                "latest_date": None,
+                "return_1y_pct": None,
+                "annualized_vol_pct": None,
+                "max_drawdown_pct": None,
+                "history": [],
+            }
+
+        nav_col = next((c for c in ("NAV", "nav", "Close") if c in df.columns), None)
+        if nav_col is None:
+            return {
+                "data_status": "unavailable",
+                "scheme_code": str(scheme_code),
+                "scheme_name": None,
+                "latest_nav": None,
+                "latest_date": None,
+                "return_1y_pct": None,
+                "annualized_vol_pct": None,
+                "max_drawdown_pct": None,
+                "history": [],
+            }
+
+        work = df.copy()
+        if isinstance(work.index, pd.DatetimeIndex):
+            dates = work.index
+        elif "Date" in work.columns:
+            dates = pd.to_datetime(work["Date"], errors="coerce")
+        else:
+            dates = pd.DatetimeIndex([])
+
+        navs = pd.to_numeric(work[nav_col], errors="coerce")
+        valid = pd.DataFrame({"date": dates, "nav": navs}).dropna().sort_values("date")
+        if valid.empty:
+            return {
+                "data_status": "unavailable",
+                "scheme_code": str(scheme_code),
+                "scheme_name": None,
+                "latest_nav": None,
+                "latest_date": None,
+                "return_1y_pct": None,
+                "annualized_vol_pct": None,
+                "max_drawdown_pct": None,
+                "history": [],
+            }
+
+        scheme_name = None
+        for col in ("SchemeName", "scheme_name", "Name"):
+            if col in work.columns:
+                scheme_name = _safe_str(work[col].dropna().iloc[-1]) if not work[col].dropna().empty else None
+                if scheme_name:
+                    break
+
+        nav_arr = valid["nav"].to_numpy(dtype=float)
+        latest_nav = _safe_float(nav_arr[-1])
+        latest_date = pd.Timestamp(valid["date"].iloc[-1]).strftime("%Y-%m-%d")
+
+        return_1y_pct: Optional[float] = None
+        if len(nav_arr) >= 2 and nav_arr[0] > 0:
+            return_1y_pct = round(((nav_arr[-1] / nav_arr[0]) - 1.0) * 100.0, 2)
+
+        annualized_vol_pct: Optional[float] = None
+        max_drawdown_pct: Optional[float] = None
+        if len(nav_arr) >= 20:
+            rets = np.diff(nav_arr) / nav_arr[:-1]
+            rets = rets[np.isfinite(rets)]
+            if len(rets) >= 19:
+                vol = float(np.std(rets, ddof=1) * math.sqrt(252.0) * 100.0)
+                if math.isfinite(vol):
+                    annualized_vol_pct = round(vol, 2)
+            running_max = np.maximum.accumulate(nav_arr)
+            dd = (nav_arr / running_max) - 1.0
+            mdd = float(np.min(dd) * 100.0)
+            if math.isfinite(mdd):
+                max_drawdown_pct = round(mdd, 2)
+
+        history = [
+            {"date": pd.Timestamp(r["date"]).strftime("%Y-%m-%d"), "nav": round(float(r["nav"]), 4)}
+            for r in valid.to_dict("records")
+        ]
+        return {
+            "data_status": "available",
+            "scheme_code": str(scheme_code),
+            "scheme_name": scheme_name,
+            "latest_nav": latest_nav,
+            "latest_date": latest_date,
+            "return_1y_pct": return_1y_pct,
+            "annualized_vol_pct": annualized_vol_pct,
+            "max_drawdown_pct": max_drawdown_pct,
+            "history": history,
+        }
+
+    @classmethod
+    async def get_derivatives_summary(cls, symbol: str = "NIFTY") -> Dict[str, Any]:
+        lake = cls._lake()
+        clean_sym = symbol.strip().upper().replace(".NS", "").replace(".BO", "")
+        empty = {
+            "data_status": "unavailable",
+            "symbol": clean_sym,
+            "as_of": None,
+            "pcr_oi": None,
+            "total_call_oi": None,
+            "total_put_oi": None,
+            "max_pain_strike": None,
+            "expiries": [],
+            "fo_ban_list": [],
+            "option_chain": [],
+            "futures": [],
+            "participant_oi": [],
+        }
+        if not lake.has_local and not lake.lake_url:
+            return empty
+
+        oc_df, fut_df, poi_df, ban_df = await asyncio.gather(
+            asyncio.to_thread(lake.option_chain, clean_sym),
+            asyncio.to_thread(lake.continuous_futures, clean_sym, contract=1, start=date.today() - timedelta(days=90)),
+            asyncio.to_thread(lake.participant_oi, start=date.today() - timedelta(days=30)),
+            asyncio.to_thread(lake.fo_ban_list),
+            return_exceptions=True,
+        )
+        oc_df = oc_df if isinstance(oc_df, pd.DataFrame) else pd.DataFrame()
+        fut_df = fut_df if isinstance(fut_df, pd.DataFrame) else pd.DataFrame()
+        poi_df = poi_df if isinstance(poi_df, pd.DataFrame) else pd.DataFrame()
+        ban_df = ban_df if isinstance(ban_df, pd.DataFrame) else pd.DataFrame()
+
+        option_chain: List[Dict[str, Any]] = []
+        expiries_set: set[str] = set()
+        as_of: Optional[str] = None
+        total_call_oi = 0.0
+        total_put_oi = 0.0
+        has_oi = False
+
+        if not oc_df.empty:
+            if "Date" in oc_df.columns:
+                max_dt = pd.to_datetime(oc_df["Date"], errors="coerce").max()
+                if pd.notna(max_dt):
+                    as_of = pd.Timestamp(max_dt).strftime("%Y-%m-%d")
+            for r in oc_df.to_dict("records"):
+                opt_type = _safe_str(r.get("OptionType") or r.get("option_type"))
+                if opt_type not in ("CE", "PE"):
+                    continue
+                strike = _safe_float(r.get("StrikePrice") if "StrikePrice" in r else r.get("Strike"))
+                exp = _safe_str(r.get("ExpiryDate") or r.get("expiry"))
+                if strike is None or exp is None:
+                    continue
+                exp_norm = pd.Timestamp(exp).strftime("%Y-%m-%d") if len(exp) >= 8 else exp
+                expiries_set.add(exp_norm)
+                oi = _safe_float(r.get("OpenInterest") if "OpenInterest" in r else r.get("OI"))
+                if oi is not None:
+                    has_oi = True
+                    if opt_type == "CE":
+                        total_call_oi += oi
+                    else:
+                        total_put_oi += oi
+                option_chain.append(
+                    {
+                        "strike": strike,
+                        "option_type": opt_type,
+                        "expiry": exp_norm,
+                        "close": _safe_float(r.get("Close")),
+                        "open_interest": oi,
+                        "volume": _safe_float(r.get("Volume") if "Volume" in r else r.get("Contracts")),
+                    }
+                )
+
+        futures: List[Dict[str, Any]] = []
+        if not fut_df.empty:
+            for r in fut_df.tail(60).to_dict("records"):
+                dt_s = _safe_str(r.get("Date"))
+                exp_s = _safe_str(r.get("ExpiryDate"))
+                if not dt_s or not exp_s:
+                    continue
+                dt_norm = pd.Timestamp(dt_s).strftime("%Y-%m-%d")
+                exp_norm = pd.Timestamp(exp_s).strftime("%Y-%m-%d")
+                if as_of is None or dt_norm > as_of:
+                    as_of = dt_norm
+                futures.append(
+                    {
+                        "date": dt_norm,
+                        "symbol": clean_sym,
+                        "expiry": exp_norm,
+                        "close": _safe_float(r.get("Close")),
+                        "open_interest": _safe_float(r.get("OpenInterest") if "OpenInterest" in r else r.get("OI")),
+                        "volume": _safe_float(r.get("Volume") if "Volume" in r else r.get("Contracts")),
+                    }
+                )
+
+        participant_oi: List[Dict[str, Any]] = []
+        if not poi_df.empty:
+            for r in poi_df.tail(40).to_dict("records"):
+                dt_s = _safe_str(r.get("Date"))
+                ct = _safe_str(r.get("Client Type") or r.get("ClientType"))
+                if not dt_s or not ct:
+                    continue
+                fl = _safe_float(r.get("FutureIndexLong") if "FutureIndexLong" in r else r.get("Future Index Long"))
+                fs = _safe_float(r.get("FutureIndexShort") if "FutureIndexShort" in r else r.get("Future Index Short"))
+                net = (fl - fs) if (fl is not None and fs is not None) else None
+                participant_oi.append(
+                    {
+                        "date": pd.Timestamp(dt_s).strftime("%Y-%m-%d"),
+                        "client_type": ct,
+                        "fut_idx_long": fl,
+                        "fut_idx_short": fs,
+                        "net_idx_fut": net,
+                    }
+                )
+
+        fo_ban_list: List[str] = []
+        if not ban_df.empty:
+            sym_col = next((c for c in ("Symbol", "SECURITY", "symbol") if c in ban_df.columns), None)
+            if sym_col:
+                fo_ban_list = sorted({str(v).strip().upper() for v in ban_df[sym_col].dropna().tolist() if str(v).strip()})
+
+        has_any = bool(option_chain or futures or participant_oi or fo_ban_list)
+        pcr_oi = round(total_put_oi / total_call_oi, 4) if (has_oi and total_call_oi > 0) else None
+        max_pain = _compute_max_pain(option_chain) if option_chain else None
+
+        return {
+            "data_status": "available" if has_any else "unavailable",
+            "symbol": clean_sym,
+            "as_of": as_of,
+            "pcr_oi": pcr_oi,
+            "total_call_oi": total_call_oi if has_oi else None,
+            "total_put_oi": total_put_oi if has_oi else None,
+            "max_pain_strike": max_pain,
+            "expiries": sorted(expiries_set),
+            "fo_ban_list": fo_ban_list,
+            "option_chain": option_chain[:500],
+            "futures": futures,
+            "participant_oi": participant_oi,
+        }

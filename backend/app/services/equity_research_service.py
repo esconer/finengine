@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 import bfinance as bf
+from app.services.market_data_gateway import MarketDataGateway
 from app.services.cache_service import ProviderUnavailableError, UnknownTickerError
 from app.services.data_service import canonical_ticker
 from app.utils.logger import setup_logger
@@ -42,7 +43,7 @@ class EquityResearchService:
 
         def _fetch():
             t = bf.Ticker(norm_ticker)
-            profile = t._ensure_profile()
+            profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
             if not profile or not profile.name:
                 raise UnknownTickerError(f"No equity profile found for {ticker}", provider="bfinance")
 
@@ -137,7 +138,7 @@ class EquityResearchService:
 
         def _fetch():
             t = bf.Ticker(norm_ticker)
-            profile = t._ensure_profile()
+            profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
             if not profile:
                 raise UnknownTickerError(f"No shareholding data for {ticker}", provider="bfinance")
 
@@ -204,7 +205,7 @@ class EquityResearchService:
 
         def _fetch():
             t = bf.Ticker(norm_ticker)
-            profile = t._ensure_profile()
+            profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
             if not profile or not profile.concalls:
                 return []
             return [c.model_dump() for c in profile.concalls]
@@ -225,7 +226,7 @@ class EquityResearchService:
 
         def _fetch():
             t = bf.Ticker(norm_ticker)
-            profile = t._ensure_profile()
+            profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
             if not profile:
                 raise UnknownTickerError(f"No profile for {ticker}", provider="bfinance")
 
@@ -274,7 +275,7 @@ class EquityResearchService:
 
         def _generate() -> bytes:
             t = bf.Ticker(norm_ticker)
-            profile = t._ensure_profile()
+            profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
             if not profile or not profile.name:
                 raise UnknownTickerError(f"Cannot generate financial model for {ticker}", provider="bfinance")
 

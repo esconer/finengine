@@ -20,7 +20,7 @@ from typing import Callable, Any
 
 from app.config import settings
 from app.db.database import init_db, close_db_connections
-from app.api import portfolio, data, analytics, websocket, equity_research, ai_context
+from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives
 from app.utils.logger import setup_logger
 
 
@@ -142,6 +142,24 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 # Include routers
+app.include_router(
+    ledger.router,
+    prefix="/api/v1/portfolio",
+    tags=["Portfolio Ledger"],
+)
+
+app.include_router(
+    mutual_funds.router,
+    prefix="/api/v1/mutual-funds",
+    tags=["Mutual Funds"],
+)
+
+app.include_router(
+    derivatives.router,
+    prefix="/api/v1/derivatives",
+    tags=["Derivatives & F&O"],
+)
+
 app.include_router(
     portfolio.router,
     prefix="/api/v1/portfolio",

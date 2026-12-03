@@ -1,0 +1,18 @@
+[package]
+name = "finengine-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-math, zero-I/O, rayon-parallel Rust compute kernel for FinEngine"
+
+[lib]
+name = "finengine_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.24", features = ["extension-module"] }
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

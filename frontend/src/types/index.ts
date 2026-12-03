@@ -1103,4 +1103,191 @@ export interface ScreenerStrategyMeta {
   name: string;
   description: string;
 }
-
+
+// Data Lake Health & Sync Types
+export type LakeSyncProfile = 'core_longterm' | 'core_no_fo' | 'full';
+
+export interface LakeDatasetHealth {
+  rows?: number;
+  latest_date?: string | null;
+  status: string;
+}
+
+export interface LakeHealthResponse {
+  data_status: 'available' | 'partial' | 'unavailable';
+  has_local: boolean;
+  lake_dir: string | null;
+  lake_url: string | null;
+  policy: string;
+  contract_version: string | null;
+  parquet_files: number;
+  as_of: string | null;
+  datasets: Record<string, LakeDatasetHealth>;
+}
+
+export interface LakeSyncRequest {
+  profile?: LakeSyncProfile;
+  concurrency?: number;
+}
+
+export interface LakeSyncResponse {
+  status: string;
+  profile: string;
+  downloaded: number;
+  up_to_date_skipped: number;
+  total_in_manifest: number;
+  contract_version: string;
+}
+
+// Mutual Funds Types
+export interface MutualFundSchemeSummary {
+  scheme_code: string;
+  scheme_name: string;
+  amc: string | null;
+  category: string | null;
+  nav: number | null;
+  nav_date: string | null;
+}
+
+export interface MutualFundSearchResponse {
+  data_status: string;
+  as_of: string | null;
+  count: number;
+  schemes: MutualFundSchemeSummary[];
+}
+
+export interface MutualFundNavPoint {
+  date: string;
+  nav: number;
+}
+
+export interface MutualFundDetailResponse {
+  data_status: string;
+  scheme_code: string;
+  scheme_name: string | null;
+  latest_nav: number | null;
+  latest_date: string | null;
+  return_1y_pct: number | null;
+  annualized_vol_pct: number | null;
+  max_drawdown_pct: number | null;
+  history: MutualFundNavPoint[];
+}
+
+// Derivatives / F&O Types
+export interface OptionChainRow {
+  strike: number;
+  option_type: string;
+  expiry: string;
+  close: number | null;
+  open_interest: number | null;
+  volume: number | null;
+}
+
+export interface FuturesRow {
+  date: string;
+  symbol: string;
+  expiry: string;
+  close: number | null;
+  open_interest: number | null;
+  volume: number | null;
+}
+
+export interface ParticipantOIRow {
+  date: string;
+  client_type: string;
+  fut_idx_long: number | null;
+  fut_idx_short: number | null;
+  net_idx_fut: number | null;
+}
+
+export interface DerivativesSummaryResponse {
+  data_status: string;
+  symbol: string;
+  as_of: string | null;
+  pcr_oi: number | null;
+  total_call_oi: number | null;
+  total_put_oi: number | null;
+  max_pain_strike: number | null;
+  expiries: string[];
+  fo_ban_list: string[];
+  option_chain: OptionChainRow[];
+  futures: FuturesRow[];
+  participant_oi: ParticipantOIRow[];
+}
+
+// Portfolio Ledger Types
+export interface PortfolioTransaction {
+  id: number;
+  ticker: string;
+  txn_type: string;
+  trade_date: string;
+  quantity: number;
+  price: number;
+  fees: number;
+  taxes: number;
+  currency: string;
+  notes: string | null;
+}
+
+export interface PortfolioTransactionCreateRequest {
+  ticker: string;
+  txn_type: string;
+  trade_date: string;
+  quantity: number;
+  price: number;
+  fees?: number;
+  taxes?: number;
+  currency?: string;
+  notes?: string | null;
+}
+
+export interface PortfolioTransactionsResponse {
+  count: number;
+  transactions: PortfolioTransaction[];
+}
+
+export interface PortfolioTaxLot {
+  id: number;
+  ticker: string;
+  acquired_date: string;
+  original_quantity: number;
+  remaining_quantity: number;
+  unit_cost: number;
+  unit_cost_net: number;
+  currency: string;
+  status: string;
+  holding_days: number;
+  term_class: string;
+}
+
+export interface PortfolioTaxLotsResponse {
+  count: number;
+  lots: PortfolioTaxLot[];
+}
+
+export interface PortfolioDisposal {
+  id: number;
+  ticker: string;
+  disposal_date: string;
+  quantity_disposed: number;
+  cost_basis_unit: number;
+  proceeds_unit: number;
+  realized_pnl_net: number;
+  holding_period_days: number;
+  term_class: string;
+  currency: string;
+}
+
+export interface PortfolioRealizedGainsResponse {
+  total_realized_pnl_net: number;
+  stcg_total: number;
+  ltcg_total: number;
+  disposals: PortfolioDisposal[];
+}
+
+export interface PortfolioXirrResponse {
+  xirr: number | null;
+  status: string;
+  reason: string | null;
+  cash_flow_count: number;
+}

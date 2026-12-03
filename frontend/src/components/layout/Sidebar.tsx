@@ -27,6 +27,9 @@ import {
     BookOpen,
     Filter,
     FileText,
+    Landmark,
+    Activity,
+    Receipt,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -170,6 +173,30 @@ export const navigation: NavigationItem[] = [
         description: 'NSE delivery spikes & institutional flows',
         title: 'India Flows & Microstructure',
         subtitle: 'NSE delivery % spikes, institutional cash flows, and ADV limits'
+    },
+    {
+        name: 'Mutual Funds',
+        href: '/dashboard/mutual-funds',
+        icon: Landmark,
+        description: 'AMFI scheme explorer, NAV trends & risk metrics',
+        title: 'Mutual Funds Explorer',
+        subtitle: 'Search AMFI schemes, inspect NAV history, volatility & drawdowns'
+    },
+    {
+        name: 'Derivatives & F&O',
+        href: '/dashboard/derivatives',
+        icon: Activity,
+        description: 'NSE option chain, PCR, Max Pain, futures & participant OI',
+        title: 'Derivatives & F&O Analytics',
+        subtitle: 'Option chain open interest, PCR, Max Pain strike, F&O ban list & institutional futures'
+    },
+    {
+        name: 'Portfolio Ledger',
+        href: '/dashboard/ledger',
+        icon: Receipt,
+        description: 'Transactions, FIFO tax lots, STCG/LTCG gains & XIRR',
+        title: 'Portfolio Ledger & Tax Lots',
+        subtitle: 'Transaction blotter, FIFO tax lots, realized STCG/LTCG gains, and portfolio XIRR'
     },
     {
         name: 'Portfolio Management',

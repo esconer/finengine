@@ -55,6 +55,7 @@ async def init_db() -> None:
     # without routers having been imported. create_all remains useful for new
     # tables, but is no longer treated as an existing-schema migration.
     from app.models import database as _models  # noqa: F401
+    from app.models import ledger as _ledger_models  # noqa: F401
     from migrations.schema_version import (
         apply_migrations,
         resolve_sqlite_database_path,

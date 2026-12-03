@@ -104,3 +104,6 @@ backups/
 # Useful locally, and full of real ticker names and findings about THIS
 # portfolio's books. Never version it.
 .scratch/
+
+# Rust build artifacts
+**/target/

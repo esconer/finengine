@@ -1,3 +1,4 @@
+from app.services.market_data_gateway import MarketDataGateway
 """
 Company reference data (fundamentals, financial statements, insider trades).
 
@@ -165,7 +166,7 @@ class CompanyDataService:
             try:
                 import bfinance as bf
                 t = bf.Ticker(norm_ticker)
-                profile = t._ensure_profile()
+                profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
                 if not profile or not profile.name:
                     return None
                 r = profile.ratios

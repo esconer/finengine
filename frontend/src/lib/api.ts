@@ -31,6 +31,18 @@ import {
   ScreenerStrategyMeta,
   AIContextResponse,
   AIContextDetail,
+  LakeHealthResponse,
+  LakeSyncRequest,
+  LakeSyncResponse,
+  MutualFundSearchResponse,
+  MutualFundDetailResponse,
+  DerivativesSummaryResponse,
+  PortfolioTransaction,
+  PortfolioTransactionCreateRequest,
+  PortfolioTransactionsResponse,
+  PortfolioTaxLotsResponse,
+  PortfolioRealizedGainsResponse,
+  PortfolioXirrResponse,
 } from '@/types';
 
 // Create axios instance
@@ -551,6 +563,40 @@ export const portfolioApi = {
     const response = await apiClient.post('/portfolio/rebalance', { new_weights, dry_run });
     return response.data;
   },
+
+  // Portfolio Ledger: Transactions
+  async getTransactions(): Promise<PortfolioTransactionsResponse> {
+    const response = await apiClient.get('/portfolio/transactions');
+    return response.data;
+  },
+
+  async createTransaction(data: PortfolioTransactionCreateRequest): Promise<PortfolioTransaction> {
+    const response = await apiClient.post('/portfolio/transactions', data);
+    return response.data;
+  },
+
+  async deleteTransaction(id: number): Promise<{ success?: boolean; deleted_id?: number; message?: string }> {
+    const response = await apiClient.delete(`/portfolio/transactions/${id}`);
+    return response.data;
+  },
+
+  // Portfolio Ledger: Tax Lots
+  async getTaxLots(): Promise<PortfolioTaxLotsResponse> {
+    const response = await apiClient.get('/portfolio/tax-lots');
+    return response.data;
+  },
+
+  // Portfolio Ledger: Realized Gains
+  async getRealizedGains(): Promise<PortfolioRealizedGainsResponse> {
+    const response = await apiClient.get('/portfolio/realized-gains');
+    return response.data;
+  },
+
+  // Portfolio Ledger: XIRR
+  async getXirr(): Promise<PortfolioXirrResponse> {
+    const response = await apiClient.get('/portfolio/xirr');
+    return response.data;
+  },
 };
 
 // Data API
@@ -919,6 +965,55 @@ export const screenerApi = {
     max_stocks?: number;
   }): Promise<ScreenerStrategyResponse> {
     const response = await apiClient.post('/screens/custom', criteria);
+    return response.data;
+  },
+};
+
+// Data Lake Health & Sync API
+export const lakeApi = {
+  async getHealth(): Promise<LakeHealthResponse> {
+    const response = await apiClient.get('/data/lake/health');
+    return response.data;
+  },
+
+  async sync(data?: LakeSyncRequest): Promise<LakeSyncResponse> {
+    const response = await apiClient.post('/data/sync', data ?? {}, {
+      timeout: 300000,
+    });
+    return response.data;
+  },
+};
+
+// Mutual Funds API
+export const mutualFundsApi = {
+  async search(params?: {
+    q?: string;
+    category?: string;
+    limit?: number;
+  }): Promise<MutualFundSearchResponse> {
+    const response = await apiClient.get('/mutual-funds/search', {
+      params: {
+        limit: 50,
+        ...params,
+      },
+    });
+    return response.data;
+  },
+
+  async getScheme(schemeCode: string, days: number = 365): Promise<MutualFundDetailResponse> {
+    const response = await apiClient.get(`/mutual-funds/${encodeURIComponent(schemeCode)}`, {
+      params: { days },
+    });
+    return response.data;
+  },
+};
+
+// Derivatives / F&O API
+export const derivativesApi = {
+  async getSummary(symbol: string = 'NIFTY'): Promise<DerivativesSummaryResponse> {
+    const response = await apiClient.get('/derivatives/summary', {
+      params: { symbol },
+    });
     return response.data;
   },
 };

@@ -1,0 +1,768 @@
+//! Pure-math, zero-I/O, rayon-parallel compute kernels for FinEngine.
+
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use rayon::prelude::*;
+
+const TAIL_DEPENDENCE_NON_FINITE_LEG: &str = "non_finite_leg";
+const TAIL_DEPENDENCE_ZERO_DISPERSION: &str = "zero_dispersion_leg";
+const TAIL_DEPENDENCE_T_FIT_FAILED: &str = "marginal_t_fit_failed";
+
+// ---------------------------------------------------------------------------
+// Special functions: Lanczos ln_gamma, regularized incomplete beta I_x(a, b),
+// and exact Student-t CDF for double-precision parity (< 1e-14 vs SciPy).
+// ---------------------------------------------------------------------------
+
+/// Lanczos approximation to ln(Gamma(z)) for z > 0 (g = 7, n = 9).
+#[inline]
+fn ln_gamma(z: f64) -> f64 {
+    const COEFFS: [f64; 9] = [
+        0.99999999999980993227684700473478,
+        676.520368121885098567009190444019,
+        -1259.13921672240287047156078755283,
+        771.3234287776530788486528258894,
+        -176.61502916214059906584551354,
+        12.507343278686904814458936853,
+        -0.13857109526572011689554707,
+        9.984369578019570859563e-6,
+        1.50563273514931155834e-7,
+    ];
+    let z_minus_1 = z - 1.0;
+    let mut x = COEFFS[0];
+    for (i, &c) in COEFFS.iter().enumerate().skip(1) {
+        x += c / (z_minus_1 + i as f64);
+    }
+    let t = z_minus_1 + 7.5;
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (z_minus_1 + 0.5) * t.ln() - t + x.ln()
+}
+
+/// Modified Lentz continued fraction for the incomplete beta function.
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    const MAX_IT: usize = 300;
+    const EPS: f64 = 3.0e-15;
+    const FPMIN: f64 = 1.0e-300;
+
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+
+    let mut c = 1.0_f64;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < FPMIN {
+        d = FPMIN;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+
+    for m in 1..=MAX_IT {
+        let mf = m as f64;
+        let m2 = 2.0 * mf;
+
+        // Even step
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+
+        // Odd step
+        let aa = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < FPMIN {
+            d = FPMIN;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < FPMIN {
+            c = FPMIN;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+
+        if (del - 1.0).abs() < EPS {
+            break;
+        }
+    }
+    h
+}
+
+/// Regularized incomplete beta function I_x(a, b) for 0 <= x <= 1, a > 0, b > 0.
+fn betainc(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let ln_bt = ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln();
+    let bt = ln_bt.exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+/// Exact Student-t cumulative distribution function P(T_df <= x).
+#[inline]
+fn student_t_cdf(x: f64, df: f64) -> f64 {
+    if x == 0.0 {
+        return 0.5;
+    }
+    let z = df / (df + x * x);
+    let ib = betainc(0.5 * df, 0.5, z);
+    if x < 0.0 {
+        0.5 * ib
+    } else {
+        1.0 - 0.5 * ib
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. simulate_gbm_checkpoints
+// ---------------------------------------------------------------------------
+
+/// Simulate Geometric Brownian Motion paths in parallel and return
+/// `(terminal_values, checkpoint_matrix)` where `checkpoint_matrix` has shape
+/// `(num_paths, checkpoint_steps.len())`.
+///
+/// Matches `monte_carlo_service._simulate_gbm` + checkpoint extraction:
+///   drift = (mu_annual - 0.5 * sigma_annual^2) * dt
+///   diffusion = sigma_annual * sqrt(dt)
+///   path[0] = initial_value
+///   path[s] = initial_value * exp(sum_{k=0..s} (drift + diffusion * shocks[p, k]))
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn simulate_gbm_checkpoints(
+    py: Python<'_>,
+    mu_annual: f64,
+    sigma_annual: f64,
+    initial_value: f64,
+    dt: f64,
+    steps: usize,
+    shocks_flat: Vec<f64>,
+    num_paths: usize,
+    checkpoint_steps: Vec<usize>,
+) -> PyResult<(Vec<f64>, Vec<Vec<f64>>)> {
+    let expected_len = num_paths
+        .checked_mul(steps)
+        .ok_or_else(|| PyValueError::new_err("num_paths * steps overflowed usize"))?;
+    if shocks_flat.len() != expected_len {
+        return Err(PyValueError::new_err(format!(
+            "shocks_flat length {} does not match num_paths * steps ({})",
+            shocks_flat.len(),
+            expected_len
+        )));
+    }
+    for &cp in &checkpoint_steps {
+        if cp > steps {
+            return Err(PyValueError::new_err(format!(
+                "checkpoint step {} exceeds steps {}",
+                cp, steps
+            )));
+        }
+    }
+    if num_paths == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let n_cp = checkpoint_steps.len();
+    let mut sorted_cps: Vec<(usize, usize)> = checkpoint_steps
+        .iter()
+        .enumerate()
+        .map(|(col, &step)| (step, col))
+        .collect();
+    sorted_cps.sort_unstable_by_key(|&(step, col)| (step, col));
+
+    let drift = (mu_annual - 0.5 * sigma_annual * sigma_annual) * dt;
+    let diffusion = sigma_annual * dt.sqrt();
+
+    let (terminal_values, checkpoint_matrix) = py.allow_threads(|| {
+        let results: Vec<(f64, Vec<f64>)> = (0..num_paths)
+            .into_par_iter()
+            .map(|p| {
+                let row = &shocks_flat[p * steps..(p + 1) * steps];
+                let mut cps = vec![0.0_f64; n_cp];
+                let mut cp_ptr = 0usize;
+
+                while cp_ptr < n_cp && sorted_cps[cp_ptr].0 == 0 {
+                    cps[sorted_cps[cp_ptr].1] = initial_value;
+                    cp_ptr += 1;
+                }
+
+                let mut log_acc = 0.0_f64;
+                for (k, &shock) in row.iter().enumerate() {
+                    log_acc += drift + diffusion * shock;
+                    let step_num = k + 1;
+                    if cp_ptr < n_cp && sorted_cps[cp_ptr].0 == step_num {
+                        let val = initial_value * log_acc.exp();
+                        while cp_ptr < n_cp && sorted_cps[cp_ptr].0 == step_num {
+                            cps[sorted_cps[cp_ptr].1] = val;
+                            cp_ptr += 1;
+                        }
+                    }
+                }
+
+                let terminal = initial_value * log_acc.exp();
+                (terminal, cps)
+            })
+            .collect();
+
+        let mut terminals = Vec::with_capacity(num_paths);
+        let mut matrix = Vec::with_capacity(num_paths);
+        for (term, row_cps) in results {
+            terminals.push(term);
+            matrix.push(row_cps);
+        }
+        (terminals, matrix)
+    });
+
+    Ok((terminal_values, checkpoint_matrix))
+}
+
+// ---------------------------------------------------------------------------
+// 2. pairwise_avg_corr_bootstrap
+// ---------------------------------------------------------------------------
+
+/// Compute exact pairwise-complete average upper-triangle Pearson correlation
+/// across `n_draws` bootstrap draws in parallel using rayon.
+///
+/// - `values_flat`: row-major `(n_rows, n_cols)` matrix of returns.
+/// - `indices_flat`: row-major `(n_draws, draw_len)` matrix of row indices into `values_flat`.
+/// - For each draw and each pair `(i, j)` with `i < j`, computes Pearson correlation
+///   strictly over rows where both `x` and `y` are finite, requiring overlap >= 2
+///   and strictly positive variance in both legs. Returns `NaN` for a draw if 0 usable pairs.
+#[pyfunction]
+fn pairwise_avg_corr_bootstrap(
+    py: Python<'_>,
+    values_flat: Vec<f64>,
+    n_rows: usize,
+    n_cols: usize,
+    indices_flat: Vec<usize>,
+    n_draws: usize,
+) -> PyResult<Vec<f64>> {
+    let expected_vals = n_rows
+        .checked_mul(n_cols)
+        .ok_or_else(|| PyValueError::new_err("n_rows * n_cols overflowed usize"))?;
+    if values_flat.len() != expected_vals {
+        return Err(PyValueError::new_err(format!(
+            "values_flat length {} does not match n_rows * n_cols ({})",
+            values_flat.len(),
+            expected_vals
+        )));
+    }
+    if n_draws == 0 {
+        return Ok(Vec::new());
+    }
+    if indices_flat.len() % n_draws != 0 {
+        return Err(PyValueError::new_err(format!(
+            "indices_flat length {} is not divisible by n_draws {}",
+            indices_flat.len(),
+            n_draws
+        )));
+    }
+    let draw_len = indices_flat.len() / n_draws;
+    if draw_len > 0 {
+        if let Some(&bad_idx) = indices_flat.iter().find(|&&idx| idx >= n_rows) {
+            return Err(PyValueError::new_err(format!(
+                "bootstrap index {} out of bounds for n_rows {}",
+                bad_idx, n_rows
+            )));
+        }
+    }
+
+    if n_cols < 2 || draw_len < 2 {
+        return Ok(vec![f64::NAN; n_draws]);
+    }
+
+    let out = py.allow_threads(|| {
+        (0..n_draws)
+            .into_par_iter()
+            .map(|d| {
+                let draw_rows = &indices_flat[d * draw_len..(d + 1) * draw_len];
+                let mut corr_sum = 0.0_f64;
+                let mut usable_pairs = 0usize;
+
+                for i in 0..n_cols {
+                    for j in (i + 1)..n_cols {
+                        // Single-pass Welford covariance + exact min/max dispersion guard
+                        let mut count = 0usize;
+                        let mut mean_x = 0.0_f64;
+                        let mut mean_y = 0.0_f64;
+                        let mut m2_x = 0.0_f64;
+                        let mut m2_y = 0.0_f64;
+                        let mut c_xy = 0.0_f64;
+                        let mut min_x = f64::INFINITY;
+                        let mut max_x = f64::NEG_INFINITY;
+                        let mut min_y = f64::INFINITY;
+                        let mut max_y = f64::NEG_INFINITY;
+
+                        for &r in draw_rows {
+                            let base = r * n_cols;
+                            let x = values_flat[base + i];
+                            let y = values_flat[base + j];
+                            if x.is_finite() && y.is_finite() {
+                                count += 1;
+                                if x < min_x {
+                                    min_x = x;
+                                }
+                                if x > max_x {
+                                    max_x = x;
+                                }
+                                if y < min_y {
+                                    min_y = y;
+                                }
+                                if y > max_y {
+                                    max_y = y;
+                                }
+                                let inv_n = 1.0 / (count as f64);
+                                let dx = x - mean_x;
+                                mean_x += dx * inv_n;
+                                let dx2 = x - mean_x;
+                                let dy = y - mean_y;
+                                mean_y += dy * inv_n;
+                                let dy2 = y - mean_y;
+                                m2_x += dx * dx2;
+                                m2_y += dy * dy2;
+                                c_xy += dx * dy2;
+                            }
+                        }
+
+                        if count >= 2
+                            && (max_x - min_x) > 0.0
+                            && (max_y - min_y) > 0.0
+                            && m2_x > 0.0
+                            && m2_y > 0.0
+                        {
+                            let denom = (m2_x * m2_y).sqrt();
+                            let r_ij = c_xy / denom;
+                            if r_ij.is_finite() {
+                                corr_sum += r_ij;
+                                usable_pairs += 1;
+                            }
+                        }
+                    }
+                }
+
+                if usable_pairs > 0 {
+                    corr_sum / (usable_pairs as f64)
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect()
+    });
+
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// 3. bivariate_tail_dependence_matrix
+// ---------------------------------------------------------------------------
+
+type TailPairRecord = (
+    usize,
+    usize,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<String>,
+);
+
+/// Compute the symmetric `n_cols x n_cols` Student-t copula lower-tail dependence
+/// matrix and per-pair measurement/refusal records in parallel.
+///
+/// Exact 3-token refusal priority:
+///   1. `non_finite_leg` (any +/-inf in paired non-NaN rows, or non-finite Pearson arithmetic)
+///   2. `zero_dispersion_leg` (exact peak-to-peak `max - min == 0`, NOT `std > 0`)
+///   3. `marginal_t_fit_failed` (either marginal df is None or non-finite)
+///
+/// Clips `rho` to `[-0.9999, 0.9999]` and `nu` to `[2.1, 30.0]`, and computes
+/// exact `lambda_L = 2 * t_{nu+1}(-sqrt((nu+1)*(1-rho)/(1+rho)))`.
+#[pyfunction]
+fn bivariate_tail_dependence_matrix(
+    py: Python<'_>,
+    returns_flat: Vec<f64>,
+    n_rows: usize,
+    n_cols: usize,
+    marginal_dfs: Vec<Option<f64>>,
+) -> PyResult<(Vec<f64>, Vec<TailPairRecord>)> {
+    let expected_len = n_rows
+        .checked_mul(n_cols)
+        .ok_or_else(|| PyValueError::new_err("n_rows * n_cols overflowed usize"))?;
+    if returns_flat.len() != expected_len {
+        return Err(PyValueError::new_err(format!(
+            "returns_flat length {} does not match n_rows * n_cols ({})",
+            returns_flat.len(),
+            expected_len
+        )));
+    }
+    if marginal_dfs.len() != n_cols {
+        return Err(PyValueError::new_err(format!(
+            "marginal_dfs length {} does not match n_cols {}",
+            marginal_dfs.len(),
+            n_cols
+        )));
+    }
+    if n_cols == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    if n_cols == 1 {
+        return Ok((vec![1.0], Vec::new()));
+    }
+
+    let mut pairs = Vec::with_capacity(n_cols * (n_cols - 1) / 2);
+    for i in 0..n_cols {
+        for j in (i + 1)..n_cols {
+            pairs.push((i, j));
+        }
+    }
+
+    let pair_results: Result<Vec<TailPairRecord>, String> = py.allow_threads(|| {
+        pairs
+            .par_iter()
+            .map(|&(i, j)| {
+                // Match `pd.DataFrame({"a": a, "b": b}).dropna()`: drop NaN pairs, KEEP +/-inf.
+                let mut r_a = Vec::with_capacity(n_rows);
+                let mut r_b = Vec::with_capacity(n_rows);
+                for row in 0..n_rows {
+                    let base = row * n_cols;
+                    let a = returns_flat[base + i];
+                    let b = returns_flat[base + j];
+                    if !a.is_nan() && !b.is_nan() {
+                        r_a.push(a);
+                        r_b.push(b);
+                    }
+                }
+
+                if r_a.len() < 10 {
+                    return Err(format!(
+                        "Insufficient overlapping observations for tail dependence (need >= 10, got {})",
+                        r_a.len()
+                    ));
+                }
+
+                // 1. Finiteness check (highest priority: `non_finite_leg`)
+                let mut rho: Option<f64> = None;
+                let mut rho_withheld_reason: Option<&'static str> = None;
+
+                let all_finite =
+                    r_a.iter().all(|v| v.is_finite()) && r_b.iter().all(|v| v.is_finite());
+
+                if !all_finite {
+                    rho_withheld_reason = Some(TAIL_DEPENDENCE_NON_FINITE_LEG);
+                } else {
+                    // 2. Exact peak-to-peak dispersion guard (`max - min > 0`, NOT `std > 0`)
+                    let mut min_a = f64::INFINITY;
+                    let mut max_a = f64::NEG_INFINITY;
+                    let mut min_b = f64::INFINITY;
+                    let mut max_b = f64::NEG_INFINITY;
+                    for (&a, &b) in r_a.iter().zip(r_b.iter()) {
+                        if a < min_a {
+                            min_a = a;
+                        }
+                        if a > max_a {
+                            max_a = a;
+                        }
+                        if b < min_b {
+                            min_b = b;
+                        }
+                        if b > max_b {
+                            max_b = b;
+                        }
+                    }
+
+                    if (max_a - min_a) > 0.0 && (max_b - min_b) > 0.0 {
+                        let n_f = r_a.len() as f64;
+                        let mean_a = r_a.iter().sum::<f64>() / n_f;
+                        let mean_b = r_b.iter().sum::<f64>() / n_f;
+                        let mut s_xx = 0.0_f64;
+                        let mut s_yy = 0.0_f64;
+                        let mut s_xy = 0.0_f64;
+                        for (&a, &b) in r_a.iter().zip(r_b.iter()) {
+                            let da = a - mean_a;
+                            let db = b - mean_b;
+                            s_xx += da * da;
+                            s_yy += db * db;
+                            s_xy += da * db;
+                        }
+                        let raw_r = s_xy / (s_xx * s_yy).sqrt();
+                        if raw_r.is_finite() {
+                            rho = Some(raw_r.clamp(-0.9999, 0.9999));
+                        } else {
+                            // Finite legs whose correlation arithmetic overflowed
+                            rho_withheld_reason = Some(TAIL_DEPENDENCE_NON_FINITE_LEG);
+                        }
+                    } else {
+                        rho_withheld_reason = Some(TAIL_DEPENDENCE_ZERO_DISPERSION);
+                    }
+                }
+
+                // 3. Marginal Student-t degrees of freedom (`nu` clipped to [2.1, 30.0])
+                let nu: Option<f64> = match (marginal_dfs[i], marginal_dfs[j]) {
+                    (Some(df_a), Some(df_b)) if df_a.is_finite() && df_b.is_finite() => {
+                        let avg = 0.5 * (df_a + df_b);
+                        if avg.is_finite() {
+                            Some(avg.clamp(2.1, 30.0))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+
+                // Combine with exact 3-token refusal priority:
+                // non_finite_leg > zero_dispersion_leg > marginal_t_fit_failed
+                let (lambda_l, unmeasurable_reason): (Option<f64>, Option<String>) =
+                    if let Some(r) = rho {
+                        if let Some(df) = nu {
+                            let lam = if r <= -0.999 {
+                                0.0
+                            } else if r >= 0.999 {
+                                1.0
+                            } else {
+                                let v = df + 1.0;
+                                let arg = -((v * (1.0 - r)) / (1.0 + r)).sqrt();
+                                (2.0 * student_t_cdf(arg, v)).clamp(0.0, 1.0)
+                            };
+                            (Some(lam), None)
+                        } else {
+                            (None, Some(TAIL_DEPENDENCE_T_FIT_FAILED.to_string()))
+                        }
+                    } else {
+                        (
+                            None,
+                            rho_withheld_reason.map(|token| token.to_string()),
+                        )
+                    };
+
+                Ok((i, j, lambda_l, rho, nu, unmeasurable_reason))
+            })
+            .collect()
+    });
+
+    let records = pair_results.map_err(PyValueError::new_err)?;
+
+    let mut matrix_flat = vec![0.0_f64; n_cols * n_cols];
+    for i in 0..n_cols {
+        matrix_flat[i * n_cols + i] = 1.0;
+    }
+    for &(i, j, lambda_l, _, _, _) in &records {
+        let cell = lambda_l.unwrap_or(f64::NAN);
+        matrix_flat[i * n_cols + j] = cell;
+        matrix_flat[j * n_cols + i] = cell;
+    }
+
+    Ok((matrix_flat, records))
+}
+
+// ---------------------------------------------------------------------------
+// 4. compute_xirr
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn xirr_npv_and_deriv(amounts: &[f64], years: &[f64], rate: f64) -> (f64, f64) {
+    let base = 1.0 + rate;
+    if base <= 0.0 || !base.is_finite() {
+        return (f64::NAN, f64::NAN);
+    }
+    let ln_base = base.ln();
+    let mut npv = 0.0_f64;
+    let mut dnpv = 0.0_f64;
+    for (&cf, &t) in amounts.iter().zip(years.iter()) {
+        let disc = (-t * ln_base).exp();
+        let term = cf * disc;
+        npv += term;
+        dnpv -= t * term / base;
+    }
+    (npv, dnpv)
+}
+
+#[inline]
+fn xirr_npv(amounts: &[f64], years: &[f64], rate: f64) -> f64 {
+    let base = 1.0 + rate;
+    if base <= 0.0 || !base.is_finite() {
+        return f64::NAN;
+    }
+    let ln_base = base.ln();
+    let mut npv = 0.0_f64;
+    for (&cf, &t) in amounts.iter().zip(years.iter()) {
+        npv += cf * (-t * ln_base).exp();
+    }
+    npv
+}
+
+/// Compute exact annualized XIRR (365-day year convention).
+///
+/// Honest refusal returning `None` if:
+/// - fewer than 2 cash flows, or any non-finite amount/day_offset
+/// - all non-zero cash flows have the same sign (no sign change)
+/// - fewer than 2 distinct dates among non-zero cash flows
+/// - Newton-Raphson and bracketed bisection both fail to converge within bounds
+#[pyfunction]
+fn compute_xirr(amounts: Vec<f64>, day_offsets: Vec<f64>) -> PyResult<Option<f64>> {
+    if amounts.len() != day_offsets.len() {
+        return Err(PyValueError::new_err(format!(
+            "amounts length {} does not match day_offsets length {}",
+            amounts.len(),
+            day_offsets.len()
+        )));
+    }
+    if amounts.len() < 2 {
+        return Ok(None);
+    }
+    if amounts.iter().any(|v| !v.is_finite()) || day_offsets.iter().any(|v| !v.is_finite()) {
+        return Ok(None);
+    }
+
+    let mut has_pos = false;
+    let mut has_neg = false;
+    let mut min_day = f64::INFINITY;
+    let mut max_day = f64::NEG_INFINITY;
+    let mut scale = 0.0_f64;
+
+    let mut nz_amounts = Vec::with_capacity(amounts.len());
+    let mut nz_days = Vec::with_capacity(day_offsets.len());
+
+    for (&cf, &day) in amounts.iter().zip(day_offsets.iter()) {
+        if cf != 0.0 {
+            if cf > 0.0 {
+                has_pos = true;
+            } else {
+                has_neg = true;
+            }
+            if day < min_day {
+                min_day = day;
+            }
+            if day > max_day {
+                max_day = day;
+            }
+            scale += cf.abs();
+            nz_amounts.push(cf);
+            nz_days.push(day);
+        }
+    }
+
+    // Honest refusal: same-sign cash flows or < 2 distinct dates
+    if !has_pos || !has_neg || !(max_day > min_day) || scale <= 0.0 {
+        return Ok(None);
+    }
+
+    let years: Vec<f64> = nz_days.iter().map(|&d| (d - min_day) / 365.0).collect();
+
+    const MIN_RATE: f64 = -0.9999999;
+    const MAX_RATE: f64 = 1.0e6;
+    let tol_f = 1.0e-12 * scale.max(1.0);
+    let verify_f = 1.0e-9 * scale.max(1.0);
+
+    // Phase 1: Newton-Raphson from multiple initial guesses
+    const GUESSES: [f64; 6] = [0.1, 0.0, -0.5, 0.5, 1.0, -0.9];
+    for &guess in &GUESSES {
+        let mut r = guess;
+        for _ in 0..100 {
+            let (f, df) = xirr_npv_and_deriv(&nz_amounts, &years, r);
+            if !f.is_finite() || !df.is_finite() {
+                break;
+            }
+            if f.abs() <= tol_f {
+                return Ok(Some(r));
+            }
+            if df.abs() < 1.0e-18 {
+                break;
+            }
+            let step = f / df;
+            let next = r - step;
+            if !next.is_finite() || next <= MIN_RATE || next >= MAX_RATE {
+                break;
+            }
+            r = next;
+            if step.abs() <= 1.0e-14 * (1.0 + r.abs()) {
+                let f_check = xirr_npv(&nz_amounts, &years, r);
+                if f_check.is_finite() && f_check.abs() <= verify_f {
+                    return Ok(Some(r));
+                }
+                break;
+            }
+        }
+    }
+
+    // Phase 2: Safeguarded bracketed bisection across a wide rate grid
+    const GRID: [f64; 18] = [
+        -0.999999, -0.9999, -0.999, -0.99, -0.9, -0.5, -0.25, -0.1, 0.0, 0.1, 0.25, 0.5, 1.0,
+        2.0, 5.0, 10.0, 100.0, 1000.0,
+    ];
+
+    let mut best_bracket: Option<(f64, f64, f64, f64)> = None;
+    let mut best_dist = f64::INFINITY;
+
+    for win in GRID.windows(2) {
+        let lo = win[0];
+        let hi = win[1];
+        let f_lo = xirr_npv(&nz_amounts, &years, lo);
+        let f_hi = xirr_npv(&nz_amounts, &years, hi);
+        if !f_lo.is_finite() || !f_hi.is_finite() {
+            continue;
+        }
+        if f_lo.abs() <= tol_f {
+            return Ok(Some(lo));
+        }
+        if f_hi.abs() <= tol_f {
+            return Ok(Some(hi));
+        }
+        if (f_lo > 0.0 && f_hi < 0.0) || (f_lo < 0.0 && f_hi > 0.0) {
+            let mid_dist = (0.5 * (lo + hi)).abs();
+            if mid_dist < best_dist {
+                best_dist = mid_dist;
+                best_bracket = Some((lo, hi, f_lo, f_hi));
+            }
+        }
+    }
+
+    if let Some((mut lo, mut hi, mut f_lo, _f_hi)) = best_bracket {
+        for _ in 0..200 {
+            let mid = 0.5 * (lo + hi);
+            let f_mid = xirr_npv(&nz_amounts, &years, mid);
+            if !f_mid.is_finite() {
+                return Ok(None);
+            }
+            if f_mid.abs() <= tol_f || (hi - lo) <= 1.0e-14 * (1.0 + mid.abs()) {
+                if f_mid.abs() <= verify_f {
+                    return Ok(Some(mid));
+                }
+                return Ok(None);
+            }
+            if (f_lo > 0.0 && f_mid > 0.0) || (f_lo < 0.0 && f_mid < 0.0) {
+                lo = mid;
+                f_lo = f_mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let mid = 0.5 * (lo + hi);
+        let f_mid = xirr_npv(&nz_amounts, &years, mid);
+        if f_mid.is_finite() && f_mid.abs() <= verify_f {
+            return Ok(Some(mid));
+        }
+    }
+
+    Ok(None)
+}
+
+// ---------------------------------------------------------------------------
+// PyO3 module registration
+// ---------------------------------------------------------------------------
+
+#[pymodule]
+fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(simulate_gbm_checkpoints, m)?)?;
+    m.add_function(wrap_pyfunction!(pairwise_avg_corr_bootstrap, m)?)?;
+    m.add_function(wrap_pyfunction!(bivariate_tail_dependence_matrix, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_xirr, m)?)?;
+    Ok(())
+}
