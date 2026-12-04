@@ -204,7 +204,10 @@ async def test_special_indian_symbols_portfolio_crud(async_client):
     """M&M.NS (URL-encoded M%26M.NS), ZOMATO.NS, 500325.BO, NIFTYBEES.NS work through CRUD;
     INVALID_XYZ999.NS is rejected at validation (422) without 500."""
     fake_quote = {"current_price": 1200.0, "sector": "Automobiles", "currency": "INR"}
-    with patch("app.services.data_service.DataService.fetch_quote", new=AsyncMock(return_value=fake_quote)):
+    with (
+        patch("app.services.data_service.DataService.fetch_quote", new=AsyncMock(return_value=fake_quote)),
+        patch("app.services.data_service.DataService.validate_ticker", new=AsyncMock(return_value=True)),
+    ):
         for sym in ("M&M.NS", "ZOMATO.NS", "500325.BO", "NIFTYBEES.NS"):
             enc = quote(sym, safe="")
             r_add = await async_client.post(

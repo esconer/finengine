@@ -369,8 +369,17 @@ async def test_opt_in_returns_the_envelope():
 
 
 @pytest.mark.asyncio
-async def test_opt_in_envelope_reports_a_stale_short_delivery():
+async def test_opt_in_envelope_reports_a_stale_short_delivery(monkeypatch):
     """The v3 dashboard shape: 90 requested, far fewer delivered, 3 days stale."""
+    from datetime import datetime as _dt
+    from app.api import analytics as _analytics_mod
+
+    class _FrozenClock(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return _dt(2026, 9, 25, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(_analytics_mod, "datetime", _FrozenClock)
     dates = _bdays(20, end="2026-09-22")
     position = _position("AAA.NS", added_on=pd.Timestamp("2026-08-20").to_pydatetime())
 

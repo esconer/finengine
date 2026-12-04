@@ -197,9 +197,13 @@ umask 022
 backup_database
 [[ "$(stat -c '%a' "$BACKUP_ARTIFACT")" == "600" ]]
 '''
+    import os
+
+    clean_env = {k: v for k, v in os.environ.items() if k != "BASH_ENV"}
     result = subprocess.run(
         [bash, "-s"],
         cwd=ROOT,
+        env=clean_env,
         input=textwrap.dedent(harness).encode("utf-8"),
         capture_output=True,
         check=False,

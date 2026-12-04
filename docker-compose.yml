@@ -15,7 +15,7 @@ services:
       LOG_LEVEL: INFO
       ALLOWED_ORIGINS: http://localhost:3000
     volumes:
-      - ./backend/data:/app/backend/data
+      - app_data:/app/backend/data
     networks:
       - daisy-network
     healthcheck:
@@ -69,3 +69,6 @@ services:
 networks:
   daisy-network:
     driver: bridge
+
+volumes:
+  app_data:

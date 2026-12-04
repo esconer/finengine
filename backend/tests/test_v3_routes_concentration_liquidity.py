@@ -24,6 +24,19 @@ import pandas as pd
 import pytest
 
 from app.api import analytics as analytics_mod
+
+
+@pytest.fixture(autouse=True)
+def _freeze_liquidity_clock(monkeypatch):
+    """Pin analytics clock to the September 2026 snapshot date used by liquidity fixtures."""
+    from datetime import datetime as _dt
+
+    class _FrozenClock(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return _dt(2026, 9, 26, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(analytics_mod, "datetime", _FrozenClock)
 from app.api.analytics import (
     LIQUIDITY_SCORING_CURRENCY,
     get_concentration_metrics,

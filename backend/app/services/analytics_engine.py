@@ -7421,6 +7421,11 @@ def volatility_forecast_point(
                 f"dispersion: {'fewer than two observations' if window.size < 2 else 'every observation is the same value'}"
             )
         var_seed = float(np.var(window, ddof=1))
+        if not np.isfinite(var_seed):
+            raise ValueError(
+                f"EWMA forecast produced a non-finite sigma ({var_seed!r}) "
+                f"on a {int(window.size)}-observation window"
+            )
         seed_shock = float(np.sqrt(max(0.0, var_seed)))
         ewma_series = rust_accel.ewma_volatility_series(
             [seed_shock, *window.tolist()],
@@ -7539,6 +7544,52 @@ def volatility_forecast_point(
                                                             simulated=simulated)
     if variance_path.size == 0 or not np.isfinite(variance_path).all():
         raise ValueError(f"arch returned no finite {name} variance path")
+    if (
+        name == "EGARCH"
+        and np.any(variance_path <= 0.0)
+        and _measures_dispersion(scaled.to_numpy(dtype=float))
+    ):
+        # Guard against arch EGARCH log-variance underflow (deeply negative
+        # alpha[1] driving exp(log_sigma2) -> 0.0 on a non-constant series).
+        sample_var = float(np.var(scaled.to_numpy(dtype=float), ddof=1))
+        retry_fit = model_obj.fit(
+            disp="off",
+            show_warning=False,
+            backcast=sample_var,
+        )
+        if h > 1:
+            seeded = type(retry_fit.model.distribution)(seed=EGARCH_SIMULATION_SEED)
+            retry_forecast = retry_fit.forecast(
+                horizon=h,
+                method="simulation",
+                simulations=FORECAST_SIMULATIONS,
+                rng=seeded.simulate([]),
+            )
+        else:
+            retry_forecast = retry_fit.forecast(horizon=1, method="analytic")
+        retry_path = AnalyticsEngine._forecast_variance_path(
+            retry_forecast, h, simulated=simulated
+        )
+        if (
+            retry_path.size > 0
+            and np.isfinite(retry_path).all()
+            and np.all(retry_path > 0.0)
+        ):
+            variance_path = retry_path
+        else:
+            garch_fallback = arch_model(
+                scaled, vol="Garch", p=1, q=1, dist="normal", rescale=False
+            ).fit(disp="off", show_warning=False, options={"maxiter": 100})
+            fb_forecast = garch_fallback.forecast(horizon=h, method="analytic")
+            fb_path = AnalyticsEngine._forecast_variance_path(
+                fb_forecast, h, simulated=False
+            )
+            if (
+                fb_path.size > 0
+                and np.isfinite(fb_path).all()
+                and np.all(fb_path > 0.0)
+            ):
+                variance_path = fb_path
     variance_path = np.maximum(variance_path, 0.0)
     annualized_path, return_space_path = (
         AnalyticsEngine._cumulative_forecast_volatility(variance_path)

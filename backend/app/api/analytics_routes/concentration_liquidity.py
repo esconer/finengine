@@ -1,7 +1,7 @@
 """Concentration, liquidity, and liquidity-limits analytics sub-router."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Dict, Mapping, Optional
 
 import pandas as pd
@@ -349,8 +349,8 @@ async def get_liquidity_metrics(
         tickers = _core._active_weight_tickers(allocation)
         
         # Fetch price and volume data + market caps for liquidity analysis concurrently
-        end = datetime.now().strftime('%Y-%m-%d')
-        start = (datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
+        end = _core.datetime.now().strftime('%Y-%m-%d')
+        start = (_core.datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
         
         sem = asyncio.Semaphore(5)
         async def fetch_liq(ticker: str):
@@ -608,8 +608,8 @@ async def get_liquidity_limits(
             )
             fx_rates[position.ticker] = float(pair.get("rate", 1.0) or 1.0)
 
-        end = datetime.now().strftime('%Y-%m-%d')
-        start = (datetime.now() - timedelta(days=60)).strftime('%Y-%m-%d')
+        end = _core.datetime.now().strftime('%Y-%m-%d')
+        start = (_core.datetime.now() - timedelta(days=60)).strftime('%Y-%m-%d')
 
         price_dfs = {}
         fetch_failures: Dict[str, str] = {}

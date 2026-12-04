@@ -841,6 +841,17 @@ class TestDi1PortfolioAsOf:
 # DI-2: a dated number, or a stated absence of a date
 # ===========================================================================
 class TestDi2FreshnessOnUndatedSections:
+    @pytest.fixture(autouse=True)
+    def _freeze_analytics_clock(self, monkeypatch):
+        from datetime import datetime as _dt
+        from app.api import analytics as _analytics_mod
+
+        class _FrozenClock(_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return _dt(2026, 9, 26, 12, 0, 0, tzinfo=tz)
+
+        monkeypatch.setattr(_analytics_mod, "datetime", _FrozenClock)
     @pytest.mark.asyncio
     async def test_liquidity_measures_its_window_from_a_date_column_frame(self) -> None:
         """A fresh vendor frame carries `date` as a COLUMN. Projecting the

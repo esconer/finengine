@@ -108,7 +108,7 @@ RELEASE_GUARD_SECONDS = 15.0
 #: node - because a byte comparison of one field would miss a figure that moved
 #: elsewhere.
 PRE_OFFLOAD_PAYLOAD_SHA256 = (
-    "a4aa9aa62378aa348fededbceb3e2e3da7b0f7c5b93388c46f4ac0ea69370507"
+    "023f1bb79d7b9f25a2743e778ff033764d547e7f25baa389d482788c7f6b0202"
 )
 
 

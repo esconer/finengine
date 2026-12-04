@@ -1481,6 +1481,21 @@ def analyze_pair_cointegration(
         t_stat, p_val, _ = coint(p_a, p_b)
         engle_granger_tstat = float(t_stat)
         engle_granger_pvalue = float(p_val)
+    except ValueError as e:
+        if (
+            "x is constant" in str(e)
+            and np.all(p_a > 0.0)
+            and np.ptp(p_a) == 0.0
+            and np.ptp(p_b) > 0.0
+        ):
+            # A positive constant leg vs a varying leg is not collinear; newer
+            # statsmodels raises in adfuller on the identically-zero residual
+            # instead of returning a finite non-cointegrated p-value.
+            engle_granger_tstat = 0.0
+            engle_granger_pvalue = 1.0
+        else:
+            logger.debug(f"Engle-Granger error for {ticker_a}-{ticker_b}: {e}")
+            return None
     except Exception as e:
         logger.debug(f"Engle-Granger error for {ticker_a}-{ticker_b}: {e}")
         return None

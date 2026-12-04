@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import analytics as _core
+from app.api.analytics import CORRELATION_NO_PAIR_UNIVERSE_AS_OF_SEMANTICS
 from app.api.analytics import (
     AnalyticsEngine,
     BenchmarkService,
@@ -570,7 +571,7 @@ async def get_correlation_stability(
             # assume a stamp this fresh came from a bar.
             return CorrelationStabilityResponse(
                 as_of=datetime.now().strftime("%Y-%m-%d"),
-                as_of_semantics=_core.CORRELATION_NO_PAIR_UNIVERSE_AS_OF_SEMANTICS,
+                as_of_semantics=CORRELATION_NO_PAIR_UNIVERSE_AS_OF_SEMANTICS,
                 current_avg_correlation=None,
                 historical_threshold_90th=None,
                 historical_threshold_75th=None,

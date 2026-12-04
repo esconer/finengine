@@ -42,6 +42,13 @@ from starlette.testclient import TestClient
 from app.models.schemas import ScreenerResponse, ScreenerUnscored
 from app.services.screener_service import ScreenerService
 
+
+@pytest.fixture(autouse=True)
+def _clear_screener_cache():
+    ScreenerService._cache.clear()
+    yield
+    ScreenerService._cache.clear()
+
 #: The service's own side-channel keys, in its declaration order. Matched here
 #: so a rename in the service fails loudly instead of publishing a vocabulary the
 #: schema's docstring no longer describes.

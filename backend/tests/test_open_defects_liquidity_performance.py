@@ -175,15 +175,24 @@ _LIQ_DATES = pd.bdate_range(end=pd.Timestamp("2026-09-22"), periods=20)
 
 
 async def _liquidity(caps, *, frames=None, positions=None):
+    from datetime import datetime as _dt
+    from unittest.mock import patch
+
+    class _FrozenClock(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return _dt(2026, 9, 26, 12, 0, 0, tzinfo=tz)
+
     frames = frames if frames is not None else {
         ticker: _ohlcv(_LIQ_DATES) for ticker in caps
     }
     tickers = positions if positions is not None else list(caps)
-    return await get_liquidity_metrics(
-        db=_db([_pos(ticker) for ticker in tickers]),
-        data_service=_QuoteMarket(frames, caps),
-        analytics_engine=analytics_mod.AnalyticsEngine(),
-    )
+    with patch.object(analytics_mod, "datetime", _FrozenClock):
+        return await get_liquidity_metrics(
+            db=_db([_pos(ticker) for ticker in tickers]),
+            data_service=_QuoteMarket(frames, caps),
+            analytics_engine=analytics_mod.AnalyticsEngine(),
+        )
 
 
 # A quote cap of None/0 falls through to the annualised-turnover estimate, and a
