@@ -585,7 +585,7 @@ export const portfolioApi = {
   },
 
   async deleteTransaction(id: number): Promise<{ success?: boolean; deleted_id?: number; message?: string }> {
-    const response = await apiClient.delete(`/portfolio/transactions/${id}`);
+    const response = await apiClient.delete(`/portfolio/transactions/${encodeURIComponent(String(id))}`);
     return response.data;
   },
 
@@ -1492,6 +1492,82 @@ export const alertsApi = {
 
   async evaluateRules(): Promise<AlertEvaluationResponse> {
     const response = await apiClient.post('/alerts/evaluate');
+    return response.data;
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Local System Operations: SQLite Backups & Broker WebSocket Feed
+// ---------------------------------------------------------------------------
+
+export interface SystemBackupSnapshot {
+  filename: string;
+  path?: string | null;
+  size_bytes?: number | null;
+  size_kb?: number | null;
+  size_mb?: number | null;
+  created_at?: string | null;
+  timestamp?: string | null;
+  modified_at?: string | null;
+  integrity?: string | boolean | null;
+  integrity_ok?: boolean | null;
+  integrity_status?: string | null;
+  sha256?: string | null;
+}
+
+export interface SystemBackupsListResponse {
+  backups?: SystemBackupSnapshot[];
+  snapshots?: SystemBackupSnapshot[];
+  items?: SystemBackupSnapshot[];
+  count?: number;
+  backup_dir?: string | null;
+  retention_count?: number | null;
+  max_backups?: number | null;
+  last_backup_at?: string | null;
+  status?: string | null;
+}
+
+export interface SystemBackupRunResponse {
+  success?: boolean;
+  status?: string | null;
+  filename?: string | null;
+  path?: string | null;
+  size_bytes?: number | null;
+  created_at?: string | null;
+  timestamp?: string | null;
+  integrity?: string | boolean | null;
+  integrity_ok?: boolean | null;
+  integrity_status?: string | null;
+  backup?: SystemBackupSnapshot | null;
+  message?: string | null;
+}
+
+export interface BrokerWsStatusResponse {
+  provider: string | null;
+  enabled: boolean;
+  configured?: boolean;
+  connected?: boolean;
+  status?: string | null;
+  supported_providers: string[];
+  env_vars?: string[];
+  message?: string | null;
+  last_tick_at?: string | null;
+}
+
+// Local System Operations API (SQLite Backups & Broker WebSocket Feed)
+export const systemApi = {
+  async getBackups(): Promise<SystemBackupsListResponse> {
+    const response = await apiClient.get('/system/backups');
+    return response.data;
+  },
+
+  async triggerBackup(): Promise<SystemBackupRunResponse> {
+    const response = await apiClient.post('/system/backups/run');
+    return response.data;
+  },
+
+  async getBrokerWsStatus(): Promise<BrokerWsStatusResponse> {
+    const response = await apiClient.get('/system/broker-ws/status');
     return response.data;
   },
 };

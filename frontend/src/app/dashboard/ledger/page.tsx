@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { portfolioApi } from '@/lib/api';
 import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
 import { formatCurrency, formatPercentage, toDateOnlyString } from '@/lib/utils';
@@ -23,6 +24,10 @@ import {
     IndianRupee,
     Clock,
     CheckCircle2,
+    Briefcase,
+    GitBranch,
+    Upload,
+    ArrowUpRight,
 } from 'lucide-react';
 
 const MISSING = '\u2014';
@@ -57,7 +62,16 @@ export default function PortfolioLedgerPage() {
     const [currency, setCurrency] = useState<string>('INR');
     const [notes, setNotes] = useState<string>('');
 
+    const isMountedRef = useRef<boolean>(true);
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
+
     const loadLedger = useCallback(async () => {
+        if (!isMountedRef.current) return;
         setLoading(true);
         setError(null);
         try {
@@ -67,23 +81,27 @@ export default function PortfolioLedgerPage() {
                 portfolioApi.getRealizedGains(),
                 portfolioApi.getXirr(),
             ]);
+            if (!isMountedRef.current) return;
             setTransactions(txRes.transactions ?? []);
             setTaxLots(lotsRes.tax_lots ?? lotsRes.lots ?? []);
             setRealizedGains(gainsRes);
             setXirrData(xirrRes);
         } catch (err) {
+            if (!isMountedRef.current) return;
             setError(
                 err instanceof Error && err.message
                     ? err.message
                     : 'Failed to load portfolio ledger data.'
             );
         } finally {
-            setLoading(false);
+            if (isMountedRef.current) {
+                setLoading(false);
+            }
         }
     }, []);
 
     useEffect(() => {
-        loadLedger();
+        void loadLedger();
     }, [loadLedger]);
 
     const handleCreateTransaction = async (e: React.FormEvent) => {
@@ -110,8 +128,8 @@ export default function PortfolioLedgerPage() {
                 trade_date: tradeDate,
                 quantity: qtyNum,
                 price: priceNum,
-                fees: Number.isFinite(feesNum) ? feesNum : 0,
-                taxes: Number.isFinite(taxesNum) ? taxesNum : 0,
+                fees: Number.isFinite(feesNum) && feesNum >= 0 ? feesNum : 0,
+                taxes: Number.isFinite(taxesNum) && taxesNum >= 0 ? taxesNum : 0,
                 currency,
                 notes: notes.trim() ? notes.trim() : null,
             });
@@ -187,7 +205,7 @@ export default function PortfolioLedgerPage() {
             header: 'Type',
             cell: ({ row }) => {
                 const data = row.original;
-                const upper = data.txn_type.toUpperCase();
+                const upper = (data.txn_type ?? '').toUpperCase();
                 const badgeClass =
                     upper === 'BUY'
                         ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300'
@@ -391,9 +409,11 @@ export default function PortfolioLedgerPage() {
                 const data = row.original;
                 const val = data.realized_pnl_net;
                 const colorClass =
-                    val >= 0
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400';
+                    typeof val === 'number' && Number.isFinite(val)
+                        ? val >= 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        : 'text-gray-500 dark:text-gray-400';
                 return (
                     <span className={`font-mono text-xs font-semibold ${colorClass}`}>
                         {formatCurrency(val, data.currency || 'INR')}
@@ -466,6 +486,54 @@ export default function PortfolioLedgerPage() {
                     <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
                     <span>Refresh</span>
                 </button>
+            </div>
+
+            {/* Institutional Portfolio Workflow Toolbar */}
+            <div
+                data-testid="ledger-portfolio-toolbar"
+                className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 shadow-sm"
+            >
+                <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                        href="/dashboard/portfolio?action=tax"
+                        data-testid="ledger-link-tax-report"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition-colors"
+                    >
+                        <Receipt className="w-3.5 h-3.5" />
+                        <span>Indian Tax Report (STCG/LTCG)</span>
+                        <ArrowUpRight className="w-3 h-3 opacity-80" />
+                    </Link>
+
+                    <Link
+                        href="/dashboard/portfolio?action=corp-action"
+                        data-testid="ledger-link-corp-action"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 transition-colors"
+                    >
+                        <GitBranch className="w-3.5 h-3.5" />
+                        <span>Corporate Actions (Split/Bonus/Demerger)</span>
+                        <ArrowUpRight className="w-3 h-3 opacity-80" />
+                    </Link>
+
+                    <Link
+                        href="/dashboard/portfolio?action=import"
+                        data-testid="ledger-link-csv-import"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 transition-colors"
+                    >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>Import Zerodha/Groww/Generic CSV</span>
+                        <ArrowUpRight className="w-3 h-3 opacity-80" />
+                    </Link>
+                </div>
+
+                <Link
+                    href="/dashboard/portfolio"
+                    data-testid="ledger-link-portfolio"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+                >
+                    <Briefcase className="w-3.5 h-3.5 text-blue-400" />
+                    <span>Portfolio Holdings</span>
+                    <ArrowUpRight className="w-3 h-3 opacity-80" />
+                </Link>
             </div>
 
             {error && (

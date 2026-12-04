@@ -1,8 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   AlertCircle,
+  ArrowUpRight,
+  BookOpen,
   Briefcase,
   CheckCircle2,
   Download,
@@ -162,7 +166,10 @@ function getImportSkippedCount(res: LedgerCsvImportResponse): number {
   return dup + nonExec;
 }
 
-export default function PortfolioPage() {
+function PortfolioPageContent() {
+  const searchParams = useSearchParams();
+  const isMountedRef = useRef<boolean>(true);
+  const handledActionRef = useRef<string | null>(null);
   const [portfolioId, setPortfolioId] = useState<string>('default');
   const [portfolio, setPortfolio] = useState<PortfolioSummary | null>(null);
   const [xirrData, setXirrData] = useState<PortfolioXirrResponse | null>(null);
@@ -197,7 +204,15 @@ export default function PortfolioPage() {
   const [caError, setCaError] = useState<string | null>(null);
   const [caResult, setCaResult] = useState<CorporateActionResponse | null>(null);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   const loadPortfolio = useCallback(async () => {
+    if (!isMountedRef.current) return;
     setLoading(true);
     setError(null);
     try {
@@ -205,6 +220,7 @@ export default function PortfolioPage() {
         portfolioApi.getPortfolio({ currency: 'INR' }),
         portfolioApi.getXirr(),
       ]);
+      if (!isMountedRef.current) return;
 
       if (summaryRes.status === 'fulfilled') {
         setPortfolio(summaryRes.value);
@@ -223,12 +239,14 @@ export default function PortfolioPage() {
         setXirrData(null);
       }
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadPortfolio();
+    void loadPortfolio();
   }, [loadPortfolio]);
 
   const positions = useMemo<PortfolioPosition[]>(
@@ -264,6 +282,7 @@ export default function PortfolioPage() {
   // --- Tax Report Handlers ---
   const fetchTaxReport = useCallback(
     async (fy: string) => {
+      if (!isMountedRef.current) return;
       setTaxLoading(true);
       setTaxError(null);
       try {
@@ -271,21 +290,47 @@ export default function PortfolioPage() {
           activePortfolioId,
           fy === 'ALL' ? undefined : { fy }
         );
+        if (!isMountedRef.current) return;
         setTaxReport(normalizeTaxReport(res, fy));
       } catch (err) {
+        if (!isMountedRef.current) return;
         setTaxReport(null);
         setTaxError(err instanceof Error ? err.message : 'Failed to load Indian tax report.');
       } finally {
-        setTaxLoading(false);
+        if (isMountedRef.current) {
+          setTaxLoading(false);
+        }
       }
     },
     [activePortfolioId]
   );
 
-  const openTaxModal = () => {
+  const openTaxModal = useCallback(() => {
     setActiveModal('tax');
-    fetchTaxReport(selectedFy);
-  };
+    void fetchTaxReport(selectedFy);
+  }, [fetchTaxReport, selectedFy]);
+
+  // Honor ?action=tax|import|corp-action deep-links from /dashboard/ledger
+  useEffect(() => {
+    const rawAction = searchParams?.get('action')?.trim().toLowerCase() ?? null;
+    if (!rawAction || handledActionRef.current === rawAction) {
+      return;
+    }
+    if (rawAction === 'tax') {
+      handledActionRef.current = rawAction;
+      openTaxModal();
+    } else if (rawAction === 'import') {
+      handledActionRef.current = rawAction;
+      setImportError(null);
+      setImportResult(null);
+      setActiveModal('import');
+    } else if (rawAction === 'corp-action' || rawAction === 'corporate-action') {
+      handledActionRef.current = rawAction;
+      setCaError(null);
+      setCaResult(null);
+      setActiveModal('corporate-action');
+    }
+  }, [searchParams, openTaxModal]);
 
   const handleFyChange = (fy: string) => {
     setSelectedFy(fy);
@@ -506,22 +551,29 @@ export default function PortfolioPage() {
   // --- Portfolio One-Click Exports ---
   const exportRows = useMemo(
     () =>
-      positions.map((pos) => ({
-        ticker: pos.ticker,
-        name: pos.custom_name || pos.ticker,
-        sector: pos.sector || 'N/A',
-        quantity: pos.quantity,
-        buy_price: pos.buy_price_base ?? pos.buy_price,
-        last_price: pos.last_price_base ?? pos.last_price,
-        total_cost: pos.total_cost_base ?? pos.total_cost,
-        market_value: pos.current_value_base ?? pos.market_value_base ?? pos.current_value ?? pos.market_value,
-        weight_pct: Number((pos.weight * 100).toFixed(2)),
-        unrealized_pnl: pos.unrealized_gain_loss_base ?? pos.unrealized_gain_loss,
-        unrealized_pnl_pct: Number(
-          (((pos.unrealized_gain_loss_pct_base ?? pos.unrealized_gain_loss_pct) || 0) * 100).toFixed(2)
-        ),
-        added_on: pos.added_on,
-      })),
+      positions.map((pos) => {
+        const rawPct = pos.unrealized_gain_loss_pct_base ?? pos.unrealized_gain_loss_pct;
+        return {
+          ticker: pos.ticker,
+          name: pos.custom_name || pos.ticker,
+          sector: pos.sector || 'N/A',
+          quantity: pos.quantity,
+          buy_price: pos.buy_price_base ?? pos.buy_price,
+          last_price: pos.last_price_base ?? pos.last_price,
+          total_cost: pos.total_cost_base ?? pos.total_cost,
+          market_value: pos.current_value_base ?? pos.market_value_base ?? pos.current_value ?? pos.market_value,
+          weight_pct:
+            typeof pos.weight === 'number' && Number.isFinite(pos.weight)
+              ? Number((pos.weight * 100).toFixed(2))
+              : null,
+          unrealized_pnl: pos.unrealized_gain_loss_base ?? pos.unrealized_gain_loss,
+          unrealized_pnl_pct:
+            typeof rawPct === 'number' && Number.isFinite(rawPct)
+              ? Number((rawPct * 100).toFixed(2))
+              : null,
+          added_on: pos.added_on,
+        };
+      }),
     [positions]
   );
 
@@ -606,11 +658,13 @@ export default function PortfolioPage() {
           rows: exportRows.map((row) => [
             row.ticker,
             row.sector,
-            row.quantity.toLocaleString('en-IN', { maximumFractionDigits: 4 }),
+            typeof row.quantity === 'number' && Number.isFinite(row.quantity)
+              ? row.quantity.toLocaleString('en-IN', { maximumFractionDigits: 4 })
+              : 'N/A',
             formatCurrency(row.buy_price, 'INR'),
             formatCurrency(row.last_price, 'INR'),
             formatCurrency(row.market_value, 'INR'),
-            `${row.weight_pct.toFixed(2)}%`,
+            row.weight_pct !== null ? `${row.weight_pct.toFixed(2)}%` : 'N/A',
             formatCurrency(row.unrealized_pnl, 'INR'),
           ]),
         },
@@ -713,6 +767,16 @@ export default function PortfolioPage() {
               <GitBranch className="w-3.5 h-3.5" />
               <span>Apply Corporate Action</span>
             </button>
+
+            <Link
+              href="/dashboard/ledger"
+              data-testid="full-transaction-ledger-link"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Full Transaction Ledger</span>
+              <ArrowUpRight className="w-3 h-3 opacity-80" />
+            </Link>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -903,17 +967,27 @@ export default function PortfolioPage() {
                       </td>
                       <td className="py-2.5 px-4 font-sans text-slate-400">{pos.sector || 'N/A'}</td>
                       <td className="py-2.5 px-4 text-right">
-                        {pos.quantity.toLocaleString('en-IN', { maximumFractionDigits: 4 })}
+                        {typeof pos.quantity === 'number' && Number.isFinite(pos.quantity)
+                          ? pos.quantity.toLocaleString('en-IN', { maximumFractionDigits: 4 })
+                          : 'N/A'}
                       </td>
                       <td className="py-2.5 px-4 text-right">{formatCurrency(buy, 'INR')}</td>
                       <td className="py-2.5 px-4 text-right">{formatCurrency(ltp, 'INR')}</td>
                       <td className="py-2.5 px-4 text-right font-semibold text-white">
                         {formatCurrency(mv, 'INR')}
                       </td>
-                      <td className="py-2.5 px-4 text-right">{(pos.weight * 100).toFixed(2)}%</td>
+                      <td className="py-2.5 px-4 text-right">
+                        {typeof pos.weight === 'number' && Number.isFinite(pos.weight)
+                          ? `${(pos.weight * 100).toFixed(2)}%`
+                          : 'N/A'}
+                      </td>
                       <td
                         className={`py-2.5 px-4 text-right font-semibold ${
-                          pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          typeof pnl === 'number' && Number.isFinite(pnl)
+                            ? pnl >= 0
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
+                            : 'text-slate-400'
                         }`}
                       >
                         {formatCurrency(pnl, 'INR')}
@@ -1088,7 +1162,11 @@ export default function PortfolioPage() {
                               </td>
                               <td
                                 className={`py-2 px-3 text-right font-semibold ${
-                                  (row.realized_pnl_net ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                  row.realized_pnl_net === null
+                                    ? 'text-slate-400'
+                                    : row.realized_pnl_net >= 0
+                                    ? 'text-emerald-400'
+                                    : 'text-rose-400'
                                 }`}
                               >
                                 {row.realized_pnl_net !== null
@@ -1378,5 +1456,20 @@ export default function PortfolioPage() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+export default function PortfolioPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-950 text-slate-400 p-6 text-xs flex items-center gap-2">
+          <RefreshCw className="w-4 h-4 animate-spin text-blue-400" />
+          <span>Loading portfolio workspace...</span>
+        </div>
+      }
+    >
+      <PortfolioPageContent />
+    </Suspense>
   );
 }

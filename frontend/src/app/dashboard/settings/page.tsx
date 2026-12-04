@@ -2,7 +2,14 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePortfolioStore, useAnalyticsStore } from '@/lib/store';
-import { dataApi, lakeApi } from '@/lib/api';
+import {
+    dataApi,
+    lakeApi,
+    systemApi,
+    type BrokerWsStatusResponse,
+    type SystemBackupRunResponse,
+    type SystemBackupSnapshot,
+} from '@/lib/api';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import type { LakeHealthResponse, LakeSyncProfile, LakeSyncResponse } from '@/types';
 import {
@@ -16,6 +23,10 @@ import {
     AlertTriangle,
     Database,
     Download,
+    Archive,
+    Radio,
+    ShieldCheck,
+    Terminal,
 } from 'lucide-react';
 
 type PrimarySource = 'bfinance' | 'yfinance';
@@ -52,6 +63,74 @@ const SYNC_PROFILES: Array<{ value: LakeSyncProfile; label: string }> = [
 
 const MISSING = '\u2014';
 
+function formatBackupSize(snapshot: SystemBackupSnapshot): string {
+    if (typeof snapshot.size_bytes === 'number' && Number.isFinite(snapshot.size_bytes) && snapshot.size_bytes >= 0) {
+        if (snapshot.size_bytes < 1024) {
+            return `${snapshot.size_bytes.toLocaleString('en-IN')} B`;
+        }
+        if (snapshot.size_bytes < 1024 * 1024) {
+            return `${(snapshot.size_bytes / 1024).toFixed(1)} KB`;
+        }
+        return `${(snapshot.size_bytes / (1024 * 1024)).toFixed(2)} MB`;
+    }
+    if (typeof snapshot.size_mb === 'number' && Number.isFinite(snapshot.size_mb) && snapshot.size_mb >= 0) {
+        return `${snapshot.size_mb.toFixed(2)} MB`;
+    }
+    if (typeof snapshot.size_kb === 'number' && Number.isFinite(snapshot.size_kb) && snapshot.size_kb >= 0) {
+        return `${snapshot.size_kb.toFixed(1)} KB`;
+    }
+    return MISSING;
+}
+
+function formatBackupTimestamp(snapshot: SystemBackupSnapshot): string {
+    return snapshot.created_at ?? snapshot.timestamp ?? snapshot.modified_at ?? MISSING;
+}
+
+function formatBackupIntegrity(snapshot: SystemBackupSnapshot): { label: string; className: string } {
+    if (snapshot.integrity_ok === true || snapshot.integrity === true) {
+        return {
+            label: 'Verified',
+            className: 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70',
+        };
+    }
+    if (snapshot.integrity_ok === false || snapshot.integrity === false) {
+        return {
+            label: 'Failed',
+            className: 'bg-red-950/60 text-red-300 border-red-800/70',
+        };
+    }
+    const raw = (
+        typeof snapshot.integrity_status === 'string'
+            ? snapshot.integrity_status
+            : typeof snapshot.integrity === 'string'
+            ? snapshot.integrity
+            : ''
+    ).trim();
+    if (!raw) {
+        return {
+            label: 'Unchecked',
+            className: 'bg-slate-800 text-slate-300 border-slate-700',
+        };
+    }
+    const lower = raw.toLowerCase();
+    if (lower === 'ok' || lower === 'valid' || lower === 'passed' || lower === 'verified') {
+        return {
+            label: raw.toUpperCase() === 'OK' ? 'OK' : raw,
+            className: 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70',
+        };
+    }
+    if (lower === 'failed' || lower === 'corrupt' || lower === 'error') {
+        return {
+            label: raw,
+            className: 'bg-red-950/60 text-red-300 border-red-800/70',
+        };
+    }
+    return {
+        label: raw,
+        className: 'bg-amber-950/60 text-amber-300 border-amber-800/70',
+    };
+}
+
 function formatLakeStatusBadge(status: LakeHealthResponse['data_status']): {
     label: string;
     className: string;
@@ -78,11 +157,14 @@ function formatLakeStatusBadge(status: LakeHealthResponse['data_status']): {
 
 export default function SettingsPage() {
     const { fetchPortfolio } = usePortfolioStore();
+    const isMountedRef = useRef<boolean>(true);
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const cacheTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     useEffect(() => {
+        isMountedRef.current = true;
         return () => {
+            isMountedRef.current = false;
             if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
             if (cacheTimerRef.current) clearTimeout(cacheTimerRef.current);
         };
@@ -106,18 +188,34 @@ export default function SettingsPage() {
     const [syncResult, setSyncResult] = useState<LakeSyncResponse | null>(null);
     const [syncError, setSyncError] = useState<string | null>(null);
 
+    // Local SQLite Backups & Optional Broker WebSocket Status state
+    const [backups, setBackups] = useState<SystemBackupSnapshot[]>([]);
+    const [backupDir, setBackupDir] = useState<string | null>(null);
+    const [backupsLoading, setBackupsLoading] = useState<boolean>(false);
+    const [backupsError, setBackupsError] = useState<string | null>(null);
+    const [isCreatingBackup, setIsCreatingBackup] = useState<boolean>(false);
+    const [backupCreateResult, setBackupCreateResult] = useState<SystemBackupRunResponse | null>(null);
+    const [backupCreateError, setBackupCreateError] = useState<string | null>(null);
+
+    const [brokerWsStatus, setBrokerWsStatus] = useState<BrokerWsStatusResponse | null>(null);
+    const [brokerWsLoading, setBrokerWsLoading] = useState<boolean>(false);
+    const [brokerWsError, setBrokerWsError] = useState<string | null>(null);
+
     // Only the primary data-source preference is persisted (backend
     // PUT /data/config accepts primary_source|cache_ttl_minutes|enable_cache).
     // No placebo controls: nothing else is offered until a real backend key exists.
     const dirty = savedSource === null || primarySource !== savedSource;
 
     const loadLakeHealth = useCallback(async () => {
+        if (!isMountedRef.current) return;
         setLakeLoading(true);
         setLakeError(null);
         try {
             const health = await lakeApi.getHealth();
+            if (!isMountedRef.current) return;
             setLakeHealth(health);
         } catch (err) {
+            if (!isMountedRef.current) return;
             setLakeHealth(null);
             setLakeError(
                 err instanceof Error && err.message
@@ -125,11 +223,72 @@ export default function SettingsPage() {
                     : 'Could not reach the Data Lake health endpoint.'
             );
         } finally {
-            setLakeLoading(false);
+            if (isMountedRef.current) {
+                setLakeLoading(false);
+            }
         }
     }, []);
 
-    // Load the persisted primary source and live lake health
+    const loadLocalOps = useCallback(async () => {
+        if (!isMountedRef.current) return;
+        const canLoadBackups = typeof systemApi?.getBackups === 'function';
+        const canLoadBrokerWs = typeof systemApi?.getBrokerWsStatus === 'function';
+        if (!canLoadBackups && !canLoadBrokerWs) {
+            return;
+        }
+
+        if (canLoadBackups) {
+            setBackupsLoading(true);
+            setBackupsError(null);
+        }
+        if (canLoadBrokerWs) {
+            setBrokerWsLoading(true);
+            setBrokerWsError(null);
+        }
+
+        const [backupsRes, wsRes] = await Promise.allSettled([
+            canLoadBackups ? systemApi.getBackups() : Promise.resolve(null),
+            canLoadBrokerWs ? systemApi.getBrokerWsStatus() : Promise.resolve(null),
+        ]);
+
+        if (!isMountedRef.current) return;
+
+        if (canLoadBackups) {
+            if (backupsRes.status === 'fulfilled' && backupsRes.value) {
+                const list =
+                    backupsRes.value.backups ??
+                    backupsRes.value.snapshots ??
+                    backupsRes.value.items ??
+                    [];
+                setBackups(Array.isArray(list) ? list : []);
+                setBackupDir(backupsRes.value.backup_dir ?? null);
+            } else if (backupsRes.status === 'rejected') {
+                setBackups([]);
+                setBackupsError(
+                    backupsRes.reason instanceof Error && backupsRes.reason.message
+                        ? backupsRes.reason.message
+                        : 'Could not load SQLite backup snapshots.'
+                );
+            }
+            setBackupsLoading(false);
+        }
+
+        if (canLoadBrokerWs) {
+            if (wsRes.status === 'fulfilled' && wsRes.value) {
+                setBrokerWsStatus(wsRes.value);
+            } else if (wsRes.status === 'rejected') {
+                setBrokerWsStatus(null);
+                setBrokerWsError(
+                    wsRes.reason instanceof Error && wsRes.reason.message
+                        ? wsRes.reason.message
+                        : 'Could not reach the Broker WebSocket status endpoint.'
+                );
+            }
+            setBrokerWsLoading(false);
+        }
+    }, []);
+
+    // Load the persisted primary source, live lake health, and local ops status
     useEffect(() => {
         let cancelled = false;
         dataApi.getConfig()
@@ -143,10 +302,11 @@ export default function SettingsPage() {
                 /* keep default bfinance on failure — backend falls back identically */
             });
 
-        loadLakeHealth();
+        void loadLakeHealth();
+        void loadLocalOps();
 
         return () => { cancelled = true; };
-    }, [loadLakeHealth]);
+    }, [loadLakeHealth, loadLocalOps]);
 
     const fallbackChain =
         primarySource === 'bfinance'
@@ -240,7 +400,33 @@ export default function SettingsPage() {
                     : 'Data Lake sync failed.'
             );
         } finally {
-            setIsSyncing(false);
+            if (isMountedRef.current) {
+                setIsSyncing(false);
+            }
+        }
+    };
+
+    const handleCreateBackup = async () => {
+        if (typeof systemApi?.triggerBackup !== 'function') return;
+        setIsCreatingBackup(true);
+        setBackupCreateError(null);
+        setBackupCreateResult(null);
+        try {
+            const res = await systemApi.triggerBackup();
+            if (!isMountedRef.current) return;
+            setBackupCreateResult(res);
+            await loadLocalOps();
+        } catch (err) {
+            if (!isMountedRef.current) return;
+            setBackupCreateError(
+                err instanceof Error && err.message
+                    ? err.message
+                    : 'SQLite backup failed. Is the backend running?'
+            );
+        } finally {
+            if (isMountedRef.current) {
+                setIsCreatingBackup(false);
+            }
         }
     };
 
@@ -607,9 +793,18 @@ export default function SettingsPage() {
                                 Sync {syncResult.status} ({syncResult.profile}, contract {syncResult.contract_version})
                             </p>
                             <p className="text-emerald-400/80 mt-0.5">
-                                Downloaded: {syncResult.downloaded.toLocaleString('en-IN')} · Up-to-date skipped:{' '}
-                                {syncResult.up_to_date_skipped.toLocaleString('en-IN')} · Manifest total:{' '}
-                                {syncResult.total_in_manifest.toLocaleString('en-IN')}
+                                Downloaded:{' '}
+                                {typeof syncResult.downloaded === 'number' && Number.isFinite(syncResult.downloaded)
+                                    ? syncResult.downloaded.toLocaleString('en-IN')
+                                    : MISSING}{' '}
+                                · Up-to-date skipped:{' '}
+                                {typeof syncResult.up_to_date_skipped === 'number' && Number.isFinite(syncResult.up_to_date_skipped)
+                                    ? syncResult.up_to_date_skipped.toLocaleString('en-IN')
+                                    : MISSING}{' '}
+                                · Manifest total:{' '}
+                                {typeof syncResult.total_in_manifest === 'number' && Number.isFinite(syncResult.total_in_manifest)
+                                    ? syncResult.total_in_manifest.toLocaleString('en-IN')
+                                    : MISSING}
                             </p>
                         </div>
                     </div>
@@ -625,6 +820,265 @@ export default function SettingsPage() {
                         searchablePlaceholder="Filter datasets..."
                     />
                 )}
+            </section>
+
+            {/* Local SQLite Backups & Broker WebSocket Feed */}
+            <section
+                aria-label="Local SQLite Backups and Broker WebSocket Feed"
+                data-testid="local-ops-section"
+                className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-6"
+            >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center space-x-2">
+                        <Archive className="h-5 w-5 text-emerald-400" />
+                        <h2 className="text-base font-semibold text-white">
+                            Local SQLite Backups &amp; Broker WebSocket Feed
+                        </h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={loadLocalOps}
+                            disabled={backupsLoading || brokerWsLoading}
+                            className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition disabled:opacity-50"
+                        >
+                            <RefreshCw className={`w-3.5 h-3.5 ${backupsLoading || brokerWsLoading ? 'animate-spin' : ''}`} />
+                            <span>Refresh Ops</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={handleCreateBackup}
+                            disabled={isCreatingBackup}
+                            data-testid="create-backup-now-btn"
+                            className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg transition disabled:opacity-50"
+                        >
+                            {isCreatingBackup ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isCreatingBackup ? 'Creating Backup...' : 'Create Backup Now'}</span>
+                        </button>
+                    </div>
+                </div>
+
+                {/* SQLite Backup Snapshots */}
+                <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                            SQLite Backup Snapshots ({backups.length})
+                        </h3>
+                        {backupDir && (
+                            <span className="text-[11px] font-mono text-slate-500 break-all">
+                                Directory: {backupDir}
+                            </span>
+                        )}
+                    </div>
+
+                    {backupCreateError && (
+                        <div
+                            data-testid="backup-create-error"
+                            className="p-3 bg-red-950/40 border border-red-800/60 rounded-lg flex items-center space-x-2 text-red-300 text-xs"
+                        >
+                            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                            <span>{backupCreateError}</span>
+                        </div>
+                    )}
+
+                    {backupCreateResult && (
+                        <div
+                            data-testid="backup-create-result"
+                            className="p-3 bg-emerald-950/40 border border-emerald-800/60 rounded-lg flex items-center space-x-2 text-emerald-300 text-xs"
+                        >
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                            <span>
+                                {backupCreateResult.message ||
+                                    `Created SQLite backup snapshot ${
+                                        backupCreateResult.filename ?? backupCreateResult.backup?.filename ?? ''
+                                    }.`}
+                            </span>
+                        </div>
+                    )}
+
+                    {backupsError && (
+                        <div
+                            data-testid="backups-list-error"
+                            className="p-3 bg-red-950/40 border border-red-800/60 rounded-lg flex items-center space-x-2 text-red-300 text-xs"
+                        >
+                            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                            <span>{backupsError}</span>
+                        </div>
+                    )}
+
+                    {backupsLoading ? (
+                        <div className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400 flex items-center gap-2">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                            <span>Loading SQLite backup snapshots...</span>
+                        </div>
+                    ) : backups.length === 0 ? (
+                        <div
+                            data-testid="backups-empty-state"
+                            className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400"
+                        >
+                            No local SQLite backup snapshots found yet. Click &ldquo;Create Backup Now&rdquo; to take a verified snapshot.
+                        </div>
+                    ) : (
+                        <div className="overflow-x-auto rounded-lg border border-slate-800">
+                            <table className="w-full text-xs text-left text-slate-300">
+                                <thead className="bg-slate-950 text-slate-400 uppercase font-mono border-b border-slate-800">
+                                    <tr>
+                                        <th className="py-2 px-3">Filename</th>
+                                        <th className="py-2 px-3 text-right">Size</th>
+                                        <th className="py-2 px-3">Timestamp</th>
+                                        <th className="py-2 px-3">Integrity</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800 font-mono">
+                                    {backups.map((snap, idx) => {
+                                        const integrity = formatBackupIntegrity(snap);
+                                        return (
+                                            <tr key={`${snap.filename}-${idx}`} className="hover:bg-slate-800/40">
+                                                <td className="py-2 px-3 text-slate-100 break-all">
+                                                    {snap.filename || MISSING}
+                                                </td>
+                                                <td className="py-2 px-3 text-right whitespace-nowrap">
+                                                    {formatBackupSize(snap)}
+                                                </td>
+                                                <td className="py-2 px-3 whitespace-nowrap text-slate-400">
+                                                    {formatBackupTimestamp(snap)}
+                                                </td>
+                                                <td className="py-2 px-3 whitespace-nowrap">
+                                                    <span
+                                                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-sans font-medium border ${integrity.className}`}
+                                                    >
+                                                        {integrity.label}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </div>
+
+                {/* Optional Broker WebSocket Feed Status */}
+                <div className="pt-4 border-t border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2">
+                            <Radio className="h-4 w-4 text-cyan-400" />
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                                Optional Broker WebSocket Plugin
+                            </h3>
+                        </div>
+
+                        {brokerWsStatus && (
+                            <span
+                                data-testid="broker-ws-enabled-badge"
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${
+                                    brokerWsStatus.enabled
+                                        ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/70'
+                                        : 'bg-slate-800 text-slate-300 border-slate-700'
+                                }`}
+                            >
+                                {brokerWsStatus.enabled ? 'Enabled' : 'Disabled'}
+                            </span>
+                        )}
+                    </div>
+
+                    {brokerWsError && (
+                        <div
+                            data-testid="broker-ws-error"
+                            className="p-3 bg-red-950/40 border border-red-800/60 rounded-lg flex items-center space-x-2 text-red-300 text-xs"
+                        >
+                            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                            <span>{brokerWsError}</span>
+                        </div>
+                    )}
+
+                    {brokerWsLoading ? (
+                        <div className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400 flex items-center gap-2">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                            <span>Checking broker WebSocket plugin status...</span>
+                        </div>
+                    ) : brokerWsStatus ? (
+                        <div className="space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                                    <p className="text-[11px] text-slate-400">Provider</p>
+                                    <p
+                                        data-testid="broker-ws-provider"
+                                        className="text-sm font-mono font-medium text-white mt-0.5"
+                                    >
+                                        {brokerWsStatus.provider || 'Unconfigured'}
+                                    </p>
+                                </div>
+                                <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                                    <p className="text-[11px] text-slate-400">Plugin Status</p>
+                                    <p className="text-sm font-mono font-medium text-white mt-0.5">
+                                        {brokerWsStatus.status || (brokerWsStatus.enabled ? 'enabled' : 'disabled')}
+                                    </p>
+                                </div>
+                                <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                                    <p className="text-[11px] text-slate-400">Supported Providers</p>
+                                    <div className="flex flex-wrap gap-1.5 mt-1">
+                                        {Array.isArray(brokerWsStatus.supported_providers) &&
+                                        brokerWsStatus.supported_providers.length > 0 ? (
+                                            brokerWsStatus.supported_providers.map((prov) => (
+                                                <span
+                                                    key={prov}
+                                                    className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[11px] font-mono text-cyan-300"
+                                                >
+                                                    {prov}
+                                                </span>
+                                            ))
+                                        ) : (
+                                            <span className="text-xs font-mono text-slate-400">{MISSING}</span>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+
+                            {(!brokerWsStatus.enabled || !brokerWsStatus.provider) && (
+                                <div
+                                    data-testid="broker-ws-env-hint"
+                                    className="p-3.5 rounded-lg bg-slate-950/80 border border-slate-800 text-xs text-slate-300 space-y-1.5"
+                                >
+                                    <div className="flex items-center gap-1.5 font-medium text-cyan-300">
+                                        <Terminal className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Optional Live Tick Feed Setup (.env)</span>
+                                    </div>
+                                    <p className="text-slate-400">
+                                        To enable direct broker WebSocket streaming alongside the local SQLite/Parquet feed, set{' '}
+                                        <code className="px-1.5 py-0.5 rounded bg-slate-900 text-cyan-300 font-mono">
+                                            BROKER_WS_PROVIDER
+                                        </code>{' '}
+                                        and{' '}
+                                        <code className="px-1.5 py-0.5 rounded bg-slate-900 text-cyan-300 font-mono">
+                                            BROKER_WS_TOKEN
+                                        </code>{' '}
+                                        in your backend <code className="font-mono text-slate-200">.env</code> file and restart the server.
+                                    </p>
+                                </div>
+                            )}
+                        </div>
+                    ) : (
+                        <div className="p-3.5 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400">
+                            Broker WebSocket plugin is optional. Configure{' '}
+                            <code className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300 font-mono">
+                                BROKER_WS_PROVIDER
+                            </code>{' '}
+                            and{' '}
+                            <code className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300 font-mono">
+                                BROKER_WS_TOKEN
+                            </code>{' '}
+                            in <code className="font-mono text-slate-200">.env</code> to connect a live broker stream.
+                        </div>
+                    )}
+                </div>
             </section>
         </div>
     );
