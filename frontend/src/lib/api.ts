@@ -43,6 +43,11 @@ import {
   PortfolioTaxLotsResponse,
   PortfolioRealizedGainsResponse,
   PortfolioXirrResponse,
+  FinancialStatementsResponse,
+  MacroFxResponse,
+  MacroRatesResponse,
+  FpiMonthlyResponse,
+  AmfiMonthlyAumResponse,
 } from '@/types';
 
 // Create axios instance
@@ -705,7 +710,7 @@ export const companyDataApi = {
     ticker: string,
     statement: string = 'income',
     freq: string = 'annual'
-  ): Promise<any> {
+  ): Promise<FinancialStatementsResponse> {
     const response = await apiClient.get(`/data/financials/${encodeURIComponent(ticker)}`, {
       params: { statement, freq },
     });
@@ -1022,6 +1027,45 @@ export const mutualFundsApi = {
     const response = await apiClient.get(`/mutual-funds/${encodeURIComponent(schemeCode)}`, {
       params: { days },
     });
+    return response.data;
+  },
+
+  async getMonthlyAum(params?: {
+    start?: string;
+    end?: string;
+    category?: string;
+  }): Promise<AmfiMonthlyAumResponse> {
+    const response = await apiClient.get('/mutual-funds/aum', { params });
+    return response.data;
+  },
+};
+
+// Macro, FX & FPI Monthly Flows API
+export const macroApi = {
+  async getFxRates(params?: {
+    start?: string;
+    end?: string;
+    days?: number;
+  }): Promise<MacroFxResponse> {
+    const response = await apiClient.get('/macro/fx', { params });
+    return response.data;
+  },
+
+  async getMacroRates(params?: {
+    start?: string;
+    end?: string;
+    days?: number;
+  }): Promise<MacroRatesResponse> {
+    const response = await apiClient.get('/macro/rates', { params });
+    return response.data;
+  },
+
+  async getFpiMonthly(params?: {
+    start?: string;
+    end?: string;
+    months?: number;
+  }): Promise<FpiMonthlyResponse> {
+    const response = await apiClient.get('/macro/fpi-monthly', { params });
     return response.data;
   },
 };

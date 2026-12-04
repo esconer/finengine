@@ -108,8 +108,12 @@ vi.mock('@/lib/api', () => ({
   },
   companyDataApi: {
     getFinancialStatements: mocks.getFinancialStatements.mockResolvedValue({
-      columns: ['2025'],
-      data: { Sales: { '2025': 900000 } },
+      ticker: 'RELIANCE.NS',
+      source: 'bfinance',
+      statement: 'income',
+      freq: 'annual',
+      periods: ['2025'],
+      metrics: { Sales: { '2025': 900000 } },
     }),
   },
 }));

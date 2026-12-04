@@ -30,6 +30,7 @@ import {
     Landmark,
     Activity,
     Receipt,
+    Globe,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -173,6 +174,14 @@ export const navigation: NavigationItem[] = [
         description: 'NSE delivery spikes & institutional flows',
         title: 'India Flows & Microstructure',
         subtitle: 'NSE delivery % spikes, institutional cash flows, and ADV limits'
+    },
+    {
+        name: 'Macro & FX',
+        href: '/dashboard/macro',
+        icon: Globe,
+        description: 'India FX cross-rates, G-Sec yields, RBI repo & NSDL FPI flows',
+        title: 'India Macro, FX & FPI Flows',
+        subtitle: 'INR FX cross-rates, sovereign yields, RBI policy rates, and monthly NSDL FPI flows'
     },
     {
         name: 'Mutual Funds',

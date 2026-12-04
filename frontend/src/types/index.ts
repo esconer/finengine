@@ -1015,28 +1015,28 @@ export interface EquityResearchProfile {
   indices: string[];
   /** `Optional[float] = None` upstream: absent in some serialisations, null in others. Never a fabricated 0. */
   current_price?: number | null;
-  market_cap_cr?: number;
-  high_52w?: number;
-  low_52w?: number;
-  stock_pe?: number;
-  book_value?: number;
-  dividend_yield?: number;
-  roce?: number;
-  roe?: number;
-  face_value?: number;
-  debt_to_equity?: number;
-  peg_ratio?: number;
-  eps_ttm?: number;
-  promoter_holding?: number;
-  promoter_pledged?: number;
+  market_cap_cr?: number | null;
+  high_52w?: number | null;
+  low_52w?: number | null;
+  stock_pe?: number | null;
+  book_value?: number | null;
+  dividend_yield?: number | null;
+  roce?: number | null;
+  roe?: number | null;
+  face_value?: number | null;
+  debt_to_equity?: number | null;
+  peg_ratio?: number | null;
+  eps_ttm?: number | null;
+  promoter_holding?: number | null;
+  promoter_pledged?: number | null;
   custom_ratios: {
-    piotroski_score: number;
-    graham_number?: number;
-    graham_upside_pct?: number;
-    enterprise_value_cr?: number;
-    ev_to_ebitda?: number;
-    interest_coverage?: number;
-    cfo_to_pat_ratio?: number;
+    piotroski_score: number | null;
+    graham_number?: number | null;
+    graham_upside_pct?: number | null;
+    enterprise_value_cr?: number | null;
+    ev_to_ebitda?: number | null;
+    interest_coverage?: number | null;
+    cfo_to_pat_ratio?: number | null;
   };
   cagrs: Record<string, Record<string, string>>;
   pros: string[];
@@ -1342,4 +1342,105 @@ export interface PortfolioXirrResponse {
   current_market_value?: number | null;
   distinct_dates?: number | null;
   cash_flow_count?: number | null;
+}
+
+// Financial Statements Response (matches backend/app/services/company_data_service.py:430-437)
+export interface FinancialStatementsResponse {
+  ticker: string;
+  source?: string | null;
+  statement: 'income' | 'balance' | 'cashflow' | string;
+  freq: 'annual' | 'quarterly' | string;
+  periods: string[];
+  metrics: Record<string, Record<string, number | null>>;
+}
+
+// Macro / FX / FPI Monthly Types
+export interface MacroFxPoint {
+  date: string;
+  usd_inr?: number | null;
+  eur_inr?: number | null;
+  gbp_inr?: number | null;
+  jpy_inr?: number | null;
+  USDINR?: number | null;
+  EURINR?: number | null;
+  GBPINR?: number | null;
+  JPYINR?: number | null;
+}
+
+export interface MacroFxResponse {
+  data_status: string;
+  as_of: string | null;
+  count?: number;
+  source?: string | null;
+  latest?: MacroFxPoint | null;
+  series?: MacroFxPoint[];
+  rates?: MacroFxPoint[];
+}
+
+export interface MacroRatePoint {
+  date: string;
+  india_10y_pct?: number | null;
+  india_short_rate_pct?: number | null;
+  rbi_repo_pct?: number | null;
+  india_cpi_index?: number | null;
+  India10Y_Pct?: number | null;
+  IndiaShortRate_Pct?: number | null;
+  RBIRepo_Pct?: number | null;
+  IndiaCPI_Index?: number | null;
+}
+
+export interface MacroRatesResponse {
+  data_status: string;
+  as_of: string | null;
+  count?: number;
+  source?: string | null;
+  latest?: MacroRatePoint | null;
+  series?: MacroRatePoint[];
+  rates?: MacroRatePoint[];
+}
+
+export interface FpiMonthlyPoint {
+  date: string;
+  equity_net_cr?: number | null;
+  debt_net_cr?: number | null;
+  hybrid_net_cr?: number | null;
+  total_net_cr?: number | null;
+  equity_cr?: number | null;
+  debt_cr?: number | null;
+  hybrid_cr?: number | null;
+  total_cr?: number | null;
+}
+
+export interface FpiMonthlyResponse {
+  data_status: string;
+  as_of: string | null;
+  count?: number;
+  source?: string | null;
+  latest?: FpiMonthlyPoint | null;
+  series?: FpiMonthlyPoint[];
+  flows?: FpiMonthlyPoint[];
+}
+
+// AMFI Monthly Industry AUM Types
+export interface AmfiMonthlyAumRow {
+  date: string;
+  category: string;
+  aum_cr?: number | null;
+  aaum_cr?: number | null;
+  net_flow_cr?: number | null;
+  net_inflow_cr?: number | null;
+  folios?: number | null;
+}
+
+export interface AmfiMonthlyAumResponse {
+  data_status: string;
+  as_of: string | null;
+  count?: number;
+  source?: string | null;
+  total_aum_cr?: number | null;
+  total_net_flow_cr?: number | null;
+  categories?: string[];
+  series?: AmfiMonthlyAumRow[];
+  records?: AmfiMonthlyAumRow[];
+  data?: AmfiMonthlyAumRow[];
 }

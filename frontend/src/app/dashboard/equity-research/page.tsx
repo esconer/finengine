@@ -39,7 +39,28 @@ import {
   EquityResearchProfile,
   ShareholdingDataResponse,
   ConcallItem,
+  FinancialStatementsResponse,
 } from '@/types';
+
+const isFiniteNum = (val: number | null | undefined): val is number =>
+  val !== null && val !== undefined && Number.isFinite(val);
+
+const formatNum = (
+  val: number | null | undefined,
+  digits: number = 2,
+  suffix: string = '',
+  prefix: string = '',
+  fallback: string = 'N/A'
+): string => (isFiniteNum(val) ? `${prefix}${val.toFixed(digits)}${suffix}` : fallback);
+
+const formatInr = (
+  val: number | null | undefined,
+  digits: number = 2,
+  fallback: string = 'N/A'
+): string =>
+  isFiniteNum(val)
+    ? `₹${val.toLocaleString('en-IN', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
+    : fallback;
 
 function EquityResearchContent() {
   const searchParams = useSearchParams();
@@ -59,7 +80,8 @@ function EquityResearchContent() {
   const [shareholdingError, setShareholdingError] = useState<string | null>(null);
   const [concalls, setConcalls] = useState<ConcallItem[]>([]);
   const [concallError, setConcallError] = useState<string | null>(null);
-  const [financials, setFinancials] = useState<any>(null);
+  const [financials, setFinancials] = useState<FinancialStatementsResponse | null>(null);
+  const [loadingStatements, setLoadingStatements] = useState(false);
   const [statementsError, setStatementsError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<
@@ -101,6 +123,7 @@ function EquityResearchContent() {
     setConcalls([]);
     setConcallError(null);
     setFinancials(null);
+    setLoadingStatements(false);
     setStatementsError(null);
     setActiveAudioUrl(null);
     try {
@@ -143,14 +166,19 @@ function EquityResearchContent() {
   // Statements load lazily on tab entry (no waterfall in fetchAllData)
   const fetchStatements = async () => {
     const seq = ++stmtSeq.current;
+    setFinancials(null);
+    setLoadingStatements(true);
     setStatementsError(null);
     try {
       const stmtData = await companyDataApi.getFinancialStatements(activeTicker, financialStmt, financialFreq);
       if (seq === stmtSeq.current) setFinancials(stmtData);
     } catch (e) {
       if (seq === stmtSeq.current) {
+        setFinancials(null);
         setStatementsError(e instanceof Error ? e.message : 'Failed to load statement records');
       }
+    } finally {
+      if (seq === stmtSeq.current) setLoadingStatements(false);
     }
   };
 
@@ -416,14 +444,14 @@ function EquityResearchContent() {
               {/* Live Price & Range */}
               <div className="flex items-baseline lg:items-end flex-col">
                 <div className="text-3xl font-extrabold text-emerald-400 tracking-tight font-mono">
-                  {profile.current_price != null
-                    ? `₹${profile.current_price.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                  {isFiniteNum(profile.current_price)
+                    ? formatInr(profile.current_price, 2)
                     : <span className="text-slate-500">N/A</span>}
                 </div>
                 <div className="text-xs text-slate-400 flex items-center gap-2 mt-1">
-                  <span>52W Low: {profile.low_52w != null ? `₹${profile.low_52w.toLocaleString('en-IN')}` : 'N/A'}</span>
+                  <span>52W Low: {isFiniteNum(profile.low_52w) ? `₹${profile.low_52w.toLocaleString('en-IN')}` : 'N/A'}</span>
                   <span>•</span>
-                  <span>52W High: {profile.high_52w != null ? `₹${profile.high_52w.toLocaleString('en-IN')}` : 'N/A'}</span>
+                  <span>52W High: {isFiniteNum(profile.high_52w) ? `₹${profile.high_52w.toLocaleString('en-IN')}` : 'N/A'}</span>
                 </div>
               </div>
             </div>
@@ -440,28 +468,28 @@ function EquityResearchContent() {
               <div className="bg-slate-950/80 p-3 rounded-lg border border-slate-800/80">
                 <div className="text-[11px] text-slate-400 font-medium">Stock P/E</div>
                 <div className="text-sm font-bold text-white mt-1 font-mono">
-                  {profile.stock_pe ? `${profile.stock_pe.toFixed(1)}x` : 'N/A'}
+                  {formatNum(profile.stock_pe, 2, 'x')}
                 </div>
               </div>
 
               <div className="bg-slate-950/80 p-3 rounded-lg border border-slate-800/80">
                 <div className="text-[11px] text-slate-400 font-medium">ROCE</div>
                 <div className="text-sm font-bold text-emerald-400 mt-1 font-mono">
-                  {profile.roce ? `${profile.roce.toFixed(1)}%` : 'N/A'}
+                  {formatNum(profile.roce, 2, '%')}
                 </div>
               </div>
 
               <div className="bg-slate-950/80 p-3 rounded-lg border border-slate-800/80">
                 <div className="text-[11px] text-slate-400 font-medium">ROE</div>
                 <div className="text-sm font-bold text-emerald-400 mt-1 font-mono">
-                  {profile.roe ? `${profile.roe.toFixed(1)}%` : 'N/A'}
+                  {formatNum(profile.roe, 2, '%')}
                 </div>
               </div>
 
               <div className="bg-slate-950/80 p-3 rounded-lg border border-slate-800/80">
                 <div className="text-[11px] text-slate-400 font-medium">Book Value</div>
                 <div className="text-sm font-bold text-white mt-1 font-mono">
-                  ₹{profile.book_value?.toFixed(1) || 'N/A'}
+                  {formatInr(profile.book_value, 2)}
                 </div>
               </div>
 
@@ -469,9 +497,7 @@ function EquityResearchContent() {
                 <div className="text-[11px] text-slate-400 font-medium">Div. Yield</div>
                 <div className="text-sm font-bold text-cyan-300 mt-1 font-mono">
                   {/* Raw vendor value rendered as-is — matches the peer table unit */}
-                  {profile.dividend_yield != null
-                    ? `${profile.dividend_yield.toFixed(2)}%`
-                    : 'N/A'}
+                  {formatNum(profile.dividend_yield, 2, '%')}
                 </div>
               </div>
             </div>
@@ -487,7 +513,7 @@ function EquityResearchContent() {
                 <div className="flex items-center gap-2">
                   <span
                     className={`px-2.5 py-1 text-sm font-bold rounded-md font-mono ${
-                      profile.custom_ratios.piotroski_score == null
+                      !isFiniteNum(profile.custom_ratios.piotroski_score)
                         ? 'bg-slate-800 text-slate-400 border border-slate-700'
                         : profile.custom_ratios.piotroski_score >= 7
                         ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
@@ -496,7 +522,7 @@ function EquityResearchContent() {
                         : 'bg-red-500/20 text-red-300 border border-red-500/40'
                     }`}
                   >
-                    {profile.custom_ratios.piotroski_score == null
+                    {!isFiniteNum(profile.custom_ratios.piotroski_score)
                       ? 'N/A'
                       : `${profile.custom_ratios.piotroski_score}/9`}
                   </span>
@@ -508,14 +534,14 @@ function EquityResearchContent() {
                 <div>
                   <div className="text-xs font-semibold text-slate-300">Graham Fair Value</div>
                   <div className="text-[11px] text-slate-400">
-                    {profile.custom_ratios.graham_upside_pct !== null && profile.custom_ratios.graham_upside_pct !== undefined ? (
+                    {isFiniteNum(profile.custom_ratios.graham_upside_pct) ? (
                       <span
                         className={
                           profile.custom_ratios.graham_upside_pct >= 0 ? 'text-emerald-400' : 'text-red-400'
                         }
                       >
                         {profile.custom_ratios.graham_upside_pct >= 0 ? '+' : ''}
-                        {profile.custom_ratios.graham_upside_pct}% Margin
+                        {profile.custom_ratios.graham_upside_pct.toFixed(2)}% Margin
                       </span>
                     ) : (
                       'Intrinsic value'
@@ -523,9 +549,7 @@ function EquityResearchContent() {
                   </div>
                 </div>
                 <div className="text-sm font-bold text-white font-mono">
-                  {profile.custom_ratios.graham_number
-                    ? `₹${profile.custom_ratios.graham_number.toFixed(0)}`
-                    : 'N/A'}
+                  {formatInr(profile.custom_ratios.graham_number, 2)}
                 </div>
               </div>
 
@@ -536,9 +560,7 @@ function EquityResearchContent() {
                   <div className="text-[11px] text-slate-400">Enterprise multiple</div>
                 </div>
                 <div className="text-sm font-bold text-white font-mono">
-                  {profile.custom_ratios.ev_to_ebitda
-                    ? `${profile.custom_ratios.ev_to_ebitda.toFixed(1)}x`
-                    : 'N/A'}
+                  {formatNum(profile.custom_ratios.ev_to_ebitda, 2, 'x')}
                 </div>
               </div>
 
@@ -549,9 +571,7 @@ function EquityResearchContent() {
                   <div className="text-[11px] text-slate-400">Earnings cash conversion</div>
                 </div>
                 <div className="text-sm font-bold text-emerald-400 font-mono">
-                  {profile.custom_ratios.cfo_to_pat_ratio
-                    ? `${profile.custom_ratios.cfo_to_pat_ratio.toFixed(2)}`
-                    : 'N/A'}
+                  {formatNum(profile.custom_ratios.cfo_to_pat_ratio, 2)}
                 </div>
               </div>
             </div>
@@ -592,6 +612,58 @@ function EquityResearchContent() {
           {/* Tab 1: Overview & Growth Matrix */}
           {activeTab === 'overview' && (
             <div className="space-y-6">
+              {/* Governance & Leverage Strip (Promoter Holding, Promoter Pledges, Debt/Equity) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="governance-leverage-strip">
+                <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-300">Promoter Holding</div>
+                    <div className="text-[11px] text-slate-400">Total promoter stake</div>
+                  </div>
+                  <div className="text-base font-bold text-blue-300 font-mono">
+                    {formatNum(profile.promoter_holding, 2, '%')}
+                  </div>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-300">Promoter Pledged</div>
+                    <div className="text-[11px] text-slate-400">Encumbered promoter shares</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 text-sm font-bold rounded font-mono ${
+                        !isFiniteNum(profile.promoter_pledged)
+                          ? 'text-slate-400'
+                          : profile.promoter_pledged > 10
+                          ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                          : profile.promoter_pledged > 0
+                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      }`}
+                    >
+                      {formatNum(profile.promoter_pledged, 2, '%')}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-300">Debt / Equity</div>
+                    <div className="text-[11px] text-slate-400">Balance sheet leverage</div>
+                  </div>
+                  <div
+                    className={`text-base font-bold font-mono ${
+                      !isFiniteNum(profile.debt_to_equity)
+                        ? 'text-slate-400'
+                        : profile.debt_to_equity > 1
+                        ? 'text-amber-300'
+                        : 'text-emerald-400'
+                    }`}
+                  >
+                    {formatNum(profile.debt_to_equity, 2, 'x')}
+                  </div>
+                </div>
+              </div>
               {profile.about && (
                 <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl">
                   <h3 className="text-sm font-bold text-white uppercase tracking-wider mb-2">About Company</h3>
@@ -707,15 +779,17 @@ function EquityResearchContent() {
                               </button>
                             </td>
                             <td className="py-2.5 px-4 text-right font-mono">
-                              ₹{peer.cmp?.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                              {formatInr(peer.cmp, 2, '-')}
                             </td>
-                            <td className="py-2.5 px-4 text-right font-mono">{peer.pe?.toFixed(1) || '-'}</td>
+                            <td className="py-2.5 px-4 text-right font-mono">
+                              {formatNum(peer.pe, 2, '', '', '-')}
+                            </td>
                             <td className="py-2.5 px-4 text-right font-mono">{formatCr(peer.market_cap_cr)}</td>
                             <td className="py-2.5 px-4 text-right font-mono text-emerald-400">
-                              {peer.roce ? `${peer.roce.toFixed(1)}%` : '-'}
+                              {formatNum(peer.roce, 2, '%', '', '-')}
                             </td>
                             <td className="py-2.5 px-4 text-right font-mono text-cyan-300">
-                              {peer.dividend_yield ? `${peer.dividend_yield.toFixed(2)}%` : '-'}
+                              {formatNum(peer.dividend_yield, 2, '%', '', '-')}
                             </td>
                           </tr>
                         ))}
@@ -730,6 +804,34 @@ function EquityResearchContent() {
           {/* Tab 2: Shareholding Trends (12Q / 11Y) */}
           {activeTab === 'shareholding' && (shareholding ? (
             <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-300">Promoter Holding</span>
+                  <span className="text-sm font-bold text-blue-300 font-mono">
+                    {formatNum(profile.promoter_holding, 2, '%')}
+                  </span>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-300">Promoter Pledged</span>
+                  <span
+                    className={`text-sm font-bold font-mono ${
+                      !isFiniteNum(profile.promoter_pledged)
+                        ? 'text-slate-400'
+                        : profile.promoter_pledged > 0
+                        ? 'text-amber-300'
+                        : 'text-emerald-400'
+                    }`}
+                  >
+                    {formatNum(profile.promoter_pledged, 2, '%')}
+                  </span>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-300">Debt / Equity</span>
+                  <span className="text-sm font-bold text-white font-mono">
+                    {formatNum(profile.debt_to_equity, 2, 'x')}
+                  </span>
+                </div>
+              </div>
               <div className="bg-slate-900 border border-slate-800 p-5 rounded-xl shadow-lg space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
@@ -1045,11 +1147,27 @@ function EquityResearchContent() {
                 </div>
               </div>
 
-              {financials && financials.data ? (
+              {loadingStatements ? (
+                <div className="bg-slate-900 border border-slate-800 p-8 text-center text-slate-400 text-sm rounded-xl flex items-center justify-center gap-2">
+                  <RefreshCw className="w-4 h-4 animate-spin text-blue-400" />
+                  <span>Loading statement records...</span>
+                </div>
+              ) : statementsError ? (
+                <div className="bg-slate-900 border border-red-800/60 p-8 text-center text-sm rounded-xl" data-testid="statements-error">
+                  <p className="text-red-300 mb-4">{statementsError}</p>
+                  <button
+                    onClick={fetchStatements}
+                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : financials && financials.periods.length > 0 && Object.keys(financials.metrics).length > 0 ? (
                 <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
                   <div className="p-4 border-b border-slate-800 flex justify-between items-center">
                     <h4 className="text-xs font-bold text-white uppercase tracking-wider">
                       {financialStmt.toUpperCase()} STATEMENT ({financialFreq.toUpperCase()}) — In ₹ Cr
+                      {financials.source ? ` · Source: ${financials.source}` : ''}
                     </h4>
                     <button
                       onClick={handleExportExcel}
@@ -1063,27 +1181,25 @@ function EquityResearchContent() {
                       <thead className="bg-slate-950 text-slate-400 font-mono border-b border-slate-800 sticky top-0">
                         <tr>
                           <th className="py-2.5 px-4 bg-slate-950 sticky left-0 z-10">Line Item</th>
-                          {(financials.columns || []).map((col: string) => (
-                            <th key={col} className="py-2.5 px-3 text-right whitespace-nowrap">
-                              {col}
+                          {financials.periods.map((period) => (
+                            <th key={period} className="py-2.5 px-3 text-right whitespace-nowrap">
+                              {period}
                             </th>
                           ))}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800 font-mono">
-                        {Object.entries(financials.data).map(([metric, values]: [string, any]) => (
+                        {Object.entries(financials.metrics).map(([metric, values]) => (
                           <tr key={metric} className="hover:bg-slate-800/40">
                             <td className="py-2 px-4 font-sans font-medium text-slate-200 bg-slate-900/90 sticky left-0">
                               {metric}
                             </td>
-                            {(financials.columns || []).map((col: string) => {
-                              const val = values[col];
+                            {financials.periods.map((period) => {
+                              const val = values?.[period];
                               return (
-                                <td key={col} className="py-2 px-3 text-right">
-                                  {val !== null && val !== undefined
-                                    ? typeof val === 'number'
-                                      ? Number(val).toLocaleString('en-IN', { maximumFractionDigits: 1 })
-                                      : val
+                                <td key={period} className="py-2 px-3 text-right">
+                                  {isFiniteNum(val)
+                                    ? val.toLocaleString('en-IN', { maximumFractionDigits: 2 })
                                     : '-'}
                                 </td>
                               );
@@ -1094,19 +1210,15 @@ function EquityResearchContent() {
                     </table>
                   </div>
                 </div>
-              ) : statementsError ? (
-                <div className="bg-slate-900 p-8 text-center text-sm rounded-xl" data-testid="statements-error">
-                  <p className="text-red-300 mb-4">{statementsError}</p>
+              ) : (
+                <div className="bg-slate-900 border border-slate-800 p-8 text-center text-slate-400 text-sm rounded-xl">
+                  <p className="mb-3">No financial statement records available for this selection.</p>
                   <button
                     onClick={fetchStatements}
                     className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold"
                   >
                     Retry
                   </button>
-                </div>
-              ) : (
-                <div className="bg-slate-900 p-8 text-center text-slate-400 text-sm rounded-xl">
-                  Loading statement records...
                 </div>
               )}
             </div>

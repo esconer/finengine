@@ -6,6 +6,8 @@ import { formatCurrency } from '@/lib/utils';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
 import type {
+    AmfiMonthlyAumResponse,
+    AmfiMonthlyAumRow,
     MutualFundDetailResponse,
     MutualFundSchemeSummary,
     MutualFundSearchResponse,
@@ -32,11 +34,25 @@ import {
 
 const MISSING = '\u2014';
 
+function isFiniteNum(value: number | null | undefined): value is number {
+    return value !== null && value !== undefined && Number.isFinite(value);
+}
+
 function formatDirectPercent(value: number | null | undefined): string {
-    if (value === null || value === undefined || !Number.isFinite(value)) {
+    if (!isFiniteNum(value)) {
         return 'N/A';
     }
     return `${value.toFixed(2)}%`;
+}
+
+function formatAumCr(value: number | null | undefined): string {
+    if (!isFiniteNum(value)) return 'N/A';
+    const sign = value < 0 ? '-' : '';
+    const abs = Math.abs(value);
+    if (abs >= 100000) {
+        return `${sign}₹${(abs / 100000).toFixed(2)} L Cr`;
+    }
+    return `${sign}₹${abs.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr`;
 }
 
 export default function MutualFundsPage() {
@@ -51,8 +67,37 @@ export default function MutualFundsPage() {
     const [schemeDetail, setSchemeDetail] = useState<MutualFundDetailResponse | null>(null);
     const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
     const [detailError, setDetailError] = useState<string | null>(null);
+    const [aumData, setAumData] = useState<AmfiMonthlyAumResponse | null>(null);
+    const [loadingAum, setLoadingAum] = useState<boolean>(true);
+    const [aumError, setAumError] = useState<string | null>(null);
     const searchSeqRef = useRef(0);
     const detailSeqRef = useRef(0);
+    const aumSeqRef = useRef(0);
+
+    const loadMonthlyAum = useCallback(async () => {
+        const seq = ++aumSeqRef.current;
+        setLoadingAum(true);
+        setAumError(null);
+        if (typeof mutualFundsApi.getMonthlyAum !== 'function') {
+            if (seq === aumSeqRef.current) setLoadingAum(false);
+            return;
+        }
+        try {
+            const res = await mutualFundsApi.getMonthlyAum();
+            if (seq !== aumSeqRef.current) return;
+            setAumData(res);
+        } catch (err) {
+            if (seq !== aumSeqRef.current) return;
+            setAumData(null);
+            setAumError(
+                err instanceof Error && err.message
+                    ? err.message
+                    : 'Failed to load AMFI monthly industry AUM.'
+            );
+        } finally {
+            if (seq === aumSeqRef.current) setLoadingAum(false);
+        }
+    }, []);
 
     const runSearch = useCallback(async (qVal: string, catVal: string) => {
         const seq = ++searchSeqRef.current;
@@ -101,7 +146,47 @@ export default function MutualFundsPage() {
 
     useEffect(() => {
         runSearch('', '');
-    }, [runSearch]);
+        loadMonthlyAum();
+    }, [runSearch, loadMonthlyAum]);
+
+    const latestAumRows = useMemo<AmfiMonthlyAumRow[]>(() => {
+        const raw = aumData?.series ?? aumData?.records ?? aumData?.data ?? [];
+        if (raw.length === 0) return [];
+        const latestDate = aumData?.as_of ?? raw.reduce((max, r) => (r.date > max ? r.date : max), raw[0].date);
+        return raw
+            .filter((r) => r.date === latestDate)
+            .sort((a, b) => ((b.aum_cr ?? b.aaum_cr ?? 0) - (a.aum_cr ?? a.aaum_cr ?? 0)));
+    }, [aumData]);
+
+    const computedTotalAumCr = useMemo<number | null>(() => {
+        if (isFiniteNum(aumData?.total_aum_cr)) return aumData.total_aum_cr;
+        if (latestAumRows.length === 0) return null;
+        let sum = 0;
+        let hasAny = false;
+        for (const row of latestAumRows) {
+            const val = row.aum_cr ?? row.aaum_cr;
+            if (isFiniteNum(val)) {
+                sum += val;
+                hasAny = true;
+            }
+        }
+        return hasAny ? sum : null;
+    }, [aumData, latestAumRows]);
+
+    const computedTotalNetFlowCr = useMemo<number | null>(() => {
+        if (isFiniteNum(aumData?.total_net_flow_cr)) return aumData.total_net_flow_cr;
+        if (latestAumRows.length === 0) return null;
+        let sum = 0;
+        let hasAny = false;
+        for (const row of latestAumRows) {
+            const val = row.net_flow_cr ?? row.net_inflow_cr;
+            if (isFiniteNum(val)) {
+                sum += val;
+                hasAny = true;
+            }
+        }
+        return hasAny ? sum : null;
+    }, [aumData, latestAumRows]);
 
     useEffect(() => {
         if (selectedCode) {
@@ -226,6 +311,127 @@ export default function MutualFundsPage() {
                     )}
                 </div>
             </div>
+
+            {/* Industry Monthly AUM (AMFI) Summary Panel */}
+            <section
+                aria-label="Industry Monthly AUM (AMFI)"
+                data-testid="amfi-monthly-aum-panel"
+                className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-5 space-y-4"
+            >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 className="text-sm font-bold text-gray-900 dark:text-white uppercase tracking-wider">
+                            Industry Monthly AUM (AMFI)
+                        </h2>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                            Reporting Month: {aumData?.as_of ?? MISSING}
+                            {aumData?.data_status ? ` · Status: ${aumData.data_status}` : ''}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={loadMonthlyAum}
+                        disabled={loadingAum}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
+                    >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingAum ? 'animate-spin' : ''}`} />
+                        <span>Refresh AUM</span>
+                    </button>
+                </div>
+
+                {aumError ? (
+                    <div
+                        data-testid="mf-aum-error"
+                        className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center justify-between gap-2"
+                    >
+                        <div className="flex items-center gap-2">
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            <span>{aumError}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={loadMonthlyAum}
+                            className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
+                        >
+                            Retry
+                        </button>
+                    </div>
+                ) : (
+                    <>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <MetricCard
+                                title="Total Industry AUM"
+                                value={formatAumCr(computedTotalAumCr)}
+                                icon={IndianRupee}
+                                loading={loadingAum}
+                            />
+                            <MetricCard
+                                title="Monthly Net Flow"
+                                value={formatAumCr(computedTotalNetFlowCr)}
+                                icon={TrendingUp}
+                                loading={loadingAum}
+                            />
+                            <MetricCard
+                                title="AMFI Categories Tracked"
+                                value={
+                                    loadingAum
+                                        ? '...'
+                                        : latestAumRows.length > 0
+                                        ? String(latestAumRows.length)
+                                        : 'N/A'
+                                }
+                                icon={Landmark}
+                                loading={loadingAum}
+                            />
+                        </div>
+
+                        {!loadingAum && latestAumRows.length > 0 && (
+                            <div className="overflow-x-auto max-h-56 border border-gray-200 dark:border-gray-700 rounded-lg">
+                                <table className="w-full text-xs text-left">
+                                    <thead className="bg-gray-50 dark:bg-gray-900 text-gray-500 dark:text-gray-400 font-mono border-b border-gray-200 dark:border-gray-700 sticky top-0">
+                                        <tr>
+                                            <th className="py-2 px-3">Category</th>
+                                            <th className="py-2 px-3 text-right">AUM (₹ Cr)</th>
+                                            <th className="py-2 px-3 text-right">Net Flow (₹ Cr)</th>
+                                            <th className="py-2 px-3 text-right">Folios</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-200 dark:divide-gray-700 font-mono">
+                                        {latestAumRows.slice(0, 10).map((row) => {
+                                            const aumVal = row.aum_cr ?? row.aaum_cr;
+                                            const flowVal = row.net_flow_cr ?? row.net_inflow_cr;
+                                            return (
+                                                <tr key={`${row.date}-${row.category}`} className="hover:bg-gray-50 dark:hover:bg-gray-700/40">
+                                                    <td className="py-2 px-3 font-sans font-medium text-gray-900 dark:text-gray-100">
+                                                        {row.category}
+                                                    </td>
+                                                    <td className="py-2 px-3 text-right text-gray-800 dark:text-gray-200">
+                                                        {formatAumCr(aumVal)}
+                                                    </td>
+                                                    <td
+                                                        className={`py-2 px-3 text-right ${
+                                                            !isFiniteNum(flowVal)
+                                                                ? 'text-gray-400'
+                                                                : flowVal >= 0
+                                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                                : 'text-red-600 dark:text-red-400'
+                                                        }`}
+                                                    >
+                                                        {formatAumCr(flowVal)}
+                                                    </td>
+                                                    <td className="py-2 px-3 text-right text-gray-600 dark:text-gray-300">
+                                                        {isFiniteNum(row.folios) ? row.folios.toLocaleString('en-IN') : MISSING}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </>
+                )}
+            </section>
 
             {/* Search & Category Filter */}
             <form

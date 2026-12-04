@@ -1,0 +1,628 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Globe,
+  RefreshCw,
+  AlertCircle,
+  Landmark,
+  ArrowLeftRight,
+  TrendingUp,
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  BarChart,
+  Bar,
+  ReferenceLine,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from 'recharts';
+
+import { macroApi } from '@/lib/api';
+import type {
+  MacroFxPoint,
+  MacroFxResponse,
+  MacroRatePoint,
+  MacroRatesResponse,
+  FpiMonthlyPoint,
+  FpiMonthlyResponse,
+} from '@/types';
+
+const isFiniteNum = (val: number | null | undefined): val is number =>
+  val !== null && val !== undefined && Number.isFinite(val);
+
+const formatRate = (
+  val: number | null | undefined,
+  digits: number = 2,
+  suffix: string = '',
+  prefix: string = ''
+): string => (isFiniteNum(val) ? `${prefix}${val.toFixed(digits)}${suffix}` : 'N/A');
+
+const formatCrSigned = (val: number | null | undefined): string => {
+  if (!isFiniteNum(val)) return 'N/A';
+  const sign = val > 0 ? '+' : val < 0 ? '-' : '';
+  return `${sign}₹${Math.abs(val).toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr`;
+};
+
+interface NormalizedFxRow {
+  date: string;
+  usd_inr: number | null;
+  eur_inr: number | null;
+  gbp_inr: number | null;
+  jpy_inr: number | null;
+}
+
+interface NormalizedRateRow {
+  date: string;
+  india_10y_pct: number | null;
+  india_short_rate_pct: number | null;
+  rbi_repo_pct: number | null;
+  india_cpi_index: number | null;
+}
+
+interface NormalizedFpiRow {
+  date: string;
+  equity_net_cr: number | null;
+  debt_net_cr: number | null;
+  hybrid_net_cr: number | null;
+  total_net_cr: number | null;
+}
+
+function normalizeFxPoint(row: MacroFxPoint): NormalizedFxRow {
+  return {
+    date: row.date,
+    usd_inr: row.usd_inr ?? row.USDINR ?? null,
+    eur_inr: row.eur_inr ?? row.EURINR ?? null,
+    gbp_inr: row.gbp_inr ?? row.GBPINR ?? null,
+    jpy_inr: row.jpy_inr ?? row.JPYINR ?? null,
+  };
+}
+
+function normalizeRatePoint(row: MacroRatePoint): NormalizedRateRow {
+  return {
+    date: row.date,
+    india_10y_pct: row.india_10y_pct ?? row.India10Y_Pct ?? null,
+    india_short_rate_pct: row.india_short_rate_pct ?? row.IndiaShortRate_Pct ?? null,
+    rbi_repo_pct: row.rbi_repo_pct ?? row.RBIRepo_Pct ?? null,
+    india_cpi_index: row.india_cpi_index ?? row.IndiaCPI_Index ?? null,
+  };
+}
+
+function normalizeFpiPoint(row: FpiMonthlyPoint): NormalizedFpiRow {
+  const equity = row.equity_net_cr ?? row.equity_cr ?? null;
+  const debt = row.debt_net_cr ?? row.debt_cr ?? null;
+  const hybrid = row.hybrid_net_cr ?? row.hybrid_cr ?? null;
+  const total =
+    row.total_net_cr ??
+    row.total_cr ??
+    (isFiniteNum(equity) || isFiniteNum(debt) || isFiniteNum(hybrid)
+      ? (equity ?? 0) + (debt ?? 0) + (hybrid ?? 0)
+      : null);
+  return {
+    date: row.date,
+    equity_net_cr: equity,
+    debt_net_cr: debt,
+    hybrid_net_cr: hybrid,
+    total_net_cr: total,
+  };
+}
+
+export default function MacroFxPage() {
+  const [fxRes, setFxRes] = useState<MacroFxResponse | null>(null);
+  const [ratesRes, setRatesRes] = useState<MacroRatesResponse | null>(null);
+  const [fpiRes, setFpiRes] = useState<FpiMonthlyResponse | null>(null);
+
+  const [loadingFx, setLoadingFx] = useState(true);
+  const [loadingRates, setLoadingRates] = useState(true);
+  const [loadingFpi, setLoadingFpi] = useState(true);
+
+  const [fxError, setFxError] = useState<string | null>(null);
+  const [ratesError, setRatesError] = useState<string | null>(null);
+  const [fpiError, setFpiError] = useState<string | null>(null);
+
+  const [selectedPair, setSelectedPair] = useState<'usd_inr' | 'eur_inr' | 'gbp_inr' | 'jpy_inr'>('usd_inr');
+  const seqRef = useRef(0);
+
+  const fetchAll = useCallback(async () => {
+    const seq = ++seqRef.current;
+    setLoadingFx(true);
+    setLoadingRates(true);
+    setLoadingFpi(true);
+    setFxError(null);
+    setRatesError(null);
+    setFpiError(null);
+
+    const [fxOut, ratesOut, fpiOut] = await Promise.allSettled([
+      macroApi.getFxRates({ days: 365 }),
+      macroApi.getMacroRates({ days: 1095 }),
+      macroApi.getFpiMonthly({ months: 24 }),
+    ]);
+
+    if (seq !== seqRef.current) return;
+
+    if (fxOut.status === 'fulfilled') {
+      setFxRes(fxOut.value);
+    } else {
+      setFxRes(null);
+      setFxError(fxOut.reason instanceof Error ? fxOut.reason.message : 'Failed to load India FX cross-rates');
+    }
+    setLoadingFx(false);
+
+    if (ratesOut.status === 'fulfilled') {
+      setRatesRes(ratesOut.value);
+    } else {
+      setRatesRes(null);
+      setRatesError(
+        ratesOut.reason instanceof Error ? ratesOut.reason.message : 'Failed to load India sovereign yields & policy rates'
+      );
+    }
+    setLoadingRates(false);
+
+    if (fpiOut.status === 'fulfilled') {
+      setFpiRes(fpiOut.value);
+    } else {
+      setFpiRes(null);
+      setFpiError(fpiOut.reason instanceof Error ? fpiOut.reason.message : 'Failed to load NSDL monthly FPI flows');
+    }
+    setLoadingFpi(false);
+  }, []);
+
+  useEffect(() => {
+    fetchAll();
+  }, [fetchAll]);
+
+  const fxSeries = useMemo<NormalizedFxRow[]>(() => {
+    const raw = fxRes?.series ?? fxRes?.rates ?? [];
+    return raw.map(normalizeFxPoint);
+  }, [fxRes]);
+
+  const latestFx = useMemo<NormalizedFxRow | null>(() => {
+    if (fxRes?.latest) return normalizeFxPoint(fxRes.latest);
+    return fxSeries.length > 0 ? fxSeries[fxSeries.length - 1] : null;
+  }, [fxRes, fxSeries]);
+
+  const ratesSeries = useMemo<NormalizedRateRow[]>(() => {
+    const raw = ratesRes?.series ?? ratesRes?.rates ?? [];
+    return raw.map(normalizeRatePoint);
+  }, [ratesRes]);
+
+  const latestRates = useMemo<NormalizedRateRow | null>(() => {
+    if (ratesRes?.latest) return normalizeRatePoint(ratesRes.latest);
+    return ratesSeries.length > 0 ? ratesSeries[ratesSeries.length - 1] : null;
+  }, [ratesRes, ratesSeries]);
+
+  const fpiSeries = useMemo<NormalizedFpiRow[]>(() => {
+    const raw = fpiRes?.series ?? fpiRes?.flows ?? [];
+    return raw.map(normalizeFpiPoint);
+  }, [fpiRes]);
+
+  const latestFpi = useMemo<NormalizedFpiRow | null>(() => {
+    if (fpiRes?.latest) return normalizeFpiPoint(fpiRes.latest);
+    return fpiSeries.length > 0 ? fpiSeries[fpiSeries.length - 1] : null;
+  }, [fpiRes, fpiSeries]);
+
+  const isLoadingAny = loadingFx || loadingRates || loadingFpi;
+
+  const pairMeta: Record<
+    'usd_inr' | 'eur_inr' | 'gbp_inr' | 'jpy_inr',
+    { label: string; color: string; digits: number }
+  > = {
+    usd_inr: { label: 'USD / INR', color: '#3b82f6', digits: 2 },
+    eur_inr: { label: 'EUR / INR', color: '#10b981', digits: 2 },
+    gbp_inr: { label: 'GBP / INR', color: '#f59e0b', digits: 2 },
+    jpy_inr: { label: 'JPY / INR', color: '#a855f7', digits: 4 },
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 lg:p-6 space-y-6">
+      {/* Terminal Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/80 backdrop-blur border border-slate-800 p-4 rounded-xl shadow-lg">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-blue-600/20 text-blue-400 rounded-lg border border-blue-500/30">
+            <Globe className="w-5 h-5" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+              India Macro, FX & FPI Terminal
+              <span className="px-2 py-0.5 text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded">
+                RBI / NSDL / Lake
+              </span>
+            </h1>
+            <p className="text-xs text-slate-400">
+              INR cross-rates (USD/EUR/GBP/JPY), sovereign G-Sec yields, RBI policy rates & monthly NSDL FPI flows
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={fetchAll}
+          disabled={isLoadingAny}
+          className="inline-flex items-center gap-2 px-3.5 py-2 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 self-start md:self-auto"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAny ? 'animate-spin' : ''}`} />
+          <span>Refresh Terminal</span>
+        </button>
+      </div>
+
+      {/* Section 1: India FX Cross-Rates */}
+      <section className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2">
+            <ArrowLeftRight className="w-4 h-4 text-blue-400" />
+            <div>
+              <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+                India FX Cross-Rates (INR)
+              </h2>
+              <p className="text-xs text-slate-400">
+                As of: {fxRes?.as_of ?? latestFx?.date ?? 'N/A'}
+                {fxRes?.data_status ? ` · Status: ${fxRes.data_status}` : ''}
+              </p>
+            </div>
+          </div>
+          <div className="flex bg-slate-950 p-1 rounded-lg border border-slate-800">
+            {(['usd_inr', 'eur_inr', 'gbp_inr', 'jpy_inr'] as const).map((pair) => (
+              <button
+                key={pair}
+                type="button"
+                onClick={() => setSelectedPair(pair)}
+                className={`px-2.5 py-1 text-xs font-mono font-semibold rounded transition-colors ${
+                  selectedPair === pair
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {pairMeta[pair].label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {fxError ? (
+          <div
+            data-testid="macro-fx-error"
+            className="bg-red-950/40 border border-red-800 text-red-200 p-4 rounded-lg flex items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{fxError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchAll}
+              className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {(['usd_inr', 'eur_inr', 'gbp_inr', 'jpy_inr'] as const).map((pair) => {
+                const val = latestFx?.[pair];
+                const meta = pairMeta[pair];
+                return (
+                  <div
+                    key={pair}
+                    className={`bg-slate-950/80 p-3.5 rounded-lg border transition-colors ${
+                      selectedPair === pair ? 'border-blue-500/60' : 'border-slate-800'
+                    }`}
+                  >
+                    <div className="text-[11px] text-slate-400 font-medium">{meta.label}</div>
+                    <div className="text-lg font-bold text-white mt-1 font-mono">
+                      {loadingFx ? '...' : formatRate(val, meta.digits, '', '₹')}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {!loadingFx && fxSeries.length > 0 ? (
+              <div className="h-64 w-full pt-2">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={fxSeries} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="date" stroke="#64748b" tick={{ fontSize: 11 }} minTickGap={30} />
+                    <YAxis
+                      stroke="#64748b"
+                      tick={{ fontSize: 11 }}
+                      domain={['auto', 'auto']}
+                      tickFormatter={(v: number) => `₹${v.toFixed(pairMeta[selectedPair].digits === 4 ? 2 : 1)}`}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#334155',
+                        borderRadius: '8px',
+                        color: '#f8fafc',
+                        fontSize: '12px',
+                      }}
+                      formatter={(value) => {
+                        const num = typeof value === 'number' ? value : Number(value);
+                        return [
+                          formatRate(Number.isFinite(num) ? num : null, pairMeta[selectedPair].digits, '', '₹'),
+                          pairMeta[selectedPair].label,
+                        ];
+                      }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey={selectedPair}
+                      name={pairMeta[selectedPair].label}
+                      stroke={pairMeta[selectedPair].color}
+                      strokeWidth={2}
+                      dot={false}
+                      connectNulls
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            ) : !loadingFx ? (
+              <p className="text-xs text-slate-400 text-center py-6">
+                No FX cross-rate series available. Sync the Data Lake in Settings to populate historical INR FX rates.
+              </p>
+            ) : null}
+          </>
+        )}
+      </section>
+
+      {/* Section 2: India Sovereign Yields & Policy Rates */}
+      <section className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2">
+            <Landmark className="w-4 h-4 text-emerald-400" />
+            <div>
+              <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+                India Sovereign Yields & Policy Rates
+              </h2>
+              <p className="text-xs text-slate-400">
+                As of: {ratesRes?.as_of ?? latestRates?.date ?? 'N/A'}
+                {ratesRes?.data_status ? ` · Status: ${ratesRes.data_status}` : ''}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {ratesError ? (
+          <div
+            data-testid="macro-rates-error"
+            className="bg-red-950/40 border border-red-800 text-red-200 p-4 rounded-lg flex items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{ratesError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchAll}
+              className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-slate-950/80 p-3.5 rounded-lg border border-slate-800">
+                <div className="text-[11px] text-slate-400 font-medium">India 10Y G-Sec Yield</div>
+                <div className="text-lg font-bold text-emerald-400 mt-1 font-mono">
+                  {loadingRates ? '...' : formatRate(latestRates?.india_10y_pct, 2, '%')}
+                </div>
+              </div>
+              <div className="bg-slate-950/80 p-3.5 rounded-lg border border-slate-800">
+                <div className="text-[11px] text-slate-400 font-medium">India Short-Term Rate</div>
+                <div className="text-lg font-bold text-cyan-300 mt-1 font-mono">
+                  {loadingRates ? '...' : formatRate(latestRates?.india_short_rate_pct, 2, '%')}
+                </div>
+              </div>
+              <div className="bg-slate-950/80 p-3.5 rounded-lg border border-slate-800">
+                <div className="text-[11px] text-slate-400 font-medium">RBI Policy Repo Rate</div>
+                <div className="text-lg font-bold text-amber-300 mt-1 font-mono">
+                  {loadingRates ? '...' : formatRate(latestRates?.rbi_repo_pct, 2, '%')}
+                </div>
+              </div>
+              <div className="bg-slate-950/80 p-3.5 rounded-lg border border-slate-800">
+                <div className="text-[11px] text-slate-400 font-medium">India CPI Index</div>
+                <div className="text-lg font-bold text-white mt-1 font-mono">
+                  {loadingRates ? '...' : formatRate(latestRates?.india_cpi_index, 2)}
+                </div>
+              </div>
+            </div>
+
+            {!loadingRates && ratesSeries.length > 0 ? (
+              <div className="h-64 w-full pt-2">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={ratesSeries} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="date" stroke="#64748b" tick={{ fontSize: 11 }} minTickGap={30} />
+                    <YAxis
+                      stroke="#64748b"
+                      tick={{ fontSize: 11 }}
+                      domain={['auto', 'auto']}
+                      tickFormatter={(v: number) => `${v.toFixed(1)}%`}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#0f172a',
+                        borderColor: '#334155',
+                        borderRadius: '8px',
+                        color: '#f8fafc',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Legend />
+                    <Line
+                      type="monotone"
+                      dataKey="india_10y_pct"
+                      name="10Y G-Sec (%)"
+                      stroke="#10b981"
+                      strokeWidth={2}
+                      dot={false}
+                      connectNulls
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="india_short_rate_pct"
+                      name="Short Rate (%)"
+                      stroke="#06b6d4"
+                      strokeWidth={2}
+                      dot={false}
+                      connectNulls
+                    />
+                    <Line
+                      type="stepAfter"
+                      dataKey="rbi_repo_pct"
+                      name="RBI Repo (%)"
+                      stroke="#f59e0b"
+                      strokeWidth={2}
+                      dot={false}
+                      connectNulls
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            ) : !loadingRates ? (
+              <p className="text-xs text-slate-400 text-center py-6">
+                No macro interest rate series available from the Data Lake.
+              </p>
+            ) : null}
+          </>
+        )}
+      </section>
+
+      {/* Section 3: NSDL Monthly FPI Flows */}
+      <section className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+          <div className="flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-indigo-400" />
+            <div>
+              <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+                NSDL Monthly FPI Net Investment Flows
+              </h2>
+              <p className="text-xs text-slate-400">
+                Latest Month: {fpiRes?.as_of ?? latestFpi?.date ?? 'N/A'}
+                {fpiRes?.data_status ? ` · Status: ${fpiRes.data_status}` : ''}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {fpiError ? (
+          <div
+            data-testid="macro-fpi-error"
+            className="bg-red-950/40 border border-red-800 text-red-200 p-4 rounded-lg flex items-center justify-between gap-3 text-xs"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <span>{fpiError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchAll}
+              className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded font-semibold"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                { label: 'FPI Equity Net', val: latestFpi?.equity_net_cr },
+                { label: 'FPI Debt Net', val: latestFpi?.debt_net_cr },
+                { label: 'FPI Hybrid Net', val: latestFpi?.hybrid_net_cr },
+                { label: 'FPI Total Net', val: latestFpi?.total_net_cr },
+              ].map((card) => (
+                <div key={card.label} className="bg-slate-950/80 p-3.5 rounded-lg border border-slate-800">
+                  <div className="text-[11px] text-slate-400 font-medium">{card.label}</div>
+                  <div
+                    className={`text-base font-bold mt-1 font-mono ${
+                      !isFiniteNum(card.val)
+                        ? 'text-slate-400'
+                        : card.val > 0
+                        ? 'text-emerald-400'
+                        : card.val < 0
+                        ? 'text-red-400'
+                        : 'text-white'
+                    }`}
+                  >
+                    {loadingFpi ? '...' : formatCrSigned(card.val)}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {!loadingFpi && fpiSeries.length > 0 ? (
+              <>
+                <div className="h-64 w-full pt-2">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={fpiSeries} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                      <XAxis dataKey="date" stroke="#64748b" tick={{ fontSize: 11 }} minTickGap={20} />
+                      <YAxis
+                        stroke="#64748b"
+                        tick={{ fontSize: 11 }}
+                        tickFormatter={(v: number) => `₹${(v / 1000).toFixed(0)}k`}
+                      />
+                      <ReferenceLine y={0} stroke="#475569" />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#0f172a',
+                          borderColor: '#334155',
+                          borderRadius: '8px',
+                          color: '#f8fafc',
+                          fontSize: '12px',
+                        }}
+                        formatter={(value) => {
+                          const num = typeof value === 'number' ? value : Number(value);
+                          return [formatCrSigned(Number.isFinite(num) ? num : null), 'Net Flow'];
+                        }}
+                      />
+                      <Legend />
+                      <Bar dataKey="equity_net_cr" name="Equity Net (₹ Cr)" fill="#3b82f6" />
+                      <Bar dataKey="debt_net_cr" name="Debt Net (₹ Cr)" fill="#10b981" />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+
+                <div className="overflow-x-auto max-h-64 border border-slate-800 rounded-lg">
+                  <table className="w-full text-xs text-left text-slate-300">
+                    <thead className="bg-slate-950 text-slate-400 font-mono border-b border-slate-800 sticky top-0">
+                      <tr>
+                        <th className="py-2 px-3">Month</th>
+                        <th className="py-2 px-3 text-right">Equity Net</th>
+                        <th className="py-2 px-3 text-right">Debt Net</th>
+                        <th className="py-2 px-3 text-right">Hybrid Net</th>
+                        <th className="py-2 px-3 text-right">Total Net</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800 font-mono">
+                      {[...fpiSeries].reverse().slice(0, 12).map((row) => (
+                        <tr key={row.date} className="hover:bg-slate-800/40">
+                          <td className="py-2 px-3 text-slate-200">{row.date}</td>
+                          <td className="py-2 px-3 text-right">{formatCrSigned(row.equity_net_cr)}</td>
+                          <td className="py-2 px-3 text-right">{formatCrSigned(row.debt_net_cr)}</td>
+                          <td className="py-2 px-3 text-right">{formatCrSigned(row.hybrid_net_cr)}</td>
+                          <td className="py-2 px-3 text-right font-semibold">{formatCrSigned(row.total_net_cr)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : !loadingFpi ? (
+              <p className="text-xs text-slate-400 text-center py-6">
+                No NSDL monthly FPI flow records available from the Data Lake.
+              </p>
+            ) : null}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
