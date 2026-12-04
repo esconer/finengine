@@ -554,3 +554,32 @@ def simulate_goal(
         "checkpoint_count": int(len(checkpoint_steps)),
         "disclaimer": "Probabilities are model estimates from historical data; not investment advice.",
     }
+
+
+def simulate_correlated_portfolio_stress(
+    weights: list[float],
+    mean_returns: list[float],
+    cov_matrix: list[list[float]],
+    n_paths: int = 5000,
+    horizon_days: int = 252,
+    seed: int = 42,
+) -> Dict[str, float]:
+    """Rust rayon-parallel Cholesky-correlated multi-asset GBM stress distribution."""
+    from app.services import rust_accel
+
+    p5, p25, p50, p75, p95, es95 = rust_accel.monte_carlo_stress_paths(
+        weights,
+        mean_returns,
+        cov_matrix,
+        int(n_paths),
+        int(horizon_days),
+        int(seed),
+    )
+    return {
+        "p5": float(p5),
+        "p25": float(p25),
+        "p50": float(p50),
+        "p75": float(p75),
+        "p95": float(p95),
+        "expected_shortfall_95": float(es95),
+    }

@@ -43,7 +43,9 @@ class TestIndiaDataService:
         assert compute_days_to_liquidate(0.0, 1000.0, 0.10) == 0.0
         assert compute_days_to_liquidate(1000.0, 0.0, 0.10) is None
 
-    async def test_india_data_service_db_lifecycle(self, test_db: AsyncSession):
+    async def test_india_data_service_db_lifecycle(self, test_db: AsyncSession, monkeypatch):
+        monkeypatch.setattr("app.services.india_data_service._fetch_lake_fii_dii_flows", lambda lookback_days: [])
+        monkeypatch.setattr("app.services.india_data_service._fetch_lake_fpi_monthly_flows", lambda limit=12: [])
         service = IndiaDataService(db=test_db)
         today = datetime.utcnow()
 

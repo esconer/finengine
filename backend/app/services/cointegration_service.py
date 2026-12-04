@@ -2273,3 +2273,28 @@ class CointegrationService:
             test_roles=dict(TEST_ROLES),
             pairs=pairs_with_depth,
         )
+
+
+def compute_fast_cointegration_spread(
+    series_y: np.ndarray | list[float],
+    series_x: np.ndarray | list[float],
+) -> Optional[Dict[str, Any]]:
+    """Rust-accelerated OLS cointegration spread & Dickey-Fuller t-stat screener.
+
+    Returns ``None`` on collinear, constant, non-finite, or undersized inputs.
+    """
+    from app.services import rust_accel
+
+    y_list = [float(v) for v in series_y]
+    x_list = [float(v) for v in series_x]
+    res = rust_accel.ols_cointegration_spread(y_list, x_list)
+    if res is None:
+        return None
+    alpha, beta, residuals, r_squared, adf_t_stat = res
+    return {
+        "alpha": float(alpha),
+        "beta": float(beta),
+        "residuals": [float(r) for r in residuals],
+        "r_squared": float(r_squared),
+        "adf_t_stat": float(adf_t_stat),
+    }

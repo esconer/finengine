@@ -1539,3 +1539,11 @@ def optimize(
             else {"available": False, "reason": "skipped_by_caller"}
         ),
     }
+
+
+def hrp_weights_fast(cov_matrix: list[list[float]], labels: list[str]) -> pd.Series:
+    """Rust-accelerated Hierarchical Risk Parity weights from a finite covariance matrix."""
+    from app.services import rust_accel
+
+    weights = rust_accel.hrp_weights(cov_matrix)
+    return pd.Series([float(w) for w in weights], index=labels, dtype=float)
