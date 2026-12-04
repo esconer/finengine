@@ -1,11 +1,12 @@
 """Stress testing, volatility sizing, and volatility cone analytics sub-router."""
 
 import math
-from datetime import datetime, timedelta
-from typing import Any, Dict, Mapping, Optional
+from datetime import timedelta
+from typing import Any, Dict, List, Mapping, Optional
 
 import pandas as pd
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -61,8 +62,8 @@ async def run_stress_test(
             }
         
         # Fetch price data for stress testing concurrently
-        end = datetime.now().strftime('%Y-%m-%d')
-        start = (datetime.now() - timedelta(days=756)).strftime('%Y-%m-%d')  # 3 years for stress testing
+        end = _core.datetime.now().strftime('%Y-%m-%d')
+        start = (_core.datetime.now() - timedelta(days=756)).strftime('%Y-%m-%d')  # 3 years for stress testing
         
         price_data_dict = await _core._fetch_price_series_dict(data_service, ticker_list, start, end)
         
@@ -248,8 +249,8 @@ async def get_volatility_sizing(
             }
         
         # Fetch price data for volatility sizing concurrently
-        end = datetime.now().strftime('%Y-%m-%d')
-        start = (datetime.now() - timedelta(days=252)).strftime('%Y-%m-%d')  # 1 year
+        end = _core.datetime.now().strftime('%Y-%m-%d')
+        start = (_core.datetime.now() - timedelta(days=252)).strftime('%Y-%m-%d')  # 1 year
         
         calculation_tickers = _core._active_weight_tickers(weights)
         price_data_dict = await _core._fetch_price_series_dict(data_service, calculation_tickers, start, end)
@@ -511,8 +512,8 @@ async def get_volatility_cone(
         except ValueError:
             raise HTTPException(status_code=404, detail="Requested resource not found")
 
-        end = datetime.now().strftime("%Y-%m-%d")
-        start = (datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        end = _core.datetime.now().strftime("%Y-%m-%d")
+        start = (_core.datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
         _, port_ret, history_coverage = await _core._build_wide_returns(
             ticker_list, weights, start, end, data_service
         )
@@ -538,8 +539,104 @@ async def get_volatility_cone(
         raise
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid analytics request")
-    except HTTPException:
-        raise
     except Exception:
         _core.logger.error("Volatility cone request failed")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+class CorrelatedMonteCarloStressRequest(BaseModel):
+    """Request schema for Rust-accelerated correlated multi-asset GBM stress distribution."""
+
+    weights: List[float] = Field(..., min_length=1, max_length=500)
+    mean_returns: List[float] = Field(..., min_length=1, max_length=500)
+    cov_matrix: List[List[float]] = Field(..., min_length=1, max_length=500)
+    n_paths: int = Field(default=5000, ge=100, le=100000)
+    horizon_days: int = Field(default=252, ge=1, le=2520)
+    seed: int = Field(default=42, ge=0)
+
+    @model_validator(mode="after")
+    def validate_inputs(self) -> "CorrelatedMonteCarloStressRequest":
+        n = len(self.weights)
+        if len(self.mean_returns) != n:
+            raise ValueError(
+                f"mean_returns length ({len(self.mean_returns)}) must match weights length ({n})"
+            )
+        if len(self.cov_matrix) != n:
+            raise ValueError(
+                f"cov_matrix must be square {n}x{n}, got {len(self.cov_matrix)} rows"
+            )
+
+        clean_weights: List[float] = []
+        for idx, val in enumerate(self.weights):
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"weights[{idx}] must be a finite number")
+            clean_weights.append(float(val))
+        self.weights = clean_weights
+
+        clean_means: List[float] = []
+        for idx, val in enumerate(self.mean_returns):
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"mean_returns[{idx}] must be a finite number")
+            clean_means.append(float(val))
+        self.mean_returns = clean_means
+
+        clean_cov: List[List[float]] = []
+        for r_idx, row in enumerate(self.cov_matrix):
+            if len(row) != n:
+                raise ValueError(
+                    f"cov_matrix row {r_idx} length ({len(row)}) must match weights length ({n})"
+                )
+            clean_row: List[float] = []
+            for c_idx, val in enumerate(row):
+                if isinstance(val, bool) or not math.isfinite(float(val)):
+                    raise ValueError(f"cov_matrix[{r_idx}][{c_idx}] must be a finite number")
+                fval = float(val)
+                if r_idx == c_idx and fval < 0.0:
+                    raise ValueError(f"cov_matrix diagonal [{r_idx}][{r_idx}] must be >= 0")
+                clean_row.append(fval)
+            clean_cov.append(clean_row)
+        self.cov_matrix = clean_cov
+        return self
+
+
+@router.post("/stress-test/correlated-mc")
+async def run_correlated_monte_carlo_stress(
+    body: CorrelatedMonteCarloStressRequest = Body(...),
+) -> Dict[str, Any]:
+    """Run Rust-accelerated Cholesky-correlated multi-asset GBM portfolio stress simulation."""
+    try:
+        from app.services import monte_carlo_service
+
+        res = await _core._run_cpu(
+            monte_carlo_service.simulate_correlated_portfolio_stress,
+            weights=body.weights,
+            mean_returns=body.mean_returns,
+            cov_matrix=body.cov_matrix,
+            n_paths=body.n_paths,
+            horizon_days=body.horizon_days,
+            seed=body.seed,
+        )
+        metrics: Dict[str, float] = {}
+        for key in ("p5", "p25", "p50", "p75", "p95", "expected_shortfall_95"):
+            val = float(res[key])
+            if not math.isfinite(val):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Monte Carlo stress simulation produced non-finite value for {key}",
+                )
+            metrics[key] = val
+        return {
+            **metrics,
+            "n_paths": body.n_paths,
+            "horizon_days": body.horizon_days,
+            "seed": body.seed,
+            "n_assets": len(body.weights),
+            "engine": "rust_accel",
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        _core.logger.error("Correlated Monte Carlo stress test failed")
         raise HTTPException(status_code=500, detail="Internal server error")

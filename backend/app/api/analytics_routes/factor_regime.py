@@ -3,11 +3,12 @@
 import copy
 import math
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Dict, List, Mapping, Optional
 
 import pandas as pd
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -79,8 +80,8 @@ async def get_factor_exposure(
             }
 
         # Calculate date range
-        end = datetime.now().strftime('%Y-%m-%d')
-        start = (datetime.now() - timedelta(days=lookback_days)).strftime('%Y-%m-%d')
+        end = _core.datetime.now().strftime('%Y-%m-%d')
+        start = (_core.datetime.now() - timedelta(days=lookback_days)).strftime('%Y-%m-%d')
         
         # Fetch price data for active weights only; the full persisted roster
         # remains the requested coverage universe.
@@ -346,8 +347,8 @@ async def get_regime(
                 portfolio_tickers, weights = await _core.resolve_allocation(None, db)
                 calculation_tickers = _core._active_weight_tickers(weights)
                 if calculation_tickers:
-                    end = datetime.now().strftime("%Y-%m-%d")
-                    start = (datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+                    end = _core.datetime.now().strftime("%Y-%m-%d")
+                    start = (_core.datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
                     holdings = await _core.resolve_holdings(db, calculation_tickers)
                     # The HMM window below is 1100 days wide; the holding window
                     # is a question about the PORTFOLIO, not about that model
@@ -490,8 +491,8 @@ async def run_monte_carlo(
                 ),
             )
 
-        end = datetime.now().strftime("%Y-%m-%d")
-        start = (datetime.now() - timedelta(days=730)).strftime("%Y-%m-%d")
+        end = _core.datetime.now().strftime("%Y-%m-%d")
+        start = (_core.datetime.now() - timedelta(days=730)).strftime("%Y-%m-%d")
         _, port_ret, history_coverage = await _core._build_wide_returns(
             ticker_list, weights, start, end, data_service
         )
@@ -527,7 +528,7 @@ async def run_monte_carlo(
             result["currency"] = next(iter(active_currencies), None)
             result["returns_currency"] = next(iter(active_currencies), None)
             result["value_currency_basis"] = (
-                "explicit_initial_value" if initial_value is not None else "db_native_market_value"
+                "explicit_initial_value" if request.initial_value is not None else "db_native_market_value"
             )
             result["latest_observation_date"] = _core._latest_observation_date(port_ret)
             result["data_status"] = _core._data_status(
@@ -561,6 +562,7 @@ async def get_correlation_stability(
         except ValueError:
             raise HTTPException(status_code=404, detail="Requested resource not found")
 
+        datetime = _core.datetime
         if len(ticker_list) < 2:
             coverage = _core._universe_coverage(ticker_list, [])
             # `as_of` is the REQUEST end, the same `datetime.now()` the fitted
@@ -587,8 +589,8 @@ async def get_correlation_stability(
                 universe_coverage=coverage,
             )
 
-        end = datetime.now().strftime("%Y-%m-%d")
-        start = (datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        end = _core.datetime.now().strftime("%Y-%m-%d")
+        start = (_core.datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
 
         try:
             returns_df, _, history_coverage = await _core._build_wide_returns(
@@ -681,8 +683,8 @@ async def get_tail_risk_and_copula(
         except ValueError:
             raise HTTPException(status_code=404, detail="Requested resource not found")
 
-        end = datetime.now().strftime("%Y-%m-%d")
-        start = (datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        end = _core.datetime.now().strftime("%Y-%m-%d")
+        start = (_core.datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
         cache_key = (
             _core._TAILS_RESPONSE_CONTRACT_VERSION,
             tuple(ticker_list), start, end, confidence_level,
@@ -741,4 +743,124 @@ async def get_tail_risk_and_copula(
         raise HTTPException(status_code=400, detail="Invalid analytics request")
     except Exception:
         _core.logger.error("Tail dependence request failed")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+class FastPairInput(BaseModel):
+    """Single pair series input for Rust-accelerated OLS/ADF cointegration screening."""
+
+    symbol_a: str = Field(..., min_length=1, max_length=64)
+    symbol_b: str = Field(..., min_length=1, max_length=64)
+    series_a: List[float] = Field(..., min_length=2, max_length=20000)
+    series_b: List[float] = Field(..., min_length=2, max_length=20000)
+
+    @model_validator(mode="after")
+    def validate_pair(self) -> "FastPairInput":
+        self.symbol_a = self.symbol_a.strip()
+        self.symbol_b = self.symbol_b.strip()
+        if not self.symbol_a or not self.symbol_b:
+            raise ValueError("symbol_a and symbol_b must be non-empty")
+        if len(self.series_a) != len(self.series_b):
+            raise ValueError(
+                f"series_a length ({len(self.series_a)}) must match series_b length ({len(self.series_b)})"
+            )
+        clean_a: List[float] = []
+        for idx, val in enumerate(self.series_a):
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"series_a[{idx}] must be a finite number")
+            clean_a.append(float(val))
+        clean_b: List[float] = []
+        for idx, val in enumerate(self.series_b):
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"series_b[{idx}] must be a finite number")
+            clean_b.append(float(val))
+        self.series_a = clean_a
+        self.series_b = clean_b
+        return self
+
+
+class FastPairScreenRequest(BaseModel):
+    """Batch request for Rust-accelerated OLS/ADF pair cointegration screening."""
+
+    pairs: List[FastPairInput] = Field(..., min_length=1, max_length=500)
+
+
+@router.post("/pairs/fast-screen")
+async def screen_pairs_fast(
+    body: FastPairScreenRequest = Body(...),
+) -> Dict[str, Any]:
+    """Batch-screen pairs with Rust-accelerated OLS spread & Dickey-Fuller t-statistic."""
+    try:
+        from app.services import cointegration_service
+
+        def _screen_batch() -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            for pair in body.pairs:
+                res = cointegration_service.compute_fast_cointegration_spread(
+                    pair.series_a, pair.series_b
+                )
+                if res is None:
+                    out.append(
+                        {
+                            "symbol_a": pair.symbol_a,
+                            "symbol_b": pair.symbol_b,
+                            "collinear_or_degenerate": True,
+                            "alpha": None,
+                            "beta": None,
+                            "r_squared": None,
+                            "adf_t_stat": None,
+                            "residuals": [],
+                            "observations": len(pair.series_a),
+                        }
+                    )
+                    continue
+                scalars = {
+                    k: float(res[k])
+                    for k in ("alpha", "beta", "r_squared", "adf_t_stat")
+                }
+                residuals = [float(r) for r in (res.get("residuals") or [])]
+                if not all(math.isfinite(v) for v in scalars.values()) or not all(
+                    math.isfinite(r) for r in residuals
+                ):
+                    out.append(
+                        {
+                            "symbol_a": pair.symbol_a,
+                            "symbol_b": pair.symbol_b,
+                            "collinear_or_degenerate": True,
+                            "alpha": None,
+                            "beta": None,
+                            "r_squared": None,
+                            "adf_t_stat": None,
+                            "residuals": [],
+                            "observations": len(pair.series_a),
+                        }
+                    )
+                    continue
+                out.append(
+                    {
+                        "symbol_a": pair.symbol_a,
+                        "symbol_b": pair.symbol_b,
+                        "collinear_or_degenerate": False,
+                        **scalars,
+                        "residuals": residuals,
+                        "observations": len(pair.series_a),
+                    }
+                )
+            return out
+
+        results = await _core._run_cpu(_screen_batch)
+        valid_count = sum(1 for item in results if not item["collinear_or_degenerate"])
+        return {
+            "results": results,
+            "pair_count": len(results),
+            "valid_count": valid_count,
+            "degenerate_count": len(results) - valid_count,
+            "engine": "rust_accel",
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        _core.logger.error("Fast pair screen request failed")
         raise HTTPException(status_code=500, detail="Internal server error")

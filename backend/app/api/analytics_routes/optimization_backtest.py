@@ -1,11 +1,12 @@
 """Portfolio optimization, walk-forward backtesting, and marginal trade impact sub-router."""
 
 import math
-from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from datetime import timedelta
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import analytics as _core
@@ -62,8 +63,8 @@ async def run_optimization(
 
         if len(ticker_list) == 1:
             single_t = ticker_list[0]
-            end = datetime.now().strftime("%Y-%m-%d")
-            start = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+            end = _core.datetime.now().strftime("%Y-%m-%d")
+            start = (_core.datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
             prices = (await _core._fetch_price_series_dict(data_service, [single_t], start, end)).get(single_t)
             ann_ret = ann_vol = sharpe = None
             measured_returns = None
@@ -71,10 +72,13 @@ async def run_optimization(
                 rets = prices.replace([np.inf, -np.inf], np.nan).pct_change(fill_method=None).dropna()
                 measured_returns = rets
                 if len(rets) > 0:
-                    ann_ret = float(rets.mean() * 252)
-                    ann_vol = float(rets.std(ddof=1) * np.sqrt(252)) if len(rets) > 1 else None
-                    if ann_vol and ann_vol > 0:
-                        sharpe = float((ann_ret - rf) / ann_vol)
+                    raw_ret = float(rets.mean() * 252)
+                    ann_ret = raw_ret if math.isfinite(raw_ret) else None
+                    raw_vol = float(rets.std(ddof=1) * np.sqrt(252)) if len(rets) > 1 else None
+                    ann_vol = raw_vol if (raw_vol is not None and math.isfinite(raw_vol)) else None
+                    if ann_ret is not None and ann_vol and ann_vol > 0:
+                        raw_sharpe = float((ann_ret - rf) / ann_vol)
+                        sharpe = raw_sharpe if math.isfinite(raw_sharpe) else None
             single_usable = prices is not None and len(prices) > 1 and len(rets) >= _core.MIN_ANNUALIZE_DAYS
             coverage = _core._universe_coverage(ticker_list, [single_t] if single_usable else [])
             if single_usable:
@@ -138,8 +142,8 @@ async def run_optimization(
                 "disclaimer": "Single holding portfolio: weight is 100.00%.",
             }
 
-        end = datetime.now().strftime("%Y-%m-%d")
-        start = (datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
+        end = _core.datetime.now().strftime("%Y-%m-%d")
+        start = (_core.datetime.now() - timedelta(days=365)).strftime("%Y-%m-%d")
         returns_df, _, _ = await _core._build_wide_returns(ticker_list, current_weights, start, end, data_service)
         # Optimizers require a finite common sample.  Dropping incomplete
         # observations is explicit; never impute a pre-listing return.
@@ -325,8 +329,8 @@ async def run_backtest(
             _core._MAX_HISTORY_DAYS,
             max(lookback + rebalance_freq + 60, request.history_days),
         )
-        end = datetime.now().strftime("%Y-%m-%d")
-        start = (datetime.now() - timedelta(days=total_history_days)).strftime("%Y-%m-%d")
+        end = _core.datetime.now().strftime("%Y-%m-%d")
+        start = (_core.datetime.now() - timedelta(days=total_history_days)).strftime("%Y-%m-%d")
         returns_df, _, _ = await _core._build_wide_returns(ticker_list, current_weights, start, end, data_service)
         returns_df = returns_df.dropna(how="any")
         if returns_df.empty or len(returns_df) < _core.MIN_ANNUALIZE_DAYS:
@@ -340,13 +344,18 @@ async def run_backtest(
             lookback_days=lookback,
             transaction_cost_bps=cost_bps,
             risk_free_rate=rf,
+            pit_constituents=request.pit_constituents,
+            filing_lag_days=request.filing_lag_days,
         )
 
-        return {
+        response: Dict[str, Any] = {
             **res,
             "universe": ticker_list,
             "history_days_analyzed": len(returns_df),
         }
+        if "pit_integrity" in res:
+            response["pit_integrity"] = res["pit_integrity"]
+        return response
     except HTTPException:
         raise
     except ValueError:
@@ -480,9 +489,9 @@ async def post_marginal_trade_impact(
 
     # Anchored to the clock, never to a fixture date: the window is a request
     # and the delivered frame is the evidence that answers it.
-    end = datetime.now().strftime("%Y-%m-%d")
+    end = _core.datetime.now().strftime("%Y-%m-%d")
     start = (
-        datetime.now() - timedelta(days=int(request.history_days))
+        _core.datetime.now() - timedelta(days=int(request.history_days))
     ).strftime("%Y-%m-%d")
     risk = await _core._marginal_risk_block(
         current, proposed, proposed_tickers_all,
@@ -543,3 +552,96 @@ async def post_marginal_trade_impact(
         "data_status": status,
         "error": None,
     }
+
+
+class HrpFastRequest(BaseModel):
+    """Request schema for Rust-accelerated Hierarchical Risk Parity optimization."""
+
+    cov_matrix: List[List[float]] = Field(..., min_length=1, max_length=500)
+    labels: List[str] = Field(..., min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_matrix_and_labels(self) -> "HrpFastRequest":
+        n = len(self.labels)
+        cleaned_labels: List[str] = []
+        seen: set[str] = set()
+        for raw_label in self.labels:
+            label = str(raw_label).strip()
+            if not label:
+                raise ValueError("labels must contain non-empty strings")
+            if label in seen:
+                raise ValueError(f"Duplicate label '{label}' in labels")
+            seen.add(label)
+            cleaned_labels.append(label)
+        self.labels = cleaned_labels
+
+        if len(self.cov_matrix) != n:
+            raise ValueError(
+                f"cov_matrix must be square {n}x{n} matching labels length, got {len(self.cov_matrix)} rows"
+            )
+        clean_cov: List[List[float]] = []
+        for row_idx, row in enumerate(self.cov_matrix):
+            if len(row) != n:
+                raise ValueError(
+                    f"cov_matrix row {row_idx} length {len(row)} does not match labels length {n}"
+                )
+            clean_row: List[float] = []
+            for col_idx, val in enumerate(row):
+                if isinstance(val, bool):
+                    raise ValueError("cov_matrix entries must be finite numbers, not booleans")
+                fval = float(val)
+                if not math.isfinite(fval):
+                    raise ValueError(f"cov_matrix[{row_idx}][{col_idx}] must be finite")
+                if row_idx == col_idx and fval < 0.0:
+                    raise ValueError(f"cov_matrix diagonal [{row_idx}][{row_idx}] must be >= 0")
+                clean_row.append(fval)
+            clean_cov.append(clean_row)
+        self.cov_matrix = clean_cov
+        return self
+
+
+@router.post("/optimize/hrp-fast")
+async def run_hrp_fast(
+    body: HrpFastRequest = Body(...),
+) -> Dict[str, Any]:
+    """Compute Rust-accelerated Hierarchical Risk Parity (HRP) weights summing to 1.0."""
+    try:
+        from app.services import optimization_service
+
+        series = await _core._run_cpu(
+            optimization_service.hrp_weights_fast,
+            body.cov_matrix,
+            body.labels,
+        )
+        raw_weights = {
+            str(label): float(series.loc[label])
+            for label in body.labels
+        }
+        if not raw_weights or any(
+            not math.isfinite(w) or w < -1e-12 for w in raw_weights.values()
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="HRP solver produced non-finite or invalid weights for the supplied covariance matrix",
+            )
+        clipped = {label: max(0.0, w) for label, w in raw_weights.items()}
+        total = sum(clipped.values())
+        if not math.isfinite(total) or total <= 0.0:
+            raise HTTPException(
+                status_code=422,
+                detail="HRP solver produced zero total weight",
+            )
+        normalized = {label: float(w / total) for label, w in clipped.items()}
+        return {
+            "weights": normalized,
+            "labels": list(body.labels),
+            "weight_sum": round(sum(normalized.values()), 12),
+            "solver": "rust_hrp",
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        _core.logger.error("Fast HRP optimization request failed")
+        raise HTTPException(status_code=500, detail="Internal server error")
