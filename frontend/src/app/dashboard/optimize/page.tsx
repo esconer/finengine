@@ -11,7 +11,13 @@ import {
   SectionProvenance,
   sectionCoverage,
 } from '@/components/provenance/SectionProvenance';
-import { analyticsApi, portfolioApi } from '@/lib/api';
+import {
+  analyticsApi,
+  dataApi,
+  portfolioApi,
+  type BacktestResponse,
+  type HrpFastResponse,
+} from '@/lib/api';
 import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
 import {
   SlidersHorizontal,
@@ -25,6 +31,8 @@ import {
   TrendingUp,
   ShieldCheck,
   CheckCircle2,
+  Cpu,
+  History,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -254,6 +262,21 @@ export default function OptimizePage() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Rust Fast HRP state
+  const [hrpFastLoading, setHrpFastLoading] = useState(false);
+  const [hrpFastError, setHrpFastError] = useState<string | null>(null);
+  const [hrpFastResult, setHrpFastResult] = useState<HrpFastResponse | null>(null);
+
+  // Walk-Forward Backtest + PIT Integrity state
+  const [btStrategy, setBtStrategy] = useState<string>('hrp');
+  const [btLookbackDays, setBtLookbackDays] = useState<number>(252);
+  const [btRebalanceFreqDays, setBtRebalanceFreqDays] = useState<number>(21);
+  const [pitConstituentsEnabled, setPitConstituentsEnabled] = useState<boolean>(false);
+  const [filingLagDays, setFilingLagDays] = useState<number>(45);
+  const [btLoading, setBtLoading] = useState<boolean>(false);
+  const [btError, setBtError] = useState<string | null>(null);
+  const [btResult, setBtResult] = useState<BacktestResponse | null>(null);
+
   const runOptimization = async () => {
     setRunning(true);
     setError(null);
@@ -268,10 +291,135 @@ export default function OptimizePage() {
     }
   };
 
+  const runHrpFast = async () => {
+    setHrpFastLoading(true);
+    setHrpFastError(null);
+    try {
+      let tickers = result?.universe ? [...result.universe] : [];
+      if (tickers.length < 2) {
+        const portfolio = await portfolioApi.getPortfolio({ currency: 'INR' });
+        tickers = Array.from(
+          new Set((portfolio.positions ?? []).map((p) => p.ticker).filter(Boolean))
+        );
+      }
+      if (tickers.length < 2) {
+        setHrpFastError('At least 2 portfolio holdings are required to compute a covariance matrix for Rust Fast HRP.');
+        return;
+      }
+
+      const end = new Date().toISOString().slice(0, 10);
+      const startDate = new Date();
+      startDate.setDate(startDate.getDate() - 365);
+      const start = startDate.toISOString().slice(0, 10);
+
+      const batch = await dataApi.getBatchStockData({ tickers, start, end });
+      const priceMaps = new Map<string, Map<string, number>>();
+      for (const ticker of tickers) {
+        const bars = batch.data?.[ticker] ?? [];
+        const byDate = new Map<string, number>();
+        for (const bar of bars) {
+          const px = Number.isFinite(bar.adj_close) && bar.adj_close > 0 ? bar.adj_close : bar.close;
+          if (bar.date && typeof px === 'number' && Number.isFinite(px) && px > 0) {
+            byDate.set(bar.date.slice(0, 10), px);
+          }
+        }
+        if (byDate.size >= 20) {
+          priceMaps.set(ticker, byDate);
+        }
+      }
+
+      const labels = Array.from(priceMaps.keys());
+      if (labels.length < 2) {
+        setHrpFastError('Insufficient price history across holdings to build a common covariance matrix.');
+        return;
+      }
+
+      // Align common dates across all usable labels
+      let commonDates = Array.from(priceMaps.get(labels[0])!.keys());
+      for (let i = 1; i < labels.length; i++) {
+        const nextMap = priceMaps.get(labels[i])!;
+        commonDates = commonDates.filter((d) => nextMap.has(d));
+      }
+      commonDates.sort();
+
+      if (commonDates.length < 15) {
+        setHrpFastError('Fewer than 15 overlapping trading sessions found across holdings.');
+        return;
+      }
+
+      // Compute daily simple returns
+      const returnsByAsset: number[][] = labels.map((label) => {
+        const m = priceMaps.get(label)!;
+        const rets: number[] = [];
+        for (let t = 1; t < commonDates.length; t++) {
+          const prev = m.get(commonDates[t - 1])!;
+          const curr = m.get(commonDates[t])!;
+          rets.push((curr - prev) / prev);
+        }
+        return rets;
+      });
+
+      const nObs = returnsByAsset[0].length;
+      const means = returnsByAsset.map(
+        (series) => series.reduce((acc, v) => acc + v, 0) / nObs
+      );
+      const cov_matrix: number[][] = labels.map((_, i) =>
+        labels.map((__, j) => {
+          let sum = 0;
+          for (let t = 0; t < nObs; t++) {
+            sum += (returnsByAsset[i][t] - means[i]) * (returnsByAsset[j][t] - means[j]);
+          }
+          const cov = sum / Math.max(1, nObs - 1);
+          return Number.isFinite(cov) ? cov : 0;
+        })
+      );
+
+      const hrpRes = await analyticsApi.runHrpFast({ cov_matrix, labels });
+      setHrpFastResult(hrpRes);
+    } catch (err) {
+      setHrpFastResult(null);
+      setHrpFastError(err instanceof Error ? err.message : 'Rust Fast HRP failed');
+    } finally {
+      setHrpFastLoading(false);
+    }
+  };
+
+  const runWalkForwardBacktest = async () => {
+    if (!Number.isFinite(filingLagDays) || filingLagDays < 0 || filingLagDays > 3650) {
+      setBtError('Filing lag days must be between 0 and 3,650.');
+      return;
+    }
+    setBtLoading(true);
+    setBtError(null);
+    try {
+      const data = await analyticsApi.runBacktest({
+        strategy: btStrategy,
+        lookback_days: Number.isFinite(btLookbackDays) && btLookbackDays >= 20 ? Math.round(btLookbackDays) : 252,
+        rebalance_freq_days:
+          Number.isFinite(btRebalanceFreqDays) && btRebalanceFreqDays >= 1
+            ? Math.round(btRebalanceFreqDays)
+            : 21,
+        pit_constituents: pitConstituentsEnabled,
+        filing_lag_days: Math.round(filingLagDays),
+      });
+      setBtResult(data);
+    } catch (err) {
+      setBtResult(null);
+      setBtError(err instanceof Error ? err.message : 'Walk-forward backtest failed');
+    } finally {
+      setBtLoading(false);
+    }
+  };
+
   const fmtPct = (v: number | null | undefined, decimals = 2) =>
-    v === null || v === undefined || Number.isNaN(v)
+    typeof v !== 'number' || !Number.isFinite(v)
       ? 'N/A'
       : `${(v * 100).toFixed(decimals)}%`;
+
+  const fmtRatio = (v: number | null | undefined, decimals = 2) =>
+    typeof v !== 'number' || !Number.isFinite(v)
+      ? 'N/A'
+      : v.toFixed(decimals);
 
   const hasFrontierCoords =
     result != null &&
@@ -1058,6 +1206,282 @@ export default function OptimizePage() {
           </div>
         </>
       )}
+
+      {/* Rust Fast HRP Panel */}
+      <div
+        data-testid="rust-fast-hrp-section"
+        className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-6 border border-gray-200 dark:border-gray-700 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Cpu className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                Rust Fast HRP Solver
+              </h3>
+              {hrpFastResult && (
+                <span
+                  data-testid="hrp-fast-solver-badge"
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border ${
+                    hrpFastResult.solver.toLowerCase().includes('rust')
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+                      : 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                  }`}
+                >
+                  {hrpFastResult.solver.toLowerCase().includes('rust') ? 'RUST' : 'PYTHON'} · {hrpFastResult.solver}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              Hierarchical Risk Parity weights solved directly from your holdings&apos; aligned daily return covariance matrix.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={runHrpFast}
+            disabled={hrpFastLoading}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg transition-colors shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${hrpFastLoading ? 'animate-spin' : ''}`} />
+            {hrpFastLoading ? 'Solving HRP...' : 'Run Rust Fast HRP'}
+          </button>
+        </div>
+
+        {hrpFastError && (
+          <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+            {hrpFastError}
+          </div>
+        )}
+
+        {hrpFastResult && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-gray-500 dark:text-gray-400">
+              <span>Solver: <strong className="text-gray-900 dark:text-white">{hrpFastResult.solver}</strong></span>
+              <span>Assets: <strong className="text-gray-900 dark:text-white">{hrpFastResult.labels.length}</strong></span>
+              <span>
+                Weight Sum:{' '}
+                <strong className="text-gray-900 dark:text-white">
+                  {Number.isFinite(hrpFastResult.weight_sum) ? `${(hrpFastResult.weight_sum * 100).toFixed(2)}%` : 'N/A'}
+                </strong>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
+              {Object.entries(hrpFastResult.weights)
+                .sort(([, a], [, b]) => b - a)
+                .map(([label, weight]) => (
+                  <div
+                    key={label}
+                    className="p-3 rounded-lg bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700"
+                  >
+                    <div className="text-xs font-semibold text-gray-900 dark:text-white truncate" title={label}>
+                      {label}
+                    </div>
+                    <div className="mt-1 text-sm font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {fmtPct(weight, 2)}
+                    </div>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Walk-Forward Backtest & Point-in-Time (PIT) Survivorship-Bias Panel */}
+      <div
+        data-testid="walk-forward-backtest-section"
+        className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-6 border border-gray-200 dark:border-gray-700 space-y-5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <History className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                Walk-Forward Backtest &amp; Point-in-Time (PIT) Controls
+              </h3>
+              {btResult?.pit_integrity && (
+                <span
+                  data-testid="pit-integrity-badge"
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border ${
+                    btResult.pit_integrity.pit_filtered
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+                      : 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                  }`}
+                >
+                  {btResult.pit_integrity.pit_filtered ? 'PIT FILTERED' : 'PIT UNFILTERED'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              Out-of-sample rolling rebalance simulation with configurable survivorship-bias filtering and fundamental filing lag.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={runWalkForwardBacktest}
+            disabled={btLoading}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg transition-colors shrink-0"
+          >
+            <Play className={`w-3.5 h-3.5 ${btLoading ? 'animate-pulse' : ''}`} />
+            {btLoading ? 'Running Backtest...' : 'Run Backtest'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
+          <div>
+            <label htmlFor="bt-strategy" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Strategy
+            </label>
+            <select
+              id="bt-strategy"
+              value={btStrategy}
+              onChange={(e) => setBtStrategy(e.target.value)}
+              className="w-full px-2.5 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+            >
+              <option value="hrp">HRP</option>
+              <option value="min_vol">Min Vol</option>
+              <option value="max_sharpe">Max Sharpe</option>
+              <option value="min_cvar">Min CVaR</option>
+              <option value="equal_weight">Equal Weight</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="bt-lookback" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Lookback (Days)
+            </label>
+            <input
+              id="bt-lookback"
+              type="number"
+              min={20}
+              max={2520}
+              value={btLookbackDays}
+              onChange={(e) => setBtLookbackDays(Number(e.target.value))}
+              className="w-full px-2.5 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="bt-rebal-freq" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Rebalance Freq (Days)
+            </label>
+            <input
+              id="bt-rebal-freq"
+              type="number"
+              min={1}
+              max={2520}
+              value={btRebalanceFreqDays}
+              onChange={(e) => setBtRebalanceFreqDays(Number(e.target.value))}
+              className="w-full px-2.5 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="bt-filing-lag" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Filing Lag (Days)
+            </label>
+            <input
+              id="bt-filing-lag"
+              type="number"
+              min={0}
+              max={3650}
+              value={filingLagDays}
+              onChange={(e) => setFilingLagDays(Number(e.target.value))}
+              className="w-full px-2.5 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+
+          <label
+            htmlFor="bt-pit-toggle"
+            className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-900/50 cursor-pointer select-none"
+          >
+            <input
+              id="bt-pit-toggle"
+              type="checkbox"
+              checked={pitConstituentsEnabled}
+              onChange={(e) => setPitConstituentsEnabled(e.target.checked)}
+              className="w-4 h-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+            />
+            <span className="font-medium text-gray-800 dark:text-gray-200">
+              PIT Constituents
+            </span>
+          </label>
+        </div>
+
+        {btError && (
+          <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+            {btError}
+          </div>
+        )}
+
+        {btResult && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {[
+                { label: 'Strategy CAGR', value: fmtPct(btResult.cagr, 2) },
+                { label: 'Benchmark CAGR', value: fmtPct(btResult.benchmark_cagr, 2) },
+                { label: 'Sharpe Ratio', value: fmtRatio(btResult.sharpe_ratio, 2) },
+                { label: 'Max Drawdown', value: fmtPct(btResult.max_drawdown, 2) },
+                { label: 'Ann. Volatility', value: fmtPct(btResult.annualized_volatility, 2) },
+                {
+                  label: 'Rebalances',
+                  value: Number.isFinite(btResult.total_rebalances)
+                    ? String(btResult.total_rebalances)
+                    : 'N/A',
+                },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="p-3 rounded-lg bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700"
+                >
+                  <div className="text-[11px] text-gray-500 dark:text-gray-400">{stat.label}</div>
+                  <div className="mt-1 text-sm font-mono font-bold text-gray-900 dark:text-white tabular-nums">
+                    {stat.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {btResult.pit_integrity && (
+              <div
+                data-testid="pit-integrity-summary"
+                className={`p-4 rounded-lg border text-xs space-y-1.5 ${
+                  btResult.pit_integrity.pit_filtered
+                    ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                    : 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-4 font-mono">
+                  <span>
+                    PIT Filtered: <strong>{btResult.pit_integrity.pit_filtered ? 'YES' : 'NO'}</strong>
+                  </span>
+                  <span>
+                    Filing Lag:{' '}
+                    <strong>
+                      {Number.isFinite(btResult.pit_integrity.filing_lag_days)
+                        ? `${btResult.pit_integrity.filing_lag_days} days`
+                        : 'N/A'}
+                    </strong>
+                  </span>
+                  <span>
+                    Excluded Pre-Entry Bars:{' '}
+                    <strong>
+                      {Number.isFinite(btResult.pit_integrity.excluded_pre_entry_bars)
+                        ? btResult.pit_integrity.excluded_pre_entry_bars.toLocaleString('en-IN')
+                        : 'N/A'}
+                    </strong>
+                  </span>
+                </div>
+                {btResult.pit_integrity.survivorship_warning && (
+                  <p className="flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{btResult.pit_integrity.survivorship_warning}</span>
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

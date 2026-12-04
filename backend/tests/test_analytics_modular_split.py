@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
@@ -64,6 +65,14 @@ MOVED_HANDLERS = [
     "run_optimization",
     "run_backtest",
     "post_marginal_trade_impact",
+    "get_risk_contribution",
+    "get_cointegration_pairs",
+    "get_realized_risk",
+    "get_forecast_risk",
+    "get_risk_score",
+    "get_analytics_summary",
+    "get_performance_history",
+    "get_tear_sheet",
 ]
 
 
@@ -97,21 +106,38 @@ class TestAnalyticsModularSplit:
         assert len(raw_keys) == len(set(raw_keys)), f"Duplicate routes detected: {raw_keys}"
 
     def test_subrouters_and_backwards_compatible_reexports(self):
-        for router_name in (
-            "concentration_liquidity_router",
-            "stress_volatility_router",
-            "factor_regime_router",
-            "india_market_router",
-            "optimization_backtest_router",
+        for router_name, min_routes in (
+            ("concentration_liquidity_router", 2),
+            ("stress_volatility_router", 2),
+            ("factor_regime_router", 2),
+            ("india_market_router", 2),
+            ("optimization_backtest_router", 2),
+            ("risk_contribution_router", 1),
+            ("cointegration_routes_router", 1),
+            ("risk_overview_router", 4),
+            ("performance_tearsheet_router", 2),
         ):
             assert hasattr(analytics_routes, router_name)
             sub_router = getattr(analytics_routes, router_name)
-            assert len(sub_router.routes) >= 2
+            assert len(sub_router.routes) >= min_routes
 
         for handler_name in MOVED_HANDLERS:
             assert hasattr(analytics_routes, handler_name)
             assert hasattr(analytics, handler_name)
             assert getattr(analytics, handler_name) is getattr(analytics_routes, handler_name)
+
+
+
+    def test_zero_router_decorators_remain_directly_in_analytics_py(self):
+        analytics_src = Path(analytics.__file__).read_text(encoding="utf-8")
+        direct_decorators = [
+            line.strip()
+            for line in analytics_src.splitlines()
+            if line.lstrip().startswith("@router.")
+        ]
+        assert direct_decorators == [], (
+            f"Expected 0 @router. decorators in analytics.py, found: {direct_decorators}"
+        )
 
 
 class TestAnalyticsEngineRustWiring:

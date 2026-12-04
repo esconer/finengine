@@ -19,6 +19,8 @@ import {
   ArrowUpDown,
   BookOpen,
   Scale,
+  Download,
+  FileJson,
 } from 'lucide-react';
 import {
   flexRender,
@@ -28,6 +30,7 @@ import {
 import { dataTableFeatures, type DataTableColumn } from '@/components/ui/DataTable';
 
 import { screenerApi, portfolioApi } from '@/lib/api';
+import { exportToCsv } from '@/lib/exportUtils';
 import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
 import { MarginalImpactPanel } from '@/components/portfolio/MarginalImpactPanel';
 import { ScreenerStock, ScreenerStrategyMeta, ScreenerStrategyResponse } from '@/types';
@@ -244,6 +247,57 @@ export default function ScreenerStudioPage() {
     } finally {
       setAddingStock(null);
     }
+  };
+
+  const handleExportCsv = () => {
+    const stocks = screenerData?.stocks ?? [];
+    if (stocks.length === 0) return;
+    const rows = stocks.map((s) => ({
+      symbol: s.symbol,
+      ticker: s.ticker,
+      name: s.name,
+      price: typeof s.price === 'number' && Number.isFinite(s.price) ? s.price : null,
+      market_cap_cr: typeof s.market_cap_cr === 'number' && Number.isFinite(s.market_cap_cr) ? s.market_cap_cr : null,
+      pe_ratio: typeof s.pe_ratio === 'number' && Number.isFinite(s.pe_ratio) ? s.pe_ratio : null,
+      roce_pct: typeof s.roce_pct === 'number' && Number.isFinite(s.roce_pct) ? s.roce_pct : null,
+      roe_pct: typeof s.roe_pct === 'number' && Number.isFinite(s.roe_pct) ? s.roe_pct : null,
+      dividend_yield_pct:
+        typeof s.dividend_yield_pct === 'number' && Number.isFinite(s.dividend_yield_pct)
+          ? s.dividend_yield_pct
+          : null,
+    }));
+    exportToCsv(`screener_${activeStrategy}`, rows, [
+      { key: 'symbol', label: 'Symbol' },
+      { key: 'ticker', label: 'Ticker' },
+      { key: 'name', label: 'Company' },
+      { key: 'price', label: 'Price (INR)' },
+      { key: 'market_cap_cr', label: 'Market Cap (Cr)' },
+      { key: 'pe_ratio', label: 'P/E' },
+      { key: 'roce_pct', label: 'ROCE (%)' },
+      { key: 'roe_pct', label: 'ROE (%)' },
+      { key: 'dividend_yield_pct', label: 'Div Yield (%)' },
+    ]);
+  };
+
+  const handleExportJson = () => {
+    const stocks = screenerData?.stocks ?? [];
+    if (stocks.length === 0) return;
+    const payload = {
+      exported_at: new Date().toISOString(),
+      strategy: activeStrategy,
+      name: screenerData?.name ?? activeStrategy,
+      count: stocks.length,
+      stocks,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `screener_${activeStrategy}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const formatCr = (num?: number | null) => {
@@ -718,15 +772,37 @@ export default function ScreenerStudioPage() {
             <p className="text-xs text-slate-400 mt-0.5">{screenerData?.description}</p>
           </div>
 
-          <div className="relative">
-            <input
-              type="text"
-              value={globalFilter ?? ''}
-              onChange={(e) => setGlobalFilter(e.target.value)}
-              placeholder="Search screened stocks..."
-              className="bg-slate-950 border border-slate-700 text-slate-100 pl-8 pr-3 py-1.5 rounded-lg text-xs focus:outline-none focus:border-blue-500 w-56"
-            />
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={!screenerData?.stocks?.length}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium disabled:opacity-40 transition-colors"
+              title="Export screened stocks to CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              CSV
+            </button>
+            <button
+              type="button"
+              onClick={handleExportJson}
+              disabled={!screenerData?.stocks?.length}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium disabled:opacity-40 transition-colors"
+              title="Export screened stocks to JSON"
+            >
+              <FileJson className="w-3.5 h-3.5" />
+              JSON
+            </button>
+            <div className="relative">
+              <input
+                type="text"
+                value={globalFilter ?? ''}
+                onChange={(e) => setGlobalFilter(e.target.value)}
+                placeholder="Search screened stocks..."
+                className="bg-slate-950 border border-slate-700 text-slate-100 pl-8 pr-3 py-1.5 rounded-lg text-xs focus:outline-none focus:border-blue-500 w-56"
+              />
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+            </div>
           </div>
         </div>
 

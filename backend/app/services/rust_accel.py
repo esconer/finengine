@@ -2044,3 +2044,410 @@ def monte_carlo_stress_paths(
         )
         return tuple(float(v) for v in res)  # type: ignore[return-value]
     return _monte_carlo_stress_paths_python(weights, mean_returns, mat, int(n_paths), int(horizon_days), int(seed))
+
+
+# ---------------------------------------------------------------------------
+# 10. Portfolio Performance & Tear-Sheet Primitives (performance.rs)
+# ---------------------------------------------------------------------------
+
+
+def _compute_drawdown_series_python(
+    returns: Sequence[float],
+) -> Tuple[List[float], float, int, int, int]:
+    import math
+
+    n = len(returns)
+    if n == 0:
+        return ([], 0.0, 0, 0, 0)
+
+    series: List[float] = []
+    equity = 1.0
+    running_peak = 1.0
+    running_peak_idx = 0
+    max_dd = 0.0
+    best_peak_idx = 0
+    best_trough_idx = 0
+    cur_duration = 0
+    max_duration = 0
+
+    for i, raw_r in enumerate(returns):
+        rf = float(raw_r)
+        r = max(rf, -1.0) if math.isfinite(rf) else 0.0
+        next_equity = equity * (1.0 + r)
+        if math.isfinite(next_equity):
+            equity = next_equity
+
+        if equity >= running_peak:
+            running_peak = equity
+            running_peak_idx = i
+            cur_duration = 0
+            series.append(0.0)
+        else:
+            if running_peak > 0.0 and math.isfinite(running_peak):
+                dd = max(-1.0, min(0.0, (equity / running_peak) - 1.0))
+            else:
+                dd = 0.0
+            cur_duration += 1
+            if cur_duration > max_duration:
+                max_duration = cur_duration
+            if dd < max_dd:
+                max_dd = dd
+                best_peak_idx = running_peak_idx
+                best_trough_idx = i
+            series.append(dd)
+
+    return (series, max_dd, best_peak_idx, best_trough_idx, max_duration)
+
+
+def compute_drawdown_series(
+    returns: Sequence[float] | np.ndarray,
+    *,
+    force_python: bool = False,
+) -> Tuple[List[float], float, int, int, int]:
+    """Compute `(drawdown_series, max_drawdown, peak_index, trough_index, max_drawdown_duration_bars)`."""
+    ret_list = [float(v) for v in returns]
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "compute_drawdown_series")
+    ):
+        series, max_dd, peak_i, trough_i, max_dur = _rust_core.compute_drawdown_series(ret_list)
+        return (list(series), float(max_dd), int(peak_i), int(trough_i), int(max_dur))
+    return _compute_drawdown_series_python(ret_list)
+
+
+def _compute_rolling_sharpe_vol_python(
+    returns: Sequence[float],
+    window: int,
+    rf_daily: float,
+    annualization: float,
+) -> Tuple[List[float], List[float]]:
+    import math
+
+    n = len(returns)
+    if n == 0:
+        return ([], [])
+    if (
+        window < 2
+        or window > n
+        or not math.isfinite(rf_daily)
+        or not math.isfinite(annualization)
+        or annualization <= 0.0
+    ):
+        return ([float("nan")] * n, [float("nan")] * n)
+
+    roll_vol = [float("nan")] * n
+    roll_sharpe = [float("nan")] * n
+
+    w_f = float(window)
+    inv_w = 1.0 / w_f
+    inv_wm1 = 1.0 / (w_f - 1.0)
+    sqrt_ann = math.sqrt(annualization)
+
+    s = 0.0
+    s2 = 0.0
+    invalid_count = 0
+
+    for i in range(n):
+        r_in = float(returns[i])
+        if math.isfinite(r_in):
+            s += r_in
+            s2 += r_in * r_in
+        else:
+            invalid_count += 1
+
+        if i >= window:
+            r_out = float(returns[i - window])
+            if math.isfinite(r_out):
+                s -= r_out
+                s2 -= r_out * r_out
+            else:
+                invalid_count -= 1
+
+        if i + 1 < window or invalid_count > 0:
+            continue
+
+        mean = s * inv_w
+        var = (s2 - s * mean) * inv_wm1
+        if not math.isfinite(var) or var <= 1.0e-12 * (s2 * inv_w + 1.0e-30):
+            sl = returns[i + 1 - window : i + 1]
+            exact_mean = sum(sl) * inv_w
+            var = sum((v - exact_mean) ** 2 for v in sl) * inv_wm1
+
+        if not math.isfinite(var) or var <= 1.0e-30 * (mean * mean + 1.0):
+            roll_vol[i] = 0.0
+            roll_sharpe[i] = float("nan")
+            continue
+
+        std_daily = math.sqrt(var)
+        ann_vol = std_daily * sqrt_ann
+        roll_vol[i] = ann_vol if math.isfinite(ann_vol) else float("nan")
+        if std_daily > 1.0e-15 and math.isfinite(ann_vol):
+            sr = ((mean - rf_daily) / std_daily) * sqrt_ann
+            roll_sharpe[i] = sr if math.isfinite(sr) else float("nan")
+        else:
+            roll_sharpe[i] = float("nan")
+
+    return (roll_vol, roll_sharpe)
+
+
+def compute_rolling_sharpe_vol(
+    returns: Sequence[float] | np.ndarray,
+    window: int,
+    rf_daily: float = 0.0,
+    annualization: float = 252.0,
+    *,
+    force_python: bool = False,
+) -> Tuple[List[float], List[float]]:
+    """Compute O(N) `(rolling_annualized_vol, rolling_annualized_sharpe)`."""
+    ret_list = [float(v) for v in returns]
+    w = int(window)
+    rf = float(rf_daily)
+    ann = float(annualization)
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "compute_rolling_sharpe_vol")
+    ):
+        vol, sr = _rust_core.compute_rolling_sharpe_vol(ret_list, w, rf, ann)
+        return (list(vol), list(sr))
+    return _compute_rolling_sharpe_vol_python(ret_list, w, rf, ann)
+
+
+def _compute_tear_sheet_metrics_python(
+    returns: Sequence[float],
+    benchmark_returns: Optional[Sequence[float]],
+    rf_annual: float,
+    annualization: float,
+) -> Dict[str, float]:
+    import math
+
+    base_keys = (
+        "cagr",
+        "annualized_vol",
+        "sharpe",
+        "sortino",
+        "calmar",
+        "max_drawdown",
+        "var_95",
+        "cvar_95",
+        "var_99",
+        "cvar_99",
+        "win_rate",
+        "profit_factor",
+    )
+    bm_keys = (
+        "beta",
+        "alpha",
+        "tracking_error",
+        "information_ratio",
+        "upside_capture",
+        "downside_capture",
+    )
+    has_matching_bm = benchmark_returns is not None and len(benchmark_returns) == len(returns)
+
+    def _all_nan() -> Dict[str, float]:
+        res = {k: float("nan") for k in base_keys}
+        if has_matching_bm:
+            for k in bm_keys:
+                res[k] = float("nan")
+        return res
+
+    if not math.isfinite(annualization) or annualization <= 0.0 or not math.isfinite(rf_annual):
+        return _all_nan()
+
+    clean = [float(v) for v in returns if math.isfinite(float(v))]
+    n = len(clean)
+    if n == 0:
+        return _all_nan()
+
+    n_f = float(n)
+    rf_daily = rf_annual / annualization
+    sqrt_ann = math.sqrt(annualization)
+
+    sum_r = 0.0
+    wins = 0
+    gross_profit = 0.0
+    gross_loss = 0.0
+    total_growth = 1.0
+    wiped_out = False
+
+    for r in clean:
+        sum_r += r
+        if r > 0.0:
+            wins += 1
+            gross_profit += r
+        elif r < 0.0:
+            gross_loss += -r
+        step = 1.0 + max(r, -1.0)
+        if step <= 0.0:
+            wiped_out = True
+            total_growth = 0.0
+        elif not wiped_out:
+            total_growth *= step
+
+    mean_daily = sum_r / n_f
+    years = n_f / annualization
+    if wiped_out or total_growth <= 0.0:
+        cagr = -1.0
+    elif years > 0.0 and math.isfinite(total_growth):
+        try:
+            v = (total_growth ** (1.0 / years)) - 1.0
+            cagr = v if math.isfinite(v) else float("nan")
+        except OverflowError:
+            cagr = float("nan")
+    else:
+        cagr = float("nan")
+
+    if n >= 2:
+        ss = sum((r - mean_daily) ** 2 for r in clean)
+        var = max(0.0, ss / (n_f - 1.0))
+        v = math.sqrt(var) * sqrt_ann
+        annualized_vol = v if math.isfinite(v) else float("nan")
+    else:
+        annualized_vol = float("nan")
+
+    if math.isfinite(annualized_vol) and annualized_vol > 1.0e-15:
+        sr = ((mean_daily - rf_daily) * annualization) / annualized_vol
+        sharpe = sr if math.isfinite(sr) else float("nan")
+    else:
+        sharpe = float("nan")
+
+    downside_sq = sum(min(r - rf_daily, 0.0) ** 2 for r in clean)
+    downside_dev_ann = math.sqrt(downside_sq / n_f) * sqrt_ann
+    if math.isfinite(downside_dev_ann) and downside_dev_ann > 1.0e-15:
+        so = ((mean_daily - rf_daily) * annualization) / downside_dev_ann
+        sortino = so if math.isfinite(so) else float("nan")
+    else:
+        sortino = float("nan")
+
+    _, max_drawdown, _, _, _ = _compute_drawdown_series_python(clean)
+    if math.isfinite(cagr) and max_drawdown < -1.0e-15:
+        c_val = cagr / abs(max_drawdown)
+        calmar = c_val if math.isfinite(c_val) else float("nan")
+    else:
+        calmar = float("nan")
+
+    sorted_r = sorted(clean)
+
+    def _q_cvar(alpha: float) -> Tuple[float, float]:
+        q = _linear_quantile_py(sorted_r, alpha)
+        tail = [v for v in sorted_r if v <= q]
+        cvar = (sum(tail) / len(tail)) if tail else q
+        return (q, cvar)
+
+    var_95, cvar_95 = _q_cvar(0.05)
+    var_99, cvar_99 = _q_cvar(0.01)
+
+    win_rate = float(wins) / n_f
+    if gross_loss > 1.0e-15:
+        pf = gross_profit / gross_loss
+        profit_factor = pf if math.isfinite(pf) else float("nan")
+    else:
+        profit_factor = float("nan")
+
+    out: Dict[str, float] = {
+        "cagr": cagr,
+        "annualized_vol": annualized_vol,
+        "sharpe": sharpe,
+        "sortino": sortino,
+        "calmar": calmar,
+        "max_drawdown": max_drawdown,
+        "var_95": var_95,
+        "cvar_95": cvar_95,
+        "var_99": var_99,
+        "cvar_99": cvar_99,
+        "win_rate": win_rate,
+        "profit_factor": profit_factor,
+    }
+
+    if has_matching_bm and benchmark_returns is not None:
+        pairs = [
+            (float(p), float(b))
+            for p, b in zip(returns, benchmark_returns)
+            if math.isfinite(float(p)) and math.isfinite(float(b))
+        ]
+        m = len(pairs)
+        if m >= 2:
+            m_f = float(m)
+            mean_p = sum(p for p, _ in pairs) / m_f
+            mean_b = sum(b for _, b in pairs) / m_f
+            cov_pb = sum((p - mean_p) * (b - mean_b) for p, b in pairs)
+            var_b = sum((b - mean_b) ** 2 for _, b in pairs)
+
+            if var_b > 1.0e-30:
+                b_val = cov_pb / var_b
+                beta = b_val if math.isfinite(b_val) else float("nan")
+            else:
+                beta = float("nan")
+
+            if math.isfinite(beta):
+                a_val = ((mean_p - rf_daily) - beta * (mean_b - rf_daily)) * annualization
+                alpha = a_val if math.isfinite(a_val) else float("nan")
+            else:
+                alpha = float("nan")
+
+            active = [p - b for p, b in pairs]
+            mean_active = sum(active) / m_f
+            active_ss = sum((a - mean_active) ** 2 for a in active)
+            tracking_error = math.sqrt(max(0.0, active_ss / (m_f - 1.0))) * sqrt_ann
+            if math.isfinite(tracking_error) and tracking_error > 1.0e-15:
+                ir = (mean_active * annualization) / tracking_error
+                information_ratio = ir if math.isfinite(ir) else float("nan")
+            else:
+                information_ratio = float("nan")
+
+            up_pairs = [(p, b) for p, b in pairs if b > 0.0]
+            dn_pairs = [(p, b) for p, b in pairs if b < 0.0]
+            up_b_sum = sum(b for _, b in up_pairs)
+            dn_b_sum = sum(b for _, b in dn_pairs)
+
+            if up_pairs and abs(up_b_sum) > 1.0e-15:
+                uc = sum(p for p, _ in up_pairs) / up_b_sum
+                upside_capture = uc if math.isfinite(uc) else float("nan")
+            else:
+                upside_capture = float("nan")
+
+            if dn_pairs and abs(dn_b_sum) > 1.0e-15:
+                dc = sum(p for p, _ in dn_pairs) / dn_b_sum
+                downside_capture = dc if math.isfinite(dc) else float("nan")
+            else:
+                downside_capture = float("nan")
+
+            out["beta"] = beta
+            out["alpha"] = alpha
+            out["tracking_error"] = tracking_error
+            out["information_ratio"] = information_ratio
+            out["upside_capture"] = upside_capture
+            out["downside_capture"] = downside_capture
+        else:
+            for k in bm_keys:
+                out[k] = float("nan")
+
+    return out
+
+
+def compute_tear_sheet_metrics(
+    returns: Sequence[float] | np.ndarray,
+    benchmark_returns: Optional[Sequence[float] | np.ndarray] = None,
+    rf_annual: float = 0.0,
+    annualization: float = 252.0,
+    *,
+    force_python: bool = False,
+) -> Dict[str, float]:
+    """Compute tear-sheet performance, tail-risk, and optional benchmark metrics."""
+    ret_list = [float(v) for v in returns]
+    bm_list = [float(v) for v in benchmark_returns] if benchmark_returns is not None else None
+    rf = float(rf_annual)
+    ann = float(annualization)
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "compute_tear_sheet_metrics")
+    ):
+        res = _rust_core.compute_tear_sheet_metrics(ret_list, bm_list, rf, ann)
+        return {str(k): float(v) for k, v in res.items()}
+    return _compute_tear_sheet_metrics_python(ret_list, bm_list, rf, ann)

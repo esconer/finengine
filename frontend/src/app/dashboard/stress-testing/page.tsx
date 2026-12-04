@@ -12,10 +12,10 @@ import {
   SectionProvenance,
   sectionCoverage,
 } from '@/components/provenance/SectionProvenance';
-import { analyticsApi } from '@/lib/api';
+import { analyticsApi, type CorrelatedMcStressResponse } from '@/lib/api';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { usePortfolioStore } from '@/lib/store';
-import { escapeCsvCell } from '@/lib/utils';
+import { exportToCsv } from '@/lib/exportUtils';
 import {
   TestTube,
   AlertTriangle,
@@ -34,7 +34,9 @@ import {
   Clock,
   Layers,
   ChevronRight,
-  Info
+  Info,
+  Cpu,
+  FileJson
 } from 'lucide-react';
 
 /**
@@ -604,6 +606,17 @@ export default function StressTestingPage() {
   const [runningAll, setRunningAll] = useState(false);
   const runSeq = useRef(0);
 
+  // Rust Correlated Monte Carlo Stress state
+  const [mcPaths, setMcPaths] = useState<number>(5000);
+  const [mcHorizonDays, setMcHorizonDays] = useState<number>(252);
+  const [mcMeanShockPct, setMcMeanShockPct] = useState<number>(-10);
+  const [mcVolShockPct, setMcVolShockPct] = useState<number>(28);
+  const [mcCorrelation, setMcCorrelation] = useState<number>(0.65);
+  const [mcSeed, setMcSeed] = useState<number>(42);
+  const [mcLoading, setMcLoading] = useState<boolean>(false);
+  const [mcError, setMcError] = useState<string | null>(null);
+  const [mcResult, setMcResult] = useState<CorrelatedMcStressResponse | null>(null);
+
   const { positions, fetchPortfolio } = usePortfolioStore();
 
   const runStressTest = async (scenarioName: string) => {
@@ -709,6 +722,60 @@ export default function StressTestingPage() {
       setRunError(error instanceof Error ? error.message : 'Failed to run custom stress test');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const runCorrelatedMcStress = async () => {
+    if (!Number.isFinite(mcPaths) || mcPaths < 100 || mcPaths > 100000) {
+      setMcError('Simulation paths must be between 100 and 100,000.');
+      return;
+    }
+    if (!Number.isFinite(mcHorizonDays) || mcHorizonDays < 1 || mcHorizonDays > 2520) {
+      setMcError('Horizon must be between 1 and 2,520 trading days.');
+      return;
+    }
+    if (!Number.isFinite(mcMeanShockPct) || !Number.isFinite(mcVolShockPct) || mcVolShockPct <= 0) {
+      setMcError('Annualized shock drift must be finite and volatility must be positive.');
+      return;
+    }
+    if (!Number.isFinite(mcCorrelation) || mcCorrelation < -0.2 || mcCorrelation > 0.99) {
+      setMcError('Pairwise correlation must be between -0.20 and 0.99.');
+      return;
+    }
+
+    setMcLoading(true);
+    setMcError(null);
+    try {
+      const rawWeights = positions.length > 0
+        ? positions.map((p) => (typeof p.weight === 'number' && Number.isFinite(p.weight) && p.weight > 0 ? p.weight : 0))
+        : [0.4, 0.35, 0.25];
+      const weightSum = rawWeights.reduce((acc, w) => acc + w, 0);
+      const n = rawWeights.length;
+      const weights = weightSum > 0
+        ? rawWeights.map((w) => w / weightSum)
+        : Array.from({ length: n }, () => 1 / n);
+
+      const dailyMean = (mcMeanShockPct / 100) / 252;
+      const dailyVar = Math.pow((mcVolShockPct / 100) / Math.sqrt(252), 2);
+      const mean_returns = Array.from({ length: n }, () => dailyMean);
+      const cov_matrix = Array.from({ length: n }, (_, i) =>
+        Array.from({ length: n }, (__, j) => (i === j ? dailyVar : dailyVar * mcCorrelation))
+      );
+
+      const data = await analyticsApi.runCorrelatedMcStress({
+        weights,
+        mean_returns,
+        cov_matrix,
+        n_paths: Math.round(mcPaths),
+        horizon_days: Math.round(mcHorizonDays),
+        seed: Number.isFinite(mcSeed) && mcSeed >= 0 ? Math.round(mcSeed) : 42,
+      });
+      setMcResult(data);
+    } catch (err) {
+      setMcResult(null);
+      setMcError(err instanceof Error ? err.message : 'Failed to run correlated Monte Carlo stress test');
+    } finally {
+      setMcLoading(false);
     }
   };
 
@@ -860,25 +927,49 @@ export default function StressTestingPage() {
 
   const handleExportCSV = () => {
     if (!positionData || positionData.length === 0) return;
-    const headers = ['Ticker', 'Scenario', 'Impact', 'Severity'];
-    const rows = positionData
-      .map(p => {
-        const sev = severityFor(p.impact);
-        return [
-          p.ticker,
-          activeScenarioName,
-          formatPercentage(p.impact, 2),
-          sev ? sev.label : 'N/A'
-        ].map(escapeCsvCell).join(',');
-      });
-    const csvContent = [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv' });
+    const rows = positionData.map((p) => {
+      const sev = severityFor(p.impact);
+      return {
+        ticker: p.ticker,
+        scenario: activeScenarioName,
+        impact_pct: formatPercentage(p.impact, 2),
+        severity: sev ? sev.label : 'N/A',
+      };
+    });
+    exportToCsv(
+      `stress-impact-${activeScenarioName.toLowerCase().replace(/\s+/g, '-')}`,
+      rows,
+      [
+        { key: 'ticker', label: 'Ticker' },
+        { key: 'scenario', label: 'Scenario' },
+        { key: 'impact_pct', label: 'Impact' },
+        { key: 'severity', label: 'Severity' },
+      ]
+    );
+  };
+
+  const handleExportJSON = () => {
+    if ((!positionData || positionData.length === 0) && !mcResult) return;
+    const payload = {
+      exported_at: new Date().toISOString(),
+      active_scenario: activeScenarioName,
+      scenario_result: activeResult ?? null,
+      position_impacts: positionData.map((p) => ({
+        ticker: p.ticker,
+        impact: Number.isFinite(p.impact) ? p.impact : null,
+        severity: severityFor(p.impact)?.label ?? 'N/A',
+      })),
+      correlated_mc_stress: mcResult,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `stress-impact-${activeScenarioName.toLowerCase().replace(/\s+/g, '-')}.csv`;
+    a.download = `stress-testing-${activeScenarioName.toLowerCase().replace(/\s+/g, '-')}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // Calculate summary metrics (null until at least one scenario returns a value)
@@ -1340,15 +1431,204 @@ export default function StressTestingPage() {
               </div>
               <button
                 onClick={handleExportCSV}
-                className="flex items-center px-3 py-1.5 text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 border border-gray-300 dark:border-gray-600 transition-colors"
+                disabled={positionData.length === 0}
+                className="flex items-center px-3 py-1.5 text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 border border-gray-300 dark:border-gray-600 transition-colors disabled:opacity-50"
                 title="Export stress impacts to CSV"
               >
                 <Download className="w-3.5 h-3.5 mr-1" />
                 CSV
               </button>
+              <button
+                onClick={handleExportJSON}
+                disabled={positionData.length === 0 && !mcResult}
+                className="flex items-center px-3 py-1.5 text-xs font-medium bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 border border-gray-300 dark:border-gray-600 transition-colors disabled:opacity-50"
+                title="Export stress test report to JSON"
+              >
+                <FileJson className="w-3.5 h-3.5 mr-1" />
+                JSON
+              </button>
             </div>
           }
         />
+      </div>
+
+      {/* Rust Correlated Monte Carlo Stress Section */}
+      <div
+        data-testid="correlated-mc-stress-section"
+        className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-6 border border-gray-200 dark:border-gray-700 space-y-5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Cpu className="w-5 h-5 text-orange-600 dark:text-orange-400" />
+              <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+                Rust Correlated Monte Carlo Stress
+              </h3>
+              {mcResult && (
+                <span
+                  data-testid="mc-engine-badge"
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border ${
+                    mcResult.engine.toLowerCase().includes('rust')
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-700'
+                      : 'bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-700'
+                  }`}
+                >
+                  {mcResult.engine.toLowerCase().includes('rust') ? 'RUST' : 'PYTHON'} · {mcResult.engine}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+              Cholesky-correlated multi-asset GBM terminal return distribution across{' '}
+              {positions.length > 0 ? `${positions.length} portfolio holdings` : 'a 3-asset illustrative stress basket'}.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={runCorrelatedMcStress}
+            disabled={mcLoading}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-orange-600 hover:bg-orange-700 text-white rounded-lg transition-colors shadow-sm disabled:opacity-50 shrink-0"
+          >
+            <Play className={`w-3.5 h-3.5 ${mcLoading ? 'animate-pulse' : ''}`} />
+            {mcLoading ? 'Simulating...' : 'Run Correlated MC'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+          <div>
+            <label htmlFor="mc-paths" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Paths
+            </label>
+            <input
+              id="mc-paths"
+              type="number"
+              min={100}
+              max={100000}
+              step={500}
+              value={mcPaths}
+              onChange={(e) => setMcPaths(Number(e.target.value))}
+              className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="mc-horizon" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Horizon (Days)
+            </label>
+            <input
+              id="mc-horizon"
+              type="number"
+              min={1}
+              max={2520}
+              step={21}
+              value={mcHorizonDays}
+              onChange={(e) => setMcHorizonDays(Number(e.target.value))}
+              className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="mc-drift" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Drift Shock (%/yr)
+            </label>
+            <input
+              id="mc-drift"
+              type="number"
+              step={1}
+              value={mcMeanShockPct}
+              onChange={(e) => setMcMeanShockPct(Number(e.target.value))}
+              className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="mc-vol" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Vol Shock (%/yr)
+            </label>
+            <input
+              id="mc-vol"
+              type="number"
+              min={1}
+              max={200}
+              step={1}
+              value={mcVolShockPct}
+              onChange={(e) => setMcVolShockPct(Number(e.target.value))}
+              className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="mc-corr" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              Correlation (ρ)
+            </label>
+            <input
+              id="mc-corr"
+              type="number"
+              min={-0.2}
+              max={0.99}
+              step={0.05}
+              value={mcCorrelation}
+              onChange={(e) => setMcCorrelation(Number(e.target.value))}
+              className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+          <div>
+            <label htmlFor="mc-seed" className="block font-medium text-gray-700 dark:text-gray-300 mb-1">
+              RNG Seed
+            </label>
+            <input
+              id="mc-seed"
+              type="number"
+              min={0}
+              step={1}
+              value={mcSeed}
+              onChange={(e) => setMcSeed(Number(e.target.value))}
+              className="w-full px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-mono"
+            />
+          </div>
+        </div>
+
+        {mcError && (
+          <div className="p-3 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300">
+            {mcError}
+          </div>
+        )}
+
+        {!mcResult && !mcLoading && !mcError && (
+          <div className="p-4 rounded-lg bg-gray-50 dark:bg-gray-900/40 border border-dashed border-gray-200 dark:border-gray-700 text-xs text-gray-500 dark:text-gray-400 text-center">
+            Configure shock parameters above and click <strong>Run Correlated MC</strong> to compute 95% VaR, Expected Shortfall (CVaR), and terminal percentiles.
+          </div>
+        )}
+
+        {mcResult && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {[
+                { label: 'VaR 95% (P5)', val: mcResult.p5, tone: 'text-red-600 dark:text-red-400' },
+                { label: 'CVaR / ES 95%', val: mcResult.expected_shortfall_95, tone: 'text-rose-600 dark:text-rose-400' },
+                { label: 'P25 (Lower Q)', val: mcResult.p25, tone: 'text-orange-600 dark:text-orange-400' },
+                { label: 'P50 (Median)', val: mcResult.p50, tone: 'text-gray-900 dark:text-white' },
+                { label: 'P75 (Upper Q)', val: mcResult.p75, tone: 'text-emerald-600 dark:text-emerald-400' },
+                { label: 'P95 (Upside)', val: mcResult.p95, tone: 'text-emerald-600 dark:text-emerald-400' },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="p-3 rounded-lg bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700"
+                >
+                  <div className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                    {item.label}
+                  </div>
+                  <div className={`mt-1 text-base font-mono font-bold tabular-nums ${item.tone}`}>
+                    {Number.isFinite(item.val)
+                      ? `${item.val >= 0 ? '+' : ''}${(item.val * 100).toFixed(2)}%`
+                      : 'N/A'}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs font-mono text-gray-500 dark:text-gray-400">
+              <span>Paths: {Number.isFinite(mcResult.n_paths) ? mcResult.n_paths.toLocaleString('en-IN') : 'N/A'}</span>
+              <span>Horizon: {Number.isFinite(mcResult.horizon_days) ? `${mcResult.horizon_days}d` : 'N/A'}</span>
+              <span>Assets: {Number.isFinite(mcResult.n_assets) ? mcResult.n_assets : 'N/A'}</span>
+              <span>Seed: {Number.isFinite(mcResult.seed) ? mcResult.seed : 'N/A'}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Stress Testing Insights Card */}

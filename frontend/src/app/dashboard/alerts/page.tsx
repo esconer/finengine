@@ -26,6 +26,8 @@ import {
   Filter,
   ShieldAlert,
   Clock,
+  Download,
+  FileJson,
 } from 'lucide-react';
 
 import {
@@ -45,6 +47,7 @@ import {
   type LakeRefreshResponse,
 } from '@/lib/api';
 import { formatCurrency } from '@/lib/utils';
+import { exportToCsv } from '@/lib/exportUtils';
 
 type TerminalTab = 'wire' | 'alerts' | 'lake';
 
@@ -283,6 +286,86 @@ function AlertsTerminalInner() {
     void fetchLakeStatus();
   }, [fetchRules, fetchLakeStatus]);
 
+  const handleExportCsv = () => {
+    if (activeTab === 'alerts' && rules.length > 0) {
+      const rows = rules.map((r) => ({
+        id: r.id,
+        ticker: r.ticker,
+        rule_type: r.rule_type,
+        threshold: isFiniteNum(r.threshold) ? r.threshold : null,
+        label: r.label ?? '',
+        enabled: r.enabled ? 'ENABLED' : 'PAUSED',
+      }));
+      exportToCsv('alert_rules', rows, [
+        { key: 'id', label: 'ID' },
+        { key: 'ticker', label: 'Ticker' },
+        { key: 'rule_type', label: 'Rule Type' },
+        { key: 'threshold', label: 'Threshold' },
+        { key: 'label', label: 'Label' },
+        { key: 'enabled', label: 'Status' },
+      ]);
+      return;
+    }
+
+    if (filings.length > 0) {
+      const rows = filings.map((f) => ({
+        date: f.date ?? f.filing_date ?? f.published_at ?? 'N/A',
+        ticker: (f.ticker ?? f.symbol ?? 'N/A').toUpperCase(),
+        category: f.category ?? f.exchange ?? f.source ?? '',
+        headline: f.headline ?? f.subject ?? f.title ?? '',
+        url: f.source_url ?? f.url ?? f.attachment_url ?? '',
+      }));
+      exportToCsv(`corporate_filings_${appliedTicker || 'all'}`, rows, [
+        { key: 'date', label: 'Date' },
+        { key: 'ticker', label: 'Ticker' },
+        { key: 'category', label: 'Category' },
+        { key: 'headline', label: 'Headline' },
+        { key: 'url', label: 'Source URL' },
+      ]);
+      return;
+    }
+
+    if (deals.length > 0) {
+      const rows = deals.map((d) => ({
+        date: d.date ?? d.deal_date ?? d.trade_date ?? 'N/A',
+        symbol: (d.symbol ?? d.ticker ?? 'N/A').toUpperCase(),
+        client: d.client ?? d.client_name ?? 'N/A',
+        side: (d.buy_sell ?? d.side ?? d.transaction_type ?? 'N/A').toUpperCase(),
+        qty: isFiniteNum(d.qty) ? d.qty : isFiniteNum(d.quantity) ? d.quantity : null,
+        price: isFiniteNum(d.price) ? d.price : isFiniteNum(d.trade_price) ? d.trade_price : null,
+      }));
+      exportToCsv(`bulk_block_deals_${appliedTicker || 'all'}`, rows, [
+        { key: 'date', label: 'Date' },
+        { key: 'symbol', label: 'Symbol' },
+        { key: 'client', label: 'Client' },
+        { key: 'side', label: 'Buy/Sell' },
+        { key: 'qty', label: 'Qty' },
+        { key: 'price', label: 'Price' },
+      ]);
+    }
+  };
+
+  const handleExportJson = () => {
+    if (filings.length === 0 && deals.length === 0 && rules.length === 0) return;
+    const payload = {
+      exported_at: new Date().toISOString(),
+      ticker_filter: appliedTicker || 'ALL',
+      filings,
+      deals,
+      alert_rules: rules,
+      evaluation: evalResult,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `filings_alerts_${(appliedTicker || 'all').toLowerCase()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const handleRefreshAll = () => {
     void fetchWire(appliedTicker, wireLimit);
     void fetchRules();
@@ -438,14 +521,36 @@ function AlertsTerminalInner() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRefreshAll}
-          className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-amber-300 transition-colors self-start lg:self-auto"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          <span>Refresh Terminal</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filings.length === 0 && deals.length === 0 && rules.length === 0}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-slate-200 disabled:opacity-40 transition-colors"
+            title="Export active filings, deals, or alert rules to CSV"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            disabled={filings.length === 0 && deals.length === 0 && rules.length === 0}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-slate-200 disabled:opacity-40 transition-colors"
+            title="Export filings, deals, and alert rules to JSON"
+          >
+            <FileJson className="w-3.5 h-3.5" />
+            <span>JSON</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRefreshAll}
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-amber-300 transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh Terminal</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip */}

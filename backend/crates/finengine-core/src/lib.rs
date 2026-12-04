@@ -2,6 +2,7 @@
 
 pub mod coint_factors;
 pub mod options;
+pub mod performance;
 pub mod portfolio_opt;
 pub mod risk;
 pub mod tax;
@@ -1053,6 +1054,10 @@ fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(portfolio_opt::hrp_weights, m)?)?;
     m.add_function(wrap_pyfunction!(portfolio_opt::min_cvar_weights, m)?)?;
     m.add_function(wrap_pyfunction!(portfolio_opt::monte_carlo_stress_paths, m)?)?;
+    // Portfolio performance & tear-sheet analytics kernels
+    m.add_function(wrap_pyfunction!(performance::compute_drawdown_series, m)?)?;
+    m.add_function(wrap_pyfunction!(performance::compute_rolling_sharpe_vol, m)?)?;
+    m.add_function(wrap_pyfunction!(performance::compute_tear_sheet_metrics, m)?)?;
     Ok(())
 }
 

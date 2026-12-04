@@ -724,6 +724,135 @@ export const companyDataApi = {
   },
 };
 
+// Rust-Accelerated Quant & Point-in-Time (PIT) Analytics Wire Shapes
+export interface CorrelatedMcStressRequest {
+  weights: number[];
+  mean_returns: number[];
+  cov_matrix: number[][];
+  n_paths?: number;
+  horizon_days?: number;
+  seed?: number;
+}
+
+export interface CorrelatedMcStressResponse {
+  p5: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p95: number;
+  expected_shortfall_95: number;
+  n_paths: number;
+  horizon_days: number;
+  seed: number;
+  n_assets: number;
+  engine: string;
+}
+
+export interface FastPairInput {
+  symbol_a: string;
+  symbol_b: string;
+  series_a: number[];
+  series_b: number[];
+}
+
+export interface FastPairsScreenRequest {
+  pairs: FastPairInput[];
+}
+
+export interface FastPairScreenItem {
+  symbol_a: string;
+  symbol_b: string;
+  collinear_or_degenerate: boolean;
+  alpha: number | null;
+  beta: number | null;
+  r_squared: number | null;
+  adf_t_stat: number | null;
+  residuals: number[];
+  observations: number;
+}
+
+export interface FastPairsScreenResponse {
+  results: FastPairScreenItem[];
+  pair_count: number;
+  valid_count: number;
+  degenerate_count: number;
+  engine: string;
+}
+
+export interface HrpFastRequest {
+  cov_matrix: number[][];
+  labels: string[];
+}
+
+export interface HrpFastResponse {
+  weights: Record<string, number>;
+  labels: string[];
+  weight_sum: number;
+  solver: string;
+}
+
+export type PitConstituentsMap = Record<
+  string,
+  [string | null, string | null] | string | string[]
+>;
+
+export interface BacktestRequest {
+  strategy?: string;
+  rebalance_freq_days?: number;
+  lookback_days?: number;
+  transaction_cost_bps?: number;
+  risk_free_rate?: number;
+  history_days?: number;
+  tickers?: string[];
+  pit_constituents?: boolean | PitConstituentsMap | null;
+  filing_lag_days?: number;
+}
+
+export interface PitIntegrityMetadata {
+  pit_filtered: boolean;
+  filing_lag_days: number;
+  excluded_pre_entry_bars: number;
+  survivorship_warning: string | null;
+}
+
+export interface BacktestCurvePoint {
+  date: string;
+  strategy: number;
+  benchmark: number;
+}
+
+export interface BacktestResponse {
+  strategy: string;
+  lookback_days: number;
+  lookback_days_requested: number;
+  rebalance_freq_days: number;
+  rebalance_freq_days_requested: number;
+  requested_windows_honoured: boolean;
+  simulated_days: number;
+  input_days: number;
+  annualized: boolean;
+  minimum_observations_required: number;
+  cagr: number | null;
+  annualized_volatility: number | null;
+  sharpe_ratio: number | null;
+  max_drawdown: number;
+  calmar_ratio: number | null;
+  total_turnover: number;
+  total_rebalances: number;
+  benchmark_method: string;
+  strategy_accounting: string;
+  benchmark_cagr: number | null;
+  benchmark_volatility: number | null;
+  benchmark_sharpe: number | null;
+  benchmark_max_drawdown: number;
+  equity_curve: BacktestCurvePoint[];
+  drawdowns: BacktestCurvePoint[];
+  rebalance_events: Array<Record<string, unknown>>;
+  universe: string[];
+  history_days_analyzed: number;
+  pit_integrity?: PitIntegrityMetadata;
+}
+
 // Analytics API
 export const analyticsApi = {
   // Get realized risk metrics
@@ -874,6 +1003,41 @@ export const analyticsApi = {
     data: MarginalTradeImpactRequest
   ): Promise<MarginalTradeImpactResponse> {
     const response = await apiClient.post('/analytics/marginal-trade-impact', data);
+    return response.data;
+  },
+
+  // Rust-accelerated Cholesky-correlated multi-asset GBM stress distribution
+  async runCorrelatedMcStress(
+    payload: CorrelatedMcStressRequest
+  ): Promise<CorrelatedMcStressResponse> {
+    const response = await apiClient.post('/analytics/stress-test/correlated-mc', payload);
+    return response.data;
+  },
+
+  // Rust-accelerated batch OLS spread & Dickey-Fuller cointegration screening
+  async runFastPairsScreen(
+    payload: FastPairsScreenRequest
+  ): Promise<FastPairsScreenResponse> {
+    const response = await apiClient.post('/analytics/pairs/fast-screen', payload);
+    return response.data;
+  },
+
+  // Rust-accelerated Hierarchical Risk Parity (HRP) optimization
+  async runHrpFast(payload: HrpFastRequest): Promise<HrpFastResponse> {
+    const response = await apiClient.post('/analytics/optimize/hrp-fast', payload);
+    return response.data;
+  },
+
+  // Walk-forward out-of-sample backtest with optional PIT survivorship-bias controls
+  async runBacktest(payload: BacktestRequest = {}): Promise<BacktestResponse> {
+    const { pit_constituents, ...rest } = payload;
+    const wirePayload: Record<string, unknown> = { ...rest };
+    if (pit_constituents === true) {
+      wirePayload.pit_constituents = {};
+    } else if (pit_constituents && typeof pit_constituents === 'object') {
+      wirePayload.pit_constituents = pit_constituents;
+    }
+    const response = await apiClient.post('/analytics/backtest', wirePayload);
     return response.data;
   },
 };

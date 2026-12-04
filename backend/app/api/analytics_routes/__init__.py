@@ -42,6 +42,18 @@ from app.api.analytics_routes.cointegration_routes import (
     router as cointegration_routes_router,
     get_cointegration_pairs,
 )
+from app.api.analytics_routes.risk_overview import (
+    router as risk_overview_router,
+    get_realized_risk,
+    get_forecast_risk,
+    get_risk_score,
+    get_analytics_summary,
+)
+from app.api.analytics_routes.performance_tearsheet import (
+    router as performance_tearsheet_router,
+    get_performance_history,
+    get_tear_sheet,
+)
 
 __all__ = [
     "concentration_liquidity_router",
@@ -51,6 +63,8 @@ __all__ = [
     "optimization_backtest_router",
     "risk_contribution_router",
     "cointegration_routes_router",
+    "risk_overview_router",
+    "performance_tearsheet_router",
     "get_concentration_metrics",
     "get_liquidity_metrics",
     "get_liquidity_limits",
@@ -72,4 +86,10 @@ __all__ = [
     "post_marginal_trade_impact",
     "get_risk_contribution",
     "get_cointegration_pairs",
+    "get_realized_risk",
+    "get_forecast_risk",
+    "get_risk_score",
+    "get_analytics_summary",
+    "get_performance_history",
+    "get_tear_sheet",
 ]

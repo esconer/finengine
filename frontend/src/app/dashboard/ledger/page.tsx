@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { portfolioApi } from '@/lib/api';
 import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
 import { formatCurrency, formatPercentage, toDateOnlyString } from '@/lib/utils';
+import { exportToCsv } from '@/lib/exportUtils';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
 import type {
@@ -28,6 +29,8 @@ import {
     GitBranch,
     Upload,
     ArrowUpRight,
+    Download,
+    FileJson,
 } from 'lucide-react';
 
 const MISSING = '\u2014';
@@ -445,6 +448,54 @@ export default function PortfolioLedgerPage() {
         },
     ], []);
 
+    const handleExportLedgerCsv = () => {
+        if (transactions.length === 0) return;
+        const rows = transactions.map((t) => ({
+            id: t.id,
+            trade_date: t.trade_date,
+            ticker: t.ticker,
+            txn_type: t.txn_type,
+            quantity: Number.isFinite(t.quantity) ? t.quantity : null,
+            price: Number.isFinite(t.price) ? t.price : null,
+            fees: Number.isFinite(t.fees) ? t.fees : null,
+            taxes: Number.isFinite(t.taxes) ? t.taxes : null,
+            currency: t.currency || 'INR',
+            notes: t.notes ?? '',
+        }));
+        exportToCsv('portfolio_ledger_transactions', rows, [
+            { key: 'id', label: 'ID' },
+            { key: 'trade_date', label: 'Trade Date' },
+            { key: 'ticker', label: 'Ticker' },
+            { key: 'txn_type', label: 'Type' },
+            { key: 'quantity', label: 'Quantity' },
+            { key: 'price', label: 'Price' },
+            { key: 'fees', label: 'Fees' },
+            { key: 'taxes', label: 'Taxes' },
+            { key: 'currency', label: 'Currency' },
+            { key: 'notes', label: 'Notes' },
+        ]);
+    };
+
+    const handleExportLedgerJson = () => {
+        if (transactions.length === 0 && taxLots.length === 0 && !(realizedGains?.disposals?.length)) return;
+        const payload = {
+            exported_at: new Date().toISOString(),
+            xirr: xirrData,
+            realized_gains: realizedGains,
+            transactions,
+            tax_lots: taxLots,
+        };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+            type: 'application/json;charset=utf-8;',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'portfolio_ledger_full.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
     const xirrDisplay =
         xirrData && xirrData.xirr !== null && Number.isFinite(xirrData.xirr)
             ? formatPercentage(xirrData.xirr)
@@ -477,15 +528,37 @@ export default function PortfolioLedgerPage() {
                     </p>
                 </div>
 
-                <button
-                    type="button"
-                    onClick={loadLedger}
-                    disabled={loading}
-                    className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
-                >
-                    <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-                    <span>Refresh</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={handleExportLedgerCsv}
+                        disabled={transactions.length === 0}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 transition-colors"
+                        title="Export ledger transactions to CSV"
+                    >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>CSV</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleExportLedgerJson}
+                        disabled={transactions.length === 0 && taxLots.length === 0 && !(realizedGains?.disposals?.length)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-300 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 disabled:opacity-50 transition-colors"
+                        title="Export ledger, tax lots, and realized gains to JSON"
+                    >
+                        <FileJson className="w-3.5 h-3.5" />
+                        <span>JSON</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={loadLedger}
+                        disabled={loading}
+                        className="inline-flex items-center gap-2 px-3 py-2 text-sm font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
+                    >
+                        <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                        <span>Refresh</span>
+                    </button>
+                </div>
             </div>
 
             {/* Institutional Portfolio Workflow Toolbar */}
