@@ -21,6 +21,8 @@ import {
   PieChart as PieChartIcon,
   Layers,
   Play,
+  FileSpreadsheet,
+  Printer,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -34,6 +36,12 @@ import {
 } from 'recharts';
 
 import { equityResearchApi, companyDataApi } from '@/lib/api';
+import {
+  exportExcelXml,
+  exportToCsv,
+  printTearSheet,
+  type TearSheetSection,
+} from '@/lib/exportUtils';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import {
   EquityResearchProfile,
@@ -218,6 +226,150 @@ function EquityResearchContent() {
     }
   };
 
+  const buildFinancialExportDataset = (): {
+    filename: string;
+    sheetName: string;
+    rows: Array<Record<string, string | number>>;
+  } => {
+    const safeSymbol = (profile?.symbol || profile?.ticker || activeTicker).replace(
+      /[^A-Za-z0-9._-]/g,
+      '_'
+    );
+    if (financials && financials.periods.length > 0 && Object.keys(financials.metrics).length > 0) {
+      const rows = Object.entries(financials.metrics).map(([metric, values]) => {
+        const row: Record<string, string | number> = { Line_Item: metric };
+        for (const period of financials.periods) {
+          const val = values?.[period];
+          row[period] = isFiniteNum(val) ? val : '';
+        }
+        return row;
+      });
+      return {
+        filename: `${safeSymbol}_${financialStmt}_${financialFreq}`,
+        sheetName: `${financialStmt.toUpperCase()} ${financialFreq}`,
+        rows,
+      };
+    }
+
+    const summaryRows: Array<Record<string, string | number>> = profile
+      ? [
+          { Metric: 'Company', Value: profile.name },
+          { Metric: 'Symbol', Value: profile.symbol || profile.ticker },
+          { Metric: 'Sector', Value: profile.sector || 'N/A' },
+          { Metric: 'Industry', Value: profile.industry || 'N/A' },
+          { Metric: 'Current Price (INR)', Value: isFiniteNum(profile.current_price) ? profile.current_price : 'N/A' },
+          { Metric: 'Market Cap (Cr)', Value: isFiniteNum(profile.market_cap_cr) ? profile.market_cap_cr : 'N/A' },
+          { Metric: 'Stock P/E', Value: isFiniteNum(profile.stock_pe) ? profile.stock_pe : 'N/A' },
+          { Metric: 'ROCE (%)', Value: isFiniteNum(profile.roce) ? profile.roce : 'N/A' },
+          { Metric: 'ROE (%)', Value: isFiniteNum(profile.roe) ? profile.roe : 'N/A' },
+          { Metric: 'Book Value (INR)', Value: isFiniteNum(profile.book_value) ? profile.book_value : 'N/A' },
+          { Metric: 'Dividend Yield (%)', Value: isFiniteNum(profile.dividend_yield) ? profile.dividend_yield : 'N/A' },
+          { Metric: 'Promoter Holding (%)', Value: isFiniteNum(profile.promoter_holding) ? profile.promoter_holding : 'N/A' },
+          { Metric: 'Promoter Pledged (%)', Value: isFiniteNum(profile.promoter_pledged) ? profile.promoter_pledged : 'N/A' },
+          { Metric: 'Debt / Equity', Value: isFiniteNum(profile.debt_to_equity) ? profile.debt_to_equity : 'N/A' },
+          { Metric: 'Piotroski F-Score', Value: isFiniteNum(profile.custom_ratios.piotroski_score) ? profile.custom_ratios.piotroski_score : 'N/A' },
+          { Metric: 'EV / EBITDA', Value: isFiniteNum(profile.custom_ratios.ev_to_ebitda) ? profile.custom_ratios.ev_to_ebitda : 'N/A' },
+          { Metric: 'CFO / PAT Ratio', Value: isFiniteNum(profile.custom_ratios.cfo_to_pat_ratio) ? profile.custom_ratios.cfo_to_pat_ratio : 'N/A' },
+        ]
+      : [];
+
+    return {
+      filename: `${safeSymbol}_financials_summary`,
+      sheetName: 'Fundamentals',
+      rows: summaryRows,
+    };
+  };
+
+  const handleExportFinancialsCsv = () => {
+    if (!profile) return;
+    const { filename, rows } = buildFinancialExportDataset();
+    exportToCsv(filename, rows);
+  };
+
+  const handleExportFinancialsExcelXml = () => {
+    if (!profile) return;
+    const { filename, sheetName, rows } = buildFinancialExportDataset();
+    exportExcelXml(filename, sheetName, rows);
+  };
+
+  const handleExportPdfTearSheet = () => {
+    if (!profile) return;
+    const sections: TearSheetSection[] = [
+      {
+        heading: 'Valuation & Profitability Snapshot',
+        subtitle: [profile.sector, profile.industry_group, profile.industry]
+          .filter(Boolean)
+          .join(' › '),
+        metrics: [
+          { label: 'Current Price', value: formatInr(profile.current_price, 2) },
+          { label: 'Market Cap', value: formatCr(profile.market_cap_cr) },
+          { label: 'Stock P/E', value: formatNum(profile.stock_pe, 2, 'x') },
+          { label: 'ROCE / ROE', value: `${formatNum(profile.roce, 1, '%')} / ${formatNum(profile.roe, 1, '%')}` },
+          { label: 'Book Value', value: formatInr(profile.book_value, 2) },
+          { label: 'Dividend Yield', value: formatNum(profile.dividend_yield, 2, '%') },
+          {
+            label: 'Piotroski F-Score',
+            value: isFiniteNum(profile.custom_ratios.piotroski_score)
+              ? `${profile.custom_ratios.piotroski_score}/9`
+              : 'N/A',
+            tone:
+              isFiniteNum(profile.custom_ratios.piotroski_score) &&
+              profile.custom_ratios.piotroski_score >= 7
+                ? 'positive'
+                : 'neutral',
+          },
+          { label: 'EV / EBITDA', value: formatNum(profile.custom_ratios.ev_to_ebitda, 2, 'x') },
+        ],
+        notes: [
+          `Promoter Holding: ${formatNum(profile.promoter_holding, 2, '%')} · Promoter Pledged: ${formatNum(profile.promoter_pledged, 2, '%')} · Debt/Equity: ${formatNum(profile.debt_to_equity, 2, 'x')}`,
+          ...(profile.about ? [profile.about] : []),
+        ],
+      },
+    ];
+
+    if (profile.peers && profile.peers.length > 0) {
+      sections.push({
+        heading: 'Industry Peer Comparison',
+        table: {
+          headers: ['Company', 'CMP (INR)', 'P/E', 'Market Cap', 'ROCE (%)', 'Div Yld (%)'],
+          rightAlignColumns: [1, 2, 3, 4, 5],
+          rows: profile.peers.slice(0, 10).map((peer) => [
+            peer.name,
+            formatInr(peer.cmp, 2, '-'),
+            formatNum(peer.pe, 2, '', '', '-'),
+            formatCr(peer.market_cap_cr),
+            formatNum(peer.roce, 2, '%', '', '-'),
+            formatNum(peer.dividend_yield, 2, '%', '', '-'),
+          ]),
+        },
+      });
+    }
+
+    if (financials && financials.periods.length > 0 && Object.keys(financials.metrics).length > 0) {
+      const latestPeriods = financials.periods.slice(-6);
+      sections.push({
+        heading: `${financialStmt.toUpperCase()} Statement (${financialFreq.toUpperCase()}, INR Cr)`,
+        table: {
+          headers: ['Line Item', ...latestPeriods],
+          rightAlignColumns: latestPeriods.map((_, idx) => idx + 1),
+          rows: Object.entries(financials.metrics)
+            .slice(0, 20)
+            .map(([metric, values]) => [
+              metric,
+              ...latestPeriods.map((period) => {
+                const val = values?.[period];
+                return isFiniteNum(val) ? val.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '-';
+              }),
+            ]),
+        },
+      });
+    }
+
+    printTearSheet(`${profile.name} (${profile.symbol || profile.ticker}) — Equity Tear-Sheet`, sections, {
+      subtitle: `52W Range: ${formatInr(profile.low_52w, 2)} – ${formatInr(profile.high_52w, 2)}`,
+    });
+  };
+
   const handleOpenAiMemo = async () => {
     if (aiLoading) return;
     setAiLoading('memo');
@@ -314,6 +466,39 @@ function EquityResearchContent() {
               Search
             </button>
           </form>
+
+          <button
+            type="button"
+            onClick={handleExportPdfTearSheet}
+            disabled={!profile}
+            data-testid="export-equity-pdf-btn"
+            className="flex items-center gap-1.5 px-3 py-2 bg-purple-600/20 hover:bg-purple-600/30 text-purple-300 border border-purple-500/40 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+          >
+            <Printer className="w-4 h-4" />
+            <span>Export PDF Tear-Sheet</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportFinancialsExcelXml}
+            disabled={!profile}
+            data-testid="export-equity-financials-xls-btn"
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+            <span>Export Financials (Excel)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportFinancialsCsv}
+            disabled={!profile}
+            data-testid="export-equity-financials-csv-btn"
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-sm font-medium transition-colors disabled:opacity-50"
+          >
+            <Download className="w-4 h-4 text-blue-400" />
+            <span>Export Financials (CSV)</span>
+          </button>
 
           <button
             onClick={handleExportExcel}

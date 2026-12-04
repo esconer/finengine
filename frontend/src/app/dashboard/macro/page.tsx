@@ -8,6 +8,8 @@ import {
   Landmark,
   ArrowLeftRight,
   TrendingUp,
+  Download,
+  Printer,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -24,6 +26,11 @@ import {
 } from 'recharts';
 
 import { macroApi } from '@/lib/api';
+import {
+  exportToCsv,
+  printTearSheet,
+  type TearSheetSection,
+} from '@/lib/exportUtils';
 import type {
   MacroFxPoint,
   MacroFxResponse,
@@ -208,6 +215,181 @@ export default function MacroFxPage() {
 
   const isLoadingAny = loadingFx || loadingRates || loadingFpi;
 
+  const hasAnyMacroData =
+    fxSeries.length > 0 || ratesSeries.length > 0 || fpiSeries.length > 0;
+
+  const handleExportMacroCsv = () => {
+    const byDate = new Map<
+      string,
+      {
+        date: string;
+        usd_inr: number | string;
+        eur_inr: number | string;
+        gbp_inr: number | string;
+        jpy_inr: number | string;
+        india_10y_pct: number | string;
+        india_short_rate_pct: number | string;
+        rbi_repo_pct: number | string;
+        india_cpi_index: number | string;
+        fpi_equity_net_cr: number | string;
+        fpi_debt_net_cr: number | string;
+        fpi_hybrid_net_cr: number | string;
+        fpi_total_net_cr: number | string;
+      }
+    >();
+
+    const ensureRow = (date: string) => {
+      const existing = byDate.get(date);
+      if (existing) return existing;
+      const fresh = {
+        date,
+        usd_inr: '',
+        eur_inr: '',
+        gbp_inr: '',
+        jpy_inr: '',
+        india_10y_pct: '',
+        india_short_rate_pct: '',
+        rbi_repo_pct: '',
+        india_cpi_index: '',
+        fpi_equity_net_cr: '',
+        fpi_debt_net_cr: '',
+        fpi_hybrid_net_cr: '',
+        fpi_total_net_cr: '',
+      };
+      byDate.set(date, fresh);
+      return fresh;
+    };
+
+    for (const row of fxSeries) {
+      const target = ensureRow(row.date);
+      if (isFiniteNum(row.usd_inr)) target.usd_inr = row.usd_inr;
+      if (isFiniteNum(row.eur_inr)) target.eur_inr = row.eur_inr;
+      if (isFiniteNum(row.gbp_inr)) target.gbp_inr = row.gbp_inr;
+      if (isFiniteNum(row.jpy_inr)) target.jpy_inr = row.jpy_inr;
+    }
+
+    for (const row of ratesSeries) {
+      const target = ensureRow(row.date);
+      if (isFiniteNum(row.india_10y_pct)) target.india_10y_pct = row.india_10y_pct;
+      if (isFiniteNum(row.india_short_rate_pct)) target.india_short_rate_pct = row.india_short_rate_pct;
+      if (isFiniteNum(row.rbi_repo_pct)) target.rbi_repo_pct = row.rbi_repo_pct;
+      if (isFiniteNum(row.india_cpi_index)) target.india_cpi_index = row.india_cpi_index;
+    }
+
+    for (const row of fpiSeries) {
+      const target = ensureRow(row.date);
+      if (isFiniteNum(row.equity_net_cr)) target.fpi_equity_net_cr = row.equity_net_cr;
+      if (isFiniteNum(row.debt_net_cr)) target.fpi_debt_net_cr = row.debt_net_cr;
+      if (isFiniteNum(row.hybrid_net_cr)) target.fpi_hybrid_net_cr = row.hybrid_net_cr;
+      if (isFiniteNum(row.total_net_cr)) target.fpi_total_net_cr = row.total_net_cr;
+    }
+
+    const combinedRows = Array.from(byDate.values()).sort((a, b) =>
+      a.date.localeCompare(b.date)
+    );
+
+    exportToCsv('india_macro_fx_fpi_dataset', combinedRows, [
+      { key: 'date', label: 'Date' },
+      { key: 'usd_inr', label: 'USD/INR' },
+      { key: 'eur_inr', label: 'EUR/INR' },
+      { key: 'gbp_inr', label: 'GBP/INR' },
+      { key: 'jpy_inr', label: 'JPY/INR' },
+      { key: 'india_10y_pct', label: 'India 10Y G-Sec (%)' },
+      { key: 'india_short_rate_pct', label: 'India Short Rate (%)' },
+      { key: 'rbi_repo_pct', label: 'RBI Repo (%)' },
+      { key: 'india_cpi_index', label: 'India CPI Index' },
+      { key: 'fpi_equity_net_cr', label: 'FPI Equity Net (INR Cr)' },
+      { key: 'fpi_debt_net_cr', label: 'FPI Debt Net (INR Cr)' },
+      { key: 'fpi_hybrid_net_cr', label: 'FPI Hybrid Net (INR Cr)' },
+      { key: 'fpi_total_net_cr', label: 'FPI Total Net (INR Cr)' },
+    ]);
+  };
+
+  const handleExportMacroPdfBrief = () => {
+    const sections: TearSheetSection[] = [
+      {
+        heading: 'India FX Cross-Rates (INR)',
+        subtitle: `As of: ${fxRes?.as_of ?? latestFx?.date ?? 'N/A'}`,
+        metrics: [
+          { label: 'USD / INR', value: formatRate(latestFx?.usd_inr, 2, '', '₹') },
+          { label: 'EUR / INR', value: formatRate(latestFx?.eur_inr, 2, '', '₹') },
+          { label: 'GBP / INR', value: formatRate(latestFx?.gbp_inr, 2, '', '₹') },
+          { label: 'JPY / INR', value: formatRate(latestFx?.jpy_inr, 4, '', '₹') },
+        ],
+      },
+      {
+        heading: 'Sovereign Yields & RBI Policy Rates',
+        subtitle: `As of: ${ratesRes?.as_of ?? latestRates?.date ?? 'N/A'}`,
+        metrics: [
+          { label: 'India 10Y G-Sec', value: formatRate(latestRates?.india_10y_pct, 2, '%') },
+          { label: 'Short-Term Rate', value: formatRate(latestRates?.india_short_rate_pct, 2, '%') },
+          { label: 'RBI Repo Rate', value: formatRate(latestRates?.rbi_repo_pct, 2, '%') },
+          { label: 'India CPI Index', value: formatRate(latestRates?.india_cpi_index, 2) },
+        ],
+      },
+      {
+        heading: 'NSDL Monthly FPI Net Investment Flows (Last 12 Months)',
+        subtitle: `Latest Month: ${fpiRes?.as_of ?? latestFpi?.date ?? 'N/A'}`,
+        metrics: [
+          {
+            label: 'FPI Equity Net',
+            value: formatCrSigned(latestFpi?.equity_net_cr),
+            tone: isFiniteNum(latestFpi?.equity_net_cr)
+              ? latestFpi.equity_net_cr >= 0
+                ? 'positive'
+                : 'negative'
+              : 'neutral',
+          },
+          {
+            label: 'FPI Debt Net',
+            value: formatCrSigned(latestFpi?.debt_net_cr),
+            tone: isFiniteNum(latestFpi?.debt_net_cr)
+              ? latestFpi.debt_net_cr >= 0
+                ? 'positive'
+                : 'negative'
+              : 'neutral',
+          },
+          {
+            label: 'FPI Hybrid Net',
+            value: formatCrSigned(latestFpi?.hybrid_net_cr),
+            tone: 'neutral',
+          },
+          {
+            label: 'FPI Total Net',
+            value: formatCrSigned(latestFpi?.total_net_cr),
+            tone: isFiniteNum(latestFpi?.total_net_cr)
+              ? latestFpi.total_net_cr >= 0
+                ? 'positive'
+                : 'negative'
+              : 'neutral',
+          },
+        ],
+        table:
+          fpiSeries.length > 0
+            ? {
+                headers: ['Month', 'Equity Net', 'Debt Net', 'Hybrid Net', 'Total Net'],
+                rightAlignColumns: [1, 2, 3, 4],
+                rows: [...fpiSeries]
+                  .reverse()
+                  .slice(0, 12)
+                  .map((row) => [
+                    row.date,
+                    formatCrSigned(row.equity_net_cr),
+                    formatCrSigned(row.debt_net_cr),
+                    formatCrSigned(row.hybrid_net_cr),
+                    formatCrSigned(row.total_net_cr),
+                  ]),
+              }
+            : undefined,
+      },
+    ];
+
+    printTearSheet('India Macro, FX & FPI Institutional Brief', sections, {
+      subtitle: 'RBI Cross-Rates, Sovereign G-Sec Yields & NSDL FPI Net Flows',
+      asOf: fxRes?.as_of ?? ratesRes?.as_of ?? fpiRes?.as_of ?? undefined,
+    });
+  };
+
   const pairMeta: Record<
     'usd_inr' | 'eur_inr' | 'gbp_inr' | 'jpy_inr',
     { label: string; color: string; digits: number }
@@ -239,15 +421,39 @@ export default function MacroFxPage() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={fetchAll}
-          disabled={isLoadingAny}
-          className="inline-flex items-center gap-2 px-3.5 py-2 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 self-start md:self-auto"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAny ? 'animate-spin' : ''}`} />
-          <span>Refresh Terminal</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={handleExportMacroCsv}
+            disabled={!hasAnyMacroData}
+            data-testid="export-macro-csv-btn"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Export Macro CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportMacroPdfBrief}
+            disabled={isLoadingAny}
+            data-testid="export-macro-pdf-btn"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5 text-purple-400" />
+            <span>Export PDF Brief</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={fetchAll}
+            disabled={isLoadingAny}
+            className="inline-flex items-center gap-2 px-3.5 py-2 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAny ? 'animate-spin' : ''}`} />
+            <span>Refresh Terminal</span>
+          </button>
+        </div>
       </div>
 
       {/* Section 1: India FX Cross-Rates */}
