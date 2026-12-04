@@ -1,6 +1,6 @@
 /**
  * Sidebar navigation component for the FinEngine dashboard
- * Features responsive design with collapsible sidebar and proper navigation highlighting
+ * Features responsive design with collapsible sidebar, Bloomberg <GO> trigger, and proper navigation highlighting
  */
 
 'use client';
@@ -31,9 +31,11 @@ import {
     Activity,
     Receipt,
     Globe,
+    Terminal,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
+import { openCommandBar } from './CommandBar';
 
 interface NavigationItem {
     name: string;
@@ -42,6 +44,7 @@ interface NavigationItem {
     description?: string;
     title?: string;
     subtitle?: string;
+    mnemonic?: string;
     footer?: boolean;
 }
 
@@ -52,19 +55,22 @@ export const navigation: NavigationItem[] = [
         icon: LayoutDashboard,
         description: 'Portfolio overview and key metrics',
         title: 'Portfolio Summary',
-        subtitle: 'Overview of your portfolio performance and key metrics'
+        subtitle: 'Overview of your portfolio performance and key metrics',
+        mnemonic: 'PORT'
     },
     {
         name: 'Equity Research',
         href: '/dashboard/equity-research',
         icon: BookOpen,
-        description: 'Bloomberg-grade equity terminal, concall audio & financial models'
+        description: 'Bloomberg-grade equity terminal, concall audio & financial models',
+        mnemonic: 'FA'
     },
     {
         name: 'Screener Studio',
         href: '/dashboard/screener-studio',
         icon: Filter,
-        description: 'Coffee Can, Magic Formula & compounder screens'
+        description: 'Coffee Can, Magic Formula & compounder screens',
+        mnemonic: 'EQS'
     },
     {
         name: 'Realized Risk',
@@ -135,7 +141,8 @@ export const navigation: NavigationItem[] = [
         href: '/dashboard/risk-studio',
         icon: Zap,
         description: 'Consolidated multi-model risk canvas',
-        subtitle: 'Consolidated Euler attribution, EVT tail risk, Copula matrix & Vol Cones'
+        subtitle: 'Consolidated Euler attribution, EVT tail risk, Copula matrix & Vol Cones',
+        mnemonic: 'RISK'
     },
     {
         name: 'Optimizer',
@@ -181,7 +188,8 @@ export const navigation: NavigationItem[] = [
         icon: Globe,
         description: 'India FX cross-rates, G-Sec yields, RBI repo & NSDL FPI flows',
         title: 'India Macro, FX & FPI Flows',
-        subtitle: 'INR FX cross-rates, sovereign yields, RBI policy rates, and monthly NSDL FPI flows'
+        subtitle: 'INR FX cross-rates, sovereign yields, RBI policy rates, and monthly NSDL FPI flows',
+        mnemonic: 'FX'
     },
     {
         name: 'Mutual Funds',
@@ -189,15 +197,17 @@ export const navigation: NavigationItem[] = [
         icon: Landmark,
         description: 'AMFI scheme explorer, NAV trends & risk metrics',
         title: 'Mutual Funds Explorer',
-        subtitle: 'Search AMFI schemes, inspect NAV history, volatility & drawdowns'
+        subtitle: 'Search AMFI schemes, inspect NAV history, volatility & drawdowns',
+        mnemonic: 'MF'
     },
     {
-        name: 'Derivatives & F&O',
+        name: 'Derivatives',
         href: '/dashboard/derivatives',
         icon: Activity,
-        description: 'NSE option chain, PCR, Max Pain, futures & participant OI',
-        title: 'Derivatives & F&O Analytics',
-        subtitle: 'Option chain open interest, PCR, Max Pain strike, F&O ban list & institutional futures'
+        description: 'Option chain, Greeks, PCR, Max Pain & Strategy Payoff',
+        title: 'Derivatives & Options Desk (OMON)',
+        subtitle: 'Split option chain, Greeks, PCR, Max Pain strike & multi-leg strategy payoff builder',
+        mnemonic: 'OMON'
     },
     {
         name: 'Portfolio Ledger',
@@ -205,7 +215,8 @@ export const navigation: NavigationItem[] = [
         icon: Receipt,
         description: 'Transactions, FIFO tax lots, STCG/LTCG gains & XIRR',
         title: 'Portfolio Ledger & Tax Lots',
-        subtitle: 'Transaction blotter, FIFO tax lots, realized STCG/LTCG gains, and portfolio XIRR'
+        subtitle: 'Transaction blotter, FIFO tax lots, realized STCG/LTCG gains, and portfolio XIRR',
+        mnemonic: 'LEDGER'
     },
     {
         name: 'Portfolio Management',
@@ -282,6 +293,34 @@ export function Sidebar({ isCollapsed = false, onToggleCollapse, className }: Si
                 )}
             </div>
 
+            {/* Bloomberg <GO> Command Bar Trigger */}
+            <div className="px-3 pt-3 pb-1">
+                <button
+                    type="button"
+                    onClick={openCommandBar}
+                    data-testid="sidebar-command-trigger"
+                    title="Open Terminal Command Bar (Cmd+K or /)"
+                    className={cn(
+                        'w-full flex items-center rounded-lg border border-slate-700/80 bg-slate-950 text-slate-200 hover:border-amber-500/60 hover:text-amber-200 transition-colors',
+                        isCollapsed ? 'justify-center p-2' : 'justify-between px-3 py-2'
+                    )}
+                >
+                    <span className="flex items-center gap-2 min-w-0">
+                        <Terminal className="w-4 h-4 text-amber-400 shrink-0" />
+                        {!isCollapsed && (
+                            <span className="text-xs font-mono font-semibold truncate">
+                                Terminal &lt;GO&gt;
+                            </span>
+                        )}
+                    </span>
+                    {!isCollapsed && (
+                        <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-slate-800 text-amber-300 border border-slate-700 rounded">
+                            ⌘K
+                        </kbd>
+                    )}
+                </button>
+            </div>
+
             {/* Navigation */}
             <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
                 {navigation.filter((item) => !item.footer).map((item) => {
@@ -300,7 +339,7 @@ export function Sidebar({ isCollapsed = false, onToggleCollapse, className }: Si
                                     : 'text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white',
                                 isCollapsed ? 'justify-center' : 'justify-start'
                             )}
-                            title={isCollapsed ? item.name : undefined}
+                            title={isCollapsed ? (item.mnemonic ? `${item.name} (${item.mnemonic})` : item.name) : undefined}
                         >
                             <Icon
                                 className={cn(
@@ -312,10 +351,24 @@ export function Sidebar({ isCollapsed = false, onToggleCollapse, className }: Si
                             />
 
                             {!isCollapsed && (
-                                <div className="ml-3 min-w-0">
-                                    <span className="block text-sm font-medium truncate">
-                                        {item.name}
-                                    </span>
+                                <div className="ml-3 min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="block text-sm font-medium truncate">
+                                            {item.name}
+                                        </span>
+                                        {item.mnemonic && (
+                                            <span
+                                                className={cn(
+                                                    'shrink-0 px-1.5 py-0.5 text-[10px] font-mono font-semibold rounded border',
+                                                    isActive
+                                                        ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                                                        : 'bg-gray-100 dark:bg-slate-800 text-gray-500 dark:text-slate-400 border-gray-200 dark:border-slate-700'
+                                                )}
+                                            >
+                                                {item.mnemonic}
+                                            </span>
+                                        )}
+                                    </div>
                                     {item.description && (
                                         <span className="block text-xs text-gray-500 dark:text-gray-400 truncate">
                                             {item.description}

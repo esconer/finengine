@@ -1,10 +1,11 @@
 /**
  * Dashboard layout - wraps all dashboard pages with the main layout components
- * This layout provides the sidebar navigation and header for all dashboard routes
+ * This layout provides the sidebar navigation, header, and Bloomberg CommandBar for all dashboard routes
  */
 
 import type { Metadata } from 'next';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
+import { CommandBar } from '@/components/layout/CommandBar';
 
 export const metadata: Metadata = {
   title: {
@@ -22,6 +23,7 @@ export default function RootDashboardLayout({
   return (
     <DashboardLayout>
       {children}
+      <CommandBar />
     </DashboardLayout>
   );
 }

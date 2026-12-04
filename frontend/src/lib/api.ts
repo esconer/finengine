@@ -1070,12 +1070,209 @@ export const macroApi = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Derivatives / Options Desk (OMON) & Ledger Tax/CSV Wire Shapes
+// ---------------------------------------------------------------------------
+
+export interface OptionQuoteGreeks {
+  ltp?: number | null;
+  close?: number | null;
+  last_price?: number | null;
+  bid?: number | null;
+  ask?: number | null;
+  oi?: number | null;
+  open_interest?: number | null;
+  change_in_oi?: number | null;
+  volume?: number | null;
+  iv?: number | null;
+  implied_volatility?: number | null;
+  delta?: number | null;
+  gamma?: number | null;
+  theta?: number | null;
+  vega?: number | null;
+  rho?: number | null;
+  itm?: boolean | null;
+}
+
+export interface OptionChainStrikeRow {
+  strike: number;
+  expiry?: string | null;
+  call?: OptionQuoteGreeks | null;
+  put?: OptionQuoteGreeks | null;
+  // Flat fallback fields if a backend returns CE/PE rows directly
+  option_type?: string | null;
+  ltp?: number | null;
+  close?: number | null;
+  oi?: number | null;
+  open_interest?: number | null;
+  volume?: number | null;
+  iv?: number | null;
+  implied_volatility?: number | null;
+  delta?: number | null;
+  gamma?: number | null;
+  theta?: number | null;
+  vega?: number | null;
+}
+
+export interface DerivativesChainResponse {
+  symbol: string;
+  as_of?: string | null;
+  data_status?: string;
+  spot?: number | null;
+  spot_price?: number | null;
+  underlying_price?: number | null;
+  expiry?: string | null;
+  expiries?: string[];
+  pcr_oi?: number | null;
+  pcr_volume?: number | null;
+  max_pain?: number | null;
+  max_pain_strike?: number | null;
+  total_call_oi?: number | null;
+  total_put_oi?: number | null;
+  total_call_volume?: number | null;
+  total_put_volume?: number | null;
+  chain?: OptionChainStrikeRow[];
+  strikes?: OptionChainStrikeRow[];
+  option_chain?: OptionChainStrikeRow[];
+}
+
+export interface OptionGreeksRequest {
+  spot: number;
+  strike: number;
+  time_to_expiry_years: number;
+  risk_free_rate: number;
+  volatility: number;
+  option_type: 'CE' | 'PE' | 'call' | 'put';
+  dividend_yield?: number;
+}
+
+export interface OptionGreeksResponse {
+  price: number | null;
+  delta: number | null;
+  gamma: number | null;
+  theta: number | null;
+  vega: number | null;
+  rho?: number | null;
+  iv?: number | null;
+}
+
+export interface StrategyLegInput {
+  option_type: 'CE' | 'PE';
+  action: 'BUY' | 'SELL';
+  strike: number;
+  premium: number;
+  quantity: number;
+  lot_size?: number;
+}
+
+export interface StrategyPayoffRequest {
+  symbol?: string;
+  spot: number;
+  legs: StrategyLegInput[];
+  spot_range_pct?: number;
+  points?: number;
+}
+
+export interface StrategyPayoffPoint {
+  spot?: number;
+  price?: number;
+  underlying_price?: number;
+  pnl?: number;
+  payoff?: number;
+}
+
+export interface StrategyPayoffResponse {
+  max_profit: number | string | null;
+  max_loss: number | string | null;
+  breakevens: number[];
+  net_premium?: number | null;
+  net_debit_credit?: number | null;
+  payoff_curve?: StrategyPayoffPoint[];
+  curve?: StrategyPayoffPoint[];
+  points?: StrategyPayoffPoint[];
+}
+
+export interface LedgerTaxReportResponse {
+  portfolio_id: string | number;
+  fy?: string | null;
+  as_of?: string | null;
+  stcg_total?: number | null;
+  ltcg_total?: number | null;
+  ltcg_exemption_applied?: number | null;
+  estimated_tax_inr?: number | null;
+  realized_events?: Array<Record<string, unknown>>;
+  summary?: Record<string, unknown>;
+}
+
+export interface LedgerCsvImportResponse {
+  portfolio_id: string | number;
+  imported_count: number;
+  skipped_count?: number;
+  errors?: string[];
+  message?: string;
+}
+
 // Derivatives / F&O API
 export const derivativesApi = {
   async getSummary(symbol: string = 'NIFTY'): Promise<DerivativesSummaryResponse> {
     const response = await apiClient.get('/derivatives/summary', {
       params: { symbol },
     });
+    return response.data;
+  },
+
+  async getChain(
+    symbol: string,
+    params?: {
+      expiry?: string;
+      spot?: number;
+      risk_free_rate?: number;
+    }
+  ): Promise<DerivativesChainResponse> {
+    const response = await apiClient.get(`/derivatives/chain/${encodeURIComponent(symbol)}`, {
+      params,
+    });
+    return response.data;
+  },
+
+  async calculateGreeks(payload: OptionGreeksRequest): Promise<OptionGreeksResponse> {
+    const response = await apiClient.post('/derivatives/greeks', payload);
+    return response.data;
+  },
+
+  async calculatePayoff(payload: StrategyPayoffRequest): Promise<StrategyPayoffResponse> {
+    const response = await apiClient.post('/derivatives/payoff', payload);
+    return response.data;
+  },
+};
+
+// Portfolio Ledger Tax Report & Broker CSV Import API
+export const ledgerApi = {
+  async getTaxReport(
+    portfolioId: string | number,
+    params?: { fy?: string }
+  ): Promise<LedgerTaxReportResponse> {
+    const response = await apiClient.get(
+      `/ledger/portfolios/${encodeURIComponent(String(portfolioId))}/tax-report`,
+      { params }
+    );
+    return response.data;
+  },
+
+  async importCsv(
+    portfolioId: string | number,
+    payload: { csv_content: string; broker?: string } | File
+  ): Promise<LedgerCsvImportResponse> {
+    const url = `/ledger/portfolios/${encodeURIComponent(String(portfolioId))}/import-csv`;
+    if (typeof File !== 'undefined' && payload instanceof File) {
+      const formData = new FormData();
+      formData.append('file', payload);
+      const response = await apiClient.post(url, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      return response.data;
+    }
+    const response = await apiClient.post(url, payload);
     return response.data;
   },
 };
