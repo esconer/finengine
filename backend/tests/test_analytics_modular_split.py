@@ -18,6 +18,9 @@ from main import app
 
 EXPECTED_ANALYTICS_ROUTES = {
     "/api/v1/analytics/backtest": {"post"},
+    "/api/v1/analytics/stress-test/correlated-mc": {"post"},
+    "/api/v1/analytics/pairs/fast-screen": {"post"},
+    "/api/v1/analytics/optimize/hrp-fast": {"post"},
     "/api/v1/analytics/coint": {"get"},
     "/api/v1/analytics/concentration": {"get"},
     "/api/v1/analytics/correlation-stability": {"get"},
