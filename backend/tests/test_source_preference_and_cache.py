@@ -240,7 +240,27 @@ class TestHistoricalCascade:
 
         assert df is not None and not df.empty
         assert av.ohlcv_calls, "Alpha Vantage must be consulted when both vendors fail"
-        assert call_order == ["yfinance", "bfinance"] * 3  # primary then secondary, each retry
+        # Empty vendor frames raise UnknownTickerError and fail fast (1 pass) before AV fallback.
+        assert call_order == ["yfinance", "bfinance"]
+
+        # Transient vendor failures (ConnectionError) still retry all 3 passes before AV fallback.
+        transient_order = []
+        av_transient = _FakeAVService(enabled=True, df=_lower_df())
+
+        def _bf_err(*a, **k):
+            transient_order.append("bfinance")
+            raise ConnectionError("bfinance transient outage")
+
+        def _yf_err(*a, **k):
+            transient_order.append("yfinance")
+            raise ConnectionError("yfinance transient outage")
+
+        with patch("bfinance.download", _bf_err),              patch("app.services.data_service.yf.download", _yf_err),              patch("app.services.data_service.get_alpha_vantage_service", return_value=av_transient):
+            df_t = await service.fetch_historical_data("RELIANCE.NS", self.START, self.END, force_refresh=True)
+
+        assert df_t is not None and not df_t.empty
+        assert av_transient.ohlcv_calls, "Alpha Vantage must be consulted after transient retries"
+        assert transient_order == ["yfinance", "bfinance"] * 3
 
 
 # ---------------------------------------------------------------------------

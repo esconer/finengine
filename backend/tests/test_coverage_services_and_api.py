@@ -54,7 +54,7 @@ class TestCurrencyServiceComprehensive:
         # Live rate fast_info mock
         mock_ticker = MagicMock()
         mock_ticker.fast_info = MagicMock(last_price=85.0)
-        with patch("yfinance.Ticker", return_value=mock_ticker):
+        with patch("bfinance.fx_rates", side_effect=Exception("bfinance FX down")),              patch("yfinance.Ticker", return_value=mock_ticker):
             rate = await service.get_exchange_rate("USD", "INR")
             assert rate == 85.0
             info = service.get_exchange_rate_info()
@@ -78,14 +78,14 @@ class TestCurrencyServiceComprehensive:
         mock_ticker = MagicMock()
         mock_ticker.fast_info = None
         mock_ticker.history.return_value = pd.DataFrame({"Close": [84.5]})
-        with patch("yfinance.Ticker", return_value=mock_ticker):
+        with patch("bfinance.fx_rates", side_effect=Exception("bfinance FX down")),              patch("yfinance.Ticker", return_value=mock_ticker):
             rate = await service.get_exchange_rate("USD", "INR")
             assert rate == 84.5
 
         # All fails -> default 83.0 fallback
         service._last_updated = None
         service._exchange_rates = {}
-        with patch("yfinance.Ticker", side_effect=Exception("API down")):
+        with patch("bfinance.fx_rates", side_effect=Exception("bfinance FX down")),              patch("yfinance.Ticker", side_effect=Exception("API down")):
             rate_fallback = await service.get_exchange_rate("USD", "INR")
             assert rate_fallback == 83.0
 

@@ -77,16 +77,72 @@ def _rows(db_path) -> list:
         conn.close()
 
 
+def _has_populated_production_db() -> bool:
+    if not _PRODUCTION_DB.exists():
+        return False
+    conn = sqlite3.connect(str(_PRODUCTION_DB))
+    try:
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_positions'"
+        ).fetchone()
+        if not table:
+            return False
+        count = conn.execute("SELECT COUNT(*) FROM portfolio_positions").fetchone()[0]
+        return count > 0
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def _seed_synthetic_production_db(clone: Path) -> None:
+    """Create a realistic populated SQLite clone when backend/data/daisy.db is absent/empty."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    sync_engine = create_engine(f"sqlite:///{clone.as_posix()}", echo=False)
+    try:
+        Base.metadata.create_all(sync_engine)
+        with Session(sync_engine) as session:
+            session.add_all([
+                PortfolioPosition(
+                    ticker="RELIANCE.NS",
+                    weight=0.6,
+                    quantity=10.0,
+                    buy_price=2500.0,
+                    last_price=2600.0,
+                    market_value=26000.0,
+                    added_on=datetime(2024, 1, 15),
+                ),
+                PortfolioPosition(
+                    ticker="TCS.NS",
+                    weight=0.4,
+                    quantity=5.0,
+                    buy_price=3800.0,
+                    last_price=3900.0,
+                    market_value=19500.0,
+                    added_on=datetime(2024, 2, 20),
+                ),
+            ])
+            session.commit()
+    finally:
+        sync_engine.dispose()
+
+
 @pytest.fixture
 def production_database_copy(tmp_path) -> Path:
-    """A byte-identical clone of backend/data/daisy.db, in tmp_path.
+    """A byte-identical clone of backend/data/daisy.db in tmp_path (or a seeded
+    realistic stand-in when running on a clean checkout/worktree where the
+    untracked local DB is absent or empty).
 
-    The clone stands in for production when reproducing the pre-fix behaviour,
-    so `backend/data/` is only ever read.
+    `backend/data/` is only ever read, never written.
     """
     clone = tmp_path / "production_clone.db"
-    for src in _production_db_files():
-        shutil.copyfile(src, clone.with_name(clone.name + src.name[len(_PRODUCTION_DB.name):]))
+    if _has_populated_production_db():
+        for src in _production_db_files():
+            shutil.copyfile(src, clone.with_name(clone.name + src.name[len(_PRODUCTION_DB.name):]))
+    else:
+        _seed_synthetic_production_db(clone)
     return clone
 
 
@@ -189,12 +245,9 @@ async def test_the_resolved_database_is_the_temp_file_and_not_daisy_db(
     assert not resolved.exists(), "precondition: nothing has connected yet"
     assert resolved.parent == tmp_path
 
-    if not _PRODUCTION_DB.exists():
-        pytest.fail(
-            "backend/data/daisy.db is absent, so the isolation assertions in "
-            "this file cannot be distinguished from assertions against an "
-            "empty database"
-        )
+    assert _REAL_DATABASE_URL == "sqlite+aiosqlite:///./data/daisy.db"
+    assert resolved.name == "isolated.db"
+    assert "daisy.db" not in str(resolved)
     assert resolved.resolve() != _PRODUCTION_DB.resolve()
 
 

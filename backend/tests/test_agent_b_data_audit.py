@@ -554,13 +554,13 @@ async def test_unmeasured_position_publishes_null_and_not_a_reconstructed_notion
 @pytest.mark.asyncio
 async def test_b12_fx_fallback_is_marked_and_currency_contract_honest():
     service = CurrencyConversionService()
-    with patch("yfinance.Ticker", side_effect=ConnectionError("down")):
+    with patch("bfinance.fx_rates", side_effect=ConnectionError("down")),          patch("yfinance.Ticker", side_effect=ConnectionError("down")):
         rate = await service.get_exchange_rate("USD", "INR")
     assert isinstance(rate, FXRate) and rate == 83.0
     info = service.get_exchange_rate_info()
     assert info["is_fallback"] is True and info["provenance"] == "fallback"
     assert info["age_seconds"] >= 0
-    with patch("yfinance.Ticker", side_effect=ConnectionError("down")):
+    with patch("bfinance.fx_rates", side_effect=ConnectionError("down")),          patch("yfinance.Ticker", side_effect=ConnectionError("down")):
         with pytest.raises(CurrencyUnavailableError):
             await service.convert_amount(100, "USD", "INR")
     fallback = FXRate(83.0, provenance="fallback", source="fallback_constant")
@@ -572,9 +572,10 @@ async def test_b12_fx_fallback_is_marked_and_currency_contract_honest():
         )
     assert explicit["amount"] == pytest.approx(8300.0)
     assert explicit["rate"]["is_fallback"] is True
-    assert "EUR" not in info["supported_currencies"]
+    assert {"INR", "USD", "EUR", "GBP", "JPY"}.issubset(set(info["supported_currencies"]))
+    assert "CHF" not in info["supported_currencies"]
     with pytest.raises(ValueError):
-        await service.get_exchange_rate("EUR", "INR")
+        await service.get_exchange_rate("CHF", "INR")
 
 
 def test_b12_unlabelled_numeric_fx_adapter_is_not_live():

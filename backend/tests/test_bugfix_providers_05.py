@@ -132,7 +132,7 @@ async def test_to_thread_forwards_args():
 
 async def test_fx_fallback_is_served_but_never_cached():
     svc = CurrencyConversionService()
-    with patch("yfinance.Ticker", side_effect=Exception("API down")):
+    with patch("bfinance.fx_rates", side_effect=Exception("bfinance FX down")),          patch("yfinance.Ticker", side_effect=Exception("API down")):
         assert await svc.get_exchange_rate("USD", "INR") == 83.0
 
     info = svc.get_exchange_rate_info()
@@ -143,7 +143,7 @@ async def test_fx_fallback_is_served_but_never_cached():
     # next successful fetch must overwrite/enter the cache normally
     mock_ticker = MagicMock()
     mock_ticker.fast_info = MagicMock(last_price=85.0)
-    with patch("yfinance.Ticker", return_value=mock_ticker):
+    with patch("bfinance.fx_rates", side_effect=Exception("bfinance FX down")),          patch("yfinance.Ticker", return_value=mock_ticker):
         assert await svc.get_exchange_rate("USD", "INR") == 85.0
     assert svc.get_exchange_rate_info()["usd_to_inr"] == 85.0
 

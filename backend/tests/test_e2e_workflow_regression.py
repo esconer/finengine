@@ -184,14 +184,17 @@ async def test_download_skips_bfinance_for_non_indian_index_when_unmocked(test_d
         yf_calls += 1
         return yf_df
 
+    # Positive assertion: Nifty 50 (^NSEI) IS an Indian index routed to bfinance.
+    assert ds._is_indian_ticker("^NSEI") is True
+
     # Keep bfinance.download equal to DataService._BF_DOWNLOAD_REAL so the unmocked guard activates,
-    # and patch yf.download via a wrapper while checking bfinance is never invoked for ^NSEI.
+    # and patch yf.download via a wrapper while checking bfinance is never invoked for ^GSPC.
     with patch("app.services.data_service.yf.download", side_effect=_fake_yf_download):
-        # Directly test that `_is_indian_ticker("^NSEI")` is False and `_download_with_timeout`
+        # Directly test that `_is_indian_ticker("^GSPC")` is False and `_download_with_timeout`
         # resolves via yfinance without hitting bfinance.
-        assert ds._is_indian_ticker("^NSEI") is False
+        assert ds._is_indian_ticker("^GSPC") is False
         frame = await ds._download_with_timeout(
-            "^NSEI", "2025-01-01", "2025-03-31", source_order=["bfinance", "yfinance"]
+            "^GSPC", "2025-01-01", "2025-03-31", source_order=["bfinance", "yfinance"]
         )
         assert frame is not None and not frame.empty
         assert yf_calls == 1
