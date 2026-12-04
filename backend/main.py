@@ -6,6 +6,8 @@ risk calculations, and real-time data processing.
 """
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -22,7 +24,8 @@ from typing import Callable, Any
 
 from app.config import settings
 from app.db.database import init_db, close_db_connections
-from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives, macro
+from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives, macro, filings_alerts
+from app.services.lake_scheduler import lake_scheduler
 from app.utils.logger import setup_logger
 
 
@@ -115,11 +118,14 @@ async def lifespan(app: FastAPI):
     await init_db()
     logger.info("Database initialized")
 
+    await lake_scheduler.start()
+
     yield
 
     # Cleanup on shutdown — always dispose DB connections even if task cleanup fails
     logger.info("Shutting down Daisy Risk Engine Backend")
     try:
+        await lake_scheduler.stop()
         task = websocket.update_task
         if task and not task.done():
             task.cancel()
@@ -163,6 +169,16 @@ if settings.environment == "production":
         allowed_hosts=settings.allowed_hosts,
     )
     app.add_middleware(_HealthExemptHTTPSRedirectMiddleware)
+
+# Validation exception handler (prevents NaN/Inf in request bodies from turning 422 into 500)
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """Return RFC 8259 compliant 422 response even when invalid inputs contain NaN/Inf."""
+    return SafeJSONResponse(
+        status_code=422,
+        content={"detail": jsonable_encoder(_sanitize_json_value(exc.errors()))},
+    )
+
 
 # Global exception handler
 @app.exception_handler(Exception)
@@ -246,6 +262,12 @@ app.include_router(
     ai_context.router,
     prefix="/api/v1/ai",
     tags=["ai_context"]
+)
+
+app.include_router(
+    filings_alerts.router,
+    prefix="/api/v1",
+    tags=["Filings, Alerts & Lake"],
 )
 
 # Health check endpoint
