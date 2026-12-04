@@ -539,3 +539,820 @@ def compute_xirr(
         )
 
     return _compute_xirr_python(amounts, day_offsets)
+
+
+# ---------------------------------------------------------------------------
+# 5. Options & Derivatives Desk kernels
+# ---------------------------------------------------------------------------
+
+_INV_SQRT_2PI = 0.39894228040143267793994605993438
+_FRAC_1_SQRT_2 = 0.70710678118654752440084436210485
+
+
+def _norm_cdf_py(x: float) -> float:
+    import math
+
+    return 0.5 * math.erfc(-x * _FRAC_1_SQRT_2)
+
+
+def _norm_pdf_py(x: float) -> float:
+    import math
+
+    return _INV_SQRT_2PI * math.exp(-0.5 * x * x)
+
+
+def _bs_price_greeks_python(
+    spot: float,
+    strike: float,
+    t_years: float,
+    rate: float,
+    div_yield: float,
+    sigma: float,
+    is_call: bool,
+) -> Tuple[float, float, float, float, float, float]:
+    import math
+
+    if not (
+        math.isfinite(spot)
+        and math.isfinite(strike)
+        and math.isfinite(t_years)
+        and math.isfinite(rate)
+        and math.isfinite(div_yield)
+        and math.isfinite(sigma)
+    ):
+        raise ValueError("all BSM inputs must be finite")
+    if spot <= 0.0 or strike <= 0.0:
+        raise ValueError(f"spot ({spot}) and strike ({strike}) must be strictly positive")
+    if sigma < 0.0:
+        raise ValueError(f"sigma must be non-negative, got {sigma}")
+
+    if t_years <= 0.0:
+        if is_call:
+            price = max(spot - strike, 0.0)
+            delta = 1.0 if spot > strike else (0.0 if spot < strike else 0.5)
+        else:
+            price = max(strike - spot, 0.0)
+            delta = -1.0 if spot < strike else (0.0 if spot > strike else -0.5)
+        return (price, delta, 0.0, 0.0, 0.0, 0.0)
+
+    df_q = math.exp(-div_yield * t_years)
+    df_r = math.exp(-rate * t_years)
+    if not (math.isfinite(df_q) and math.isfinite(df_r)):
+        raise ValueError("discount factors overflowed to non-finite values")
+
+    if sigma == 0.0:
+        s_disc = spot * df_q
+        k_disc = strike * df_r
+        if is_call:
+            if s_disc > k_disc:
+                return (
+                    s_disc - k_disc,
+                    df_q,
+                    0.0,
+                    0.0,
+                    div_yield * s_disc - rate * k_disc,
+                    t_years * k_disc,
+                )
+            if s_disc < k_disc:
+                return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            return (0.0, 0.5 * df_q, 0.0, 0.0, 0.0, 0.0)
+        if k_disc > s_disc:
+            return (
+                k_disc - s_disc,
+                -df_q,
+                0.0,
+                0.0,
+                rate * k_disc - div_yield * s_disc,
+                -t_years * k_disc,
+            )
+        if k_disc < s_disc:
+            return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        return (0.0, -0.5 * df_q, 0.0, 0.0, 0.0, 0.0)
+
+    sqrt_t = math.sqrt(t_years)
+    vol_sqrt_t = sigma * sqrt_t
+    d1 = (math.log(spot / strike) + (rate - div_yield + 0.5 * sigma * sigma) * t_years) / vol_sqrt_t
+    d2 = d1 - vol_sqrt_t
+
+    pdf_d1 = _norm_pdf_py(d1)
+    gamma = (df_q * pdf_d1) / (spot * vol_sqrt_t)
+    vega = spot * df_q * pdf_d1 * sqrt_t
+
+    if is_call:
+        nd1 = _norm_cdf_py(d1)
+        nd2 = _norm_cdf_py(d2)
+        price = max(spot * df_q * nd1 - strike * df_r * nd2, 0.0)
+        delta = df_q * nd1
+        theta = (
+            -(spot * df_q * pdf_d1 * sigma) / (2.0 * sqrt_t)
+            - rate * strike * df_r * nd2
+            + div_yield * spot * df_q * nd1
+        )
+        rho = strike * t_years * df_r * nd2
+    else:
+        n_neg_d1 = _norm_cdf_py(-d1)
+        n_neg_d2 = _norm_cdf_py(-d2)
+        price = max(strike * df_r * n_neg_d2 - spot * df_q * n_neg_d1, 0.0)
+        delta = -df_q * n_neg_d1
+        theta = (
+            -(spot * df_q * pdf_d1 * sigma) / (2.0 * sqrt_t)
+            + rate * strike * df_r * n_neg_d2
+            - div_yield * spot * df_q * n_neg_d1
+        )
+        rho = -strike * t_years * df_r * n_neg_d2
+
+    if not all(math.isfinite(v) for v in (price, delta, gamma, vega, theta, rho)):
+        raise ValueError("non-finite BSM output encountered")
+
+    return (price, delta, gamma, vega, theta, rho)
+
+
+def bs_price_greeks(
+    spot: float,
+    strike: float,
+    t_years: float,
+    rate: float,
+    div_yield: float,
+    sigma: float,
+    is_call: bool,
+    *,
+    force_python: bool = False,
+) -> Tuple[float, float, float, float, float, float]:
+    """Compute Black-Scholes-Merton `(price, delta, gamma, vega, theta, rho)`."""
+    if HAS_RUST_CORE and _rust_core is not None and not force_python and hasattr(_rust_core, "bs_price_greeks"):
+        return tuple(
+            _rust_core.bs_price_greeks(
+                float(spot),
+                float(strike),
+                float(t_years),
+                float(rate),
+                float(div_yield),
+                float(sigma),
+                bool(is_call),
+            )
+        )
+    return _bs_price_greeks_python(
+        float(spot),
+        float(strike),
+        float(t_years),
+        float(rate),
+        float(div_yield),
+        float(sigma),
+        bool(is_call),
+    )
+
+
+def _implied_volatility_python(
+    market_price: float,
+    spot: float,
+    strike: float,
+    t_years: float,
+    rate: float,
+    div_yield: float,
+    is_call: bool,
+) -> Optional[float]:
+    import math
+
+    if not all(math.isfinite(v) for v in (market_price, spot, strike, t_years, rate, div_yield)):
+        return None
+    if market_price <= 0.0 or spot <= 0.0 or strike <= 0.0 or t_years <= 0.0:
+        return None
+
+    df_q = math.exp(-div_yield * t_years)
+    df_r = math.exp(-rate * t_years)
+    if not (math.isfinite(df_q) and math.isfinite(df_r)):
+        return None
+
+    if is_call:
+        lower = max(spot * df_q - strike * df_r, 0.0)
+        upper = spot * df_q
+    else:
+        lower = max(strike * df_r - spot * df_q, 0.0)
+        upper = strike * df_r
+
+    bound_eps = 1.0e-12 * max(upper, 1.0)
+    if market_price <= lower + bound_eps or market_price >= upper - bound_eps:
+        return None
+
+    lo = 1.0e-6
+    hi = 5.0
+    tol = 1.0e-12 * max(market_price, 1.0)
+
+    p_lo = _bs_price_greeks_python(spot, strike, t_years, rate, div_yield, lo, is_call)[0]
+    p_hi = _bs_price_greeks_python(spot, strike, t_years, rate, div_yield, hi, is_call)[0]
+    f_lo = p_lo - market_price
+    f_hi = p_hi - market_price
+    if abs(f_lo) <= tol:
+        return lo
+    if abs(f_hi) <= tol:
+        return hi
+    if f_lo > 0.0 or f_hi < 0.0:
+        return None
+
+    init = max(0.05, min(2.0, math.sqrt(2.0 * math.pi / t_years) * market_price / spot))
+    sigma = init if lo < init < hi else 0.5 * (lo + hi)
+
+    for _ in range(64):
+        price, _, _, vega, _, _ = _bs_price_greeks_python(
+            spot, strike, t_years, rate, div_yield, sigma, is_call
+        )
+        diff = price - market_price
+        if abs(diff) <= tol:
+            return sigma
+        if diff < 0.0:
+            lo = sigma
+        else:
+            hi = sigma
+        if (hi - lo) <= 1.0e-13 * (1.0 + sigma):
+            return 0.5 * (lo + hi)
+        if vega > 1.0e-12 and math.isfinite(vega):
+            raw_step = diff / vega
+            max_step = 0.5 * (hi - lo)
+            damped = max(-max_step, min(max_step, raw_step))
+            cand = sigma - damped
+            sigma = cand if (lo < cand < hi and math.isfinite(cand)) else 0.5 * (lo + hi)
+        else:
+            sigma = 0.5 * (lo + hi)
+
+    for _ in range(128):
+        mid = 0.5 * (lo + hi)
+        p_mid = _bs_price_greeks_python(spot, strike, t_years, rate, div_yield, mid, is_call)[0]
+        diff = p_mid - market_price
+        if abs(diff) <= tol or (hi - lo) <= 1.0e-13 * (1.0 + mid):
+            return mid
+        if diff < 0.0:
+            lo = mid
+        else:
+            hi = mid
+
+    final_sigma = 0.5 * (lo + hi)
+    p_final = _bs_price_greeks_python(spot, strike, t_years, rate, div_yield, final_sigma, is_call)[0]
+    if abs(p_final - market_price) <= 1.0e-8 * max(market_price, 1.0):
+        return final_sigma
+    return None
+
+
+def implied_volatility(
+    market_price: float,
+    spot: float,
+    strike: float,
+    t_years: float,
+    rate: float,
+    div_yield: float,
+    is_call: bool,
+    *,
+    force_python: bool = False,
+) -> Optional[float]:
+    """Solve Black-Scholes-Merton implied volatility or return None if invalid/out-of-bounds."""
+    if HAS_RUST_CORE and _rust_core is not None and not force_python and hasattr(_rust_core, "implied_volatility"):
+        return _rust_core.implied_volatility(
+            float(market_price),
+            float(spot),
+            float(strike),
+            float(t_years),
+            float(rate),
+            float(div_yield),
+            bool(is_call),
+        )
+    return _implied_volatility_python(
+        float(market_price),
+        float(spot),
+        float(strike),
+        float(t_years),
+        float(rate),
+        float(div_yield),
+        bool(is_call),
+    )
+
+
+def option_chain_greeks_batch(
+    spots: Sequence[float],
+    strikes: Sequence[float],
+    t_years: Sequence[float],
+    rates: Sequence[float],
+    div_yields: Sequence[float],
+    sigmas: Sequence[float],
+    is_calls: Sequence[bool],
+    *,
+    force_python: bool = False,
+) -> List[Tuple[float, float, float, float, float, float]]:
+    """Batch Black-Scholes-Merton pricing & Greeks for an option chain."""
+    n = len(spots)
+    if any(len(seq) != n for seq in (strikes, t_years, rates, div_yields, sigmas, is_calls)):
+        raise ValueError("all option chain input vectors must have identical length")
+    if n == 0:
+        return []
+
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "option_chain_greeks_batch")
+    ):
+        return [
+            tuple(row)
+            for row in _rust_core.option_chain_greeks_batch(
+                [float(v) for v in spots],
+                [float(v) for v in strikes],
+                [float(v) for v in t_years],
+                [float(v) for v in rates],
+                [float(v) for v in div_yields],
+                [float(v) for v in sigmas],
+                [bool(v) for v in is_calls],
+            )
+        ]
+
+    return [
+        _bs_price_greeks_python(
+            float(spots[i]),
+            float(strikes[i]),
+            float(t_years[i]),
+            float(rates[i]),
+            float(div_yields[i]),
+            float(sigmas[i]),
+            bool(is_calls[i]),
+        )
+        for i in range(n)
+    ]
+
+
+def _strategy_payoff_grid_python(
+    spot_grid: Sequence[float],
+    legs: Sequence[Tuple[float, float, float, bool, bool]],
+) -> Tuple[List[float], float, float, List[float]]:
+    import math
+
+    grid = [float(s) for s in spot_grid]
+    for s in grid:
+        if not math.isfinite(s) or s < 0.0:
+            raise ValueError(f"spot_grid values must be finite and >= 0, got {s}")
+
+    norm_legs: List[Tuple[float, float, float, bool, bool]] = []
+    for strike, premium, qty, is_call, is_long in legs:
+        st, pr, q = float(strike), float(premium), float(qty)
+        if not (math.isfinite(st) and math.isfinite(pr) and math.isfinite(q)):
+            raise ValueError("leg strike, premium, and qty must be finite")
+        if st < 0.0 or q < 0.0:
+            raise ValueError("leg strike and qty must be non-negative")
+        norm_legs.append((st, pr, q, bool(is_call), bool(is_long)))
+
+    if not grid:
+        return ([], 0.0, 0.0, [])
+
+    payoffs: List[float] = []
+    for s in grid:
+        total = 0.0
+        for strike, premium, qty, is_call, is_long in norm_legs:
+            intrinsic = max(s - strike, 0.0) if is_call else max(strike - s, 0.0)
+            sign = 1.0 if is_long else -1.0
+            total += sign * (intrinsic - premium) * qty
+        payoffs.append(total)
+
+    max_profit = max(payoffs)
+    max_loss = min(payoffs)
+    breakevens: List[float] = []
+
+    def _push_unique(val: float) -> None:
+        if math.isfinite(val) and not any(abs(existing - val) <= 1.0e-9 for existing in breakevens):
+            breakevens.append(val)
+
+    for i in range(len(grid)):
+        p0 = payoffs[i]
+        if abs(p0) <= 1.0e-12:
+            _push_unique(grid[i])
+        if i + 1 < len(grid):
+            p1 = payoffs[i + 1]
+            if (p0 < 0.0 and p1 > 0.0) or (p0 > 0.0 and p1 < 0.0):
+                t = -p0 / (p1 - p0)
+                _push_unique(grid[i] + t * (grid[i + 1] - grid[i]))
+
+    return (payoffs, max_profit, max_loss, breakevens)
+
+
+def strategy_payoff_grid(
+    spot_grid: Sequence[float],
+    legs: Sequence[Tuple[float, float, float, bool, bool]],
+    *,
+    force_python: bool = False,
+) -> Tuple[List[float], float, float, List[float]]:
+    """Evaluate multi-leg option strategy expiry payoffs, max profit/loss, and breakevens."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "strategy_payoff_grid")
+    ):
+        payoffs, max_p, max_l, bes = _rust_core.strategy_payoff_grid(
+            [float(s) for s in spot_grid],
+            [(float(st), float(pr), float(q), bool(ic), bool(il)) for st, pr, q, ic, il in legs],
+        )
+        return (list(payoffs), float(max_p), float(max_l), list(bes))
+    return _strategy_payoff_grid_python(spot_grid, legs)
+
+
+# ---------------------------------------------------------------------------
+# 6. Heavy Analytics Engine risk kernels
+# ---------------------------------------------------------------------------
+
+def _ewma_volatility_series_python(returns: Sequence[float], lambda_decay: float) -> List[float]:
+    import math
+
+    if not math.isfinite(lambda_decay) or lambda_decay <= 0.0 or lambda_decay >= 1.0:
+        raise ValueError(f"lambda_decay must be finite and strictly in (0, 1), got {lambda_decay}")
+    if len(returns) == 0:
+        return []
+
+    one_minus = 1.0 - lambda_decay
+    out: List[float] = []
+    variance: Optional[float] = None
+    for raw in returns:
+        r = float(raw)
+        if math.isfinite(r):
+            variance = r * r if variance is None else (lambda_decay * variance + one_minus * r * r)
+            out.append(math.sqrt(max(variance, 0.0)))
+        else:
+            out.append(float("nan") if variance is None else math.sqrt(max(variance, 0.0)))
+    return out
+
+
+def ewma_volatility_series(
+    returns: Sequence[float],
+    lambda_decay: float = 0.94,
+    *,
+    force_python: bool = False,
+) -> List[float]:
+    """Compute RiskMetrics single-pass NaN-safe EWMA volatility series."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "ewma_volatility_series")
+    ):
+        return list(_rust_core.ewma_volatility_series([float(r) for r in returns], float(lambda_decay)))
+    return _ewma_volatility_series_python(returns, float(lambda_decay))
+
+
+def _historical_var_cvar_python(returns: Sequence[float], confidence: float) -> Tuple[float, float]:
+    import math
+
+    if not math.isfinite(confidence) or confidence <= 0.0 or confidence >= 1.0:
+        raise ValueError(f"confidence must be finite and strictly in (0, 1), got {confidence}")
+    clean = sorted(float(r) for r in returns if math.isfinite(float(r)))
+    if not clean:
+        return (0.0, 0.0)
+
+    n = len(clean)
+    alpha = 1.0 - confidence
+    pos = alpha * (n - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    frac = pos - lo
+    quantile = clean[lo] * (1.0 - frac) + clean[hi] * frac
+
+    tail = [r for r in clean if r <= quantile]
+    cvar_ret = (sum(tail) / len(tail)) if tail else quantile
+    return (max(-quantile, 0.0), max(-cvar_ret, 0.0))
+
+
+def historical_var_cvar(
+    returns: Sequence[float],
+    confidence: float = 0.95,
+    *,
+    force_python: bool = False,
+) -> Tuple[float, float]:
+    """Compute historical `(VaR, CVaR)` as positive loss fractions."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "historical_var_cvar")
+    ):
+        var_val, cvar_val = _rust_core.historical_var_cvar([float(r) for r in returns], float(confidence))
+        return (float(var_val), float(cvar_val))
+    return _historical_var_cvar_python(returns, float(confidence))
+
+
+def _cornish_fisher_var_python(returns: Sequence[float], confidence: float) -> float:
+    import math
+
+    if not math.isfinite(confidence) or confidence <= 0.0 or confidence >= 1.0:
+        raise ValueError(f"confidence must be finite and strictly in (0, 1), got {confidence}")
+    clean = [float(r) for r in returns if math.isfinite(float(r))]
+    n = len(clean)
+    if n < 2:
+        return 0.0
+
+    mean = sum(clean) / n
+    m2 = sum((r - mean) ** 2 for r in clean)
+    m3 = sum((r - mean) ** 3 for r in clean)
+    m4 = sum((r - mean) ** 4 for r in clean)
+    variance = m2 / (n - 1)
+    if not math.isfinite(variance) or variance <= 0.0:
+        return max(-mean, 0.0)
+    std = math.sqrt(variance)
+    pop_var = m2 / n
+    pop_std = math.sqrt(pop_var)
+    skew = (m3 / n) / (pop_std ** 3)
+    excess_kurt = (m4 / n) / (pop_var ** 2) - 3.0
+
+    z = float(stats.norm.ppf(1.0 - confidence))
+    if not math.isfinite(z):
+        return 0.0
+    z2 = z * z
+    z3 = z2 * z
+    z_cf = (
+        z
+        + (z2 - 1.0) * skew / 6.0
+        + (z3 - 3.0 * z) * excess_kurt / 24.0
+        - (2.0 * z3 - 5.0 * z) * skew * skew / 36.0
+    )
+    modified_var = -(mean + z_cf * std)
+    return max(modified_var, 0.0) if math.isfinite(modified_var) else 0.0
+
+
+def cornish_fisher_var(
+    returns: Sequence[float],
+    confidence: float = 0.95,
+    *,
+    force_python: bool = False,
+) -> float:
+    """Compute Cornish-Fisher modified VaR as a positive loss fraction."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "cornish_fisher_var")
+    ):
+        return float(_rust_core.cornish_fisher_var([float(r) for r in returns], float(confidence)))
+    return _cornish_fisher_var_python(returns, float(confidence))
+
+
+def _drawdown_metrics_python(returns: Sequence[float]) -> Tuple[float, int, int, int, float]:
+    import math
+
+    if len(returns) == 0:
+        return (0.0, 0, 0, 0, 0.0)
+
+    equity = 1.0
+    running_peak = 1.0
+    running_peak_idx = 0
+    max_dd = 0.0
+    best_peak_idx = 0
+    best_trough_idx = 0
+    max_recovery_days = 0
+    in_drawdown = False
+    dd_start_idx = 0
+
+    for i, raw in enumerate(returns):
+        rf = float(raw)
+        r = max(rf, -1.0) if math.isfinite(rf) else 0.0
+        equity *= 1.0 + r
+        if equity >= running_peak:
+            if in_drawdown:
+                rec_days = max(0, i - dd_start_idx)
+                if rec_days > max_recovery_days:
+                    max_recovery_days = rec_days
+                in_drawdown = False
+            running_peak = equity
+            running_peak_idx = i
+        else:
+            if not in_drawdown:
+                in_drawdown = True
+                dd_start_idx = running_peak_idx
+            dd = max(0.0, min(1.0, (running_peak - equity) / running_peak)) if running_peak > 0.0 else 0.0
+            if dd > max_dd:
+                max_dd = dd
+                best_peak_idx = running_peak_idx
+                best_trough_idx = i
+
+    current_dd = (
+        max(0.0, min(1.0, (running_peak - equity) / running_peak))
+        if (running_peak > 0.0 and equity < running_peak)
+        else 0.0
+    )
+    return (max_dd, best_peak_idx, best_trough_idx, max_recovery_days, current_dd)
+
+
+def drawdown_metrics(
+    returns: Sequence[float],
+    *,
+    force_python: bool = False,
+) -> Tuple[float, int, int, int, float]:
+    """Compute `(max_drawdown, peak_idx, trough_idx, max_recovery_days, current_drawdown)`."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "drawdown_metrics")
+    ):
+        md, pk, tr, rec, cur = _rust_core.drawdown_metrics([float(r) for r in returns])
+        return (float(md), int(pk), int(tr), int(rec), float(cur))
+    return _drawdown_metrics_python(returns)
+
+
+def _concentration_hhi_gini_python(weights: Sequence[float]) -> Tuple[float, float, float, float]:
+    import math
+
+    pos = [float(w) for w in weights if math.isfinite(float(w)) and float(w) > 0.0]
+    if not pos:
+        return (0.0, 0.0, 0.0, 0.0)
+    total = sum(pos)
+    if not math.isfinite(total) or total <= 0.0:
+        return (0.0, 0.0, 0.0, 0.0)
+    norm = [w / total for w in pos]
+    hhi = sum(w * w for w in norm)
+    effective_n = (1.0 / hhi) if hhi > 0.0 else 0.0
+    norm.sort()
+    n = len(norm)
+    weighted_rank_sum = sum((idx + 1) * w for idx, w in enumerate(norm))
+    gini = max(0.0, min(1.0, (2.0 * weighted_rank_sum / n) - (n + 1.0) / n))
+    diversification_score = max(0.0, min(100.0, (1.0 - hhi) * 100.0))
+    return (hhi, effective_n, gini, diversification_score)
+
+
+def concentration_hhi_gini(
+    weights: Sequence[float],
+    *,
+    force_python: bool = False,
+) -> Tuple[float, float, float, float]:
+    """Compute `(hhi, effective_n, gini, diversification_score)` from portfolio weights."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "concentration_hhi_gini")
+    ):
+        hhi, eff, gini, div = _rust_core.concentration_hhi_gini([float(w) for w in weights])
+        return (float(hhi), float(eff), float(gini), float(div))
+    return _concentration_hhi_gini_python(weights)
+
+
+def _stress_test_portfolio_python(
+    weights: Sequence[float],
+    market_shock: float,
+    sector_multipliers: Sequence[float],
+    vol_adjustments: Sequence[float],
+) -> Tuple[float, List[float]]:
+    import math
+
+    if not math.isfinite(market_shock):
+        raise ValueError(f"market_shock must be finite, got {market_shock}")
+    n = len(weights)
+    if len(sector_multipliers) != n or len(vol_adjustments) != n:
+        raise ValueError(
+            f"weights ({n}), sector_multipliers ({len(sector_multipliers)}), "
+            f"and vol_adjustments ({len(vol_adjustments)}) must have identical length"
+        )
+    position_impacts: List[float] = []
+    weighted_impact = 0.0
+    for i in range(n):
+        w = float(weights[i])
+        sm = float(sector_multipliers[i])
+        va = float(vol_adjustments[i])
+        if not (math.isfinite(w) and math.isfinite(sm) and math.isfinite(va)):
+            raise ValueError(f"non-finite input at position {i}")
+        impact = market_shock * sm * va
+        position_impacts.append(impact)
+        weighted_impact += w * impact
+    return (weighted_impact, position_impacts)
+
+
+def stress_test_portfolio(
+    weights: Sequence[float],
+    market_shock: float,
+    sector_multipliers: Sequence[float],
+    vol_adjustments: Sequence[float],
+    *,
+    force_python: bool = False,
+) -> Tuple[float, List[float]]:
+    """Compute `(weighted_impact, position_impacts)` for a multi-position shock scenario."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "stress_test_portfolio")
+    ):
+        w_imp, pos_imps = _rust_core.stress_test_portfolio(
+            [float(w) for w in weights],
+            float(market_shock),
+            [float(s) for s in sector_multipliers],
+            [float(v) for v in vol_adjustments],
+        )
+        return (float(w_imp), list(pos_imps))
+    return _stress_test_portfolio_python(weights, float(market_shock), sector_multipliers, vol_adjustments)
+
+
+# ---------------------------------------------------------------------------
+# 7. Indian FIFO Tax-Lot & Section 112A Grandfathering kernel
+# ---------------------------------------------------------------------------
+
+def _fifo_indian_tax_lots_python(
+    trades: Sequence[Tuple[int, float, float, bool, Optional[float]]],
+) -> Tuple[
+    float,
+    float,
+    List[Tuple[int, int, float, float, float, float, int, bool]],
+    List[Tuple[int, float, float, Optional[float]]],
+]:
+    import math
+    from collections import deque
+
+    norm_trades: List[Tuple[int, Tuple[int, float, float, bool, Optional[float]]]] = []
+    for idx, (day, qty, price, is_buy, fmv_opt) in enumerate(trades):
+        q = float(qty)
+        p = float(price)
+        if not math.isfinite(q) or q <= 0.0:
+            raise ValueError(f"trade[{idx}] qty must be finite and strictly positive, got {q}")
+        if not math.isfinite(p) or p < 0.0:
+            raise ValueError(f"trade[{idx}] price must be finite and non-negative, got {p}")
+        fmv: Optional[float] = None
+        if fmv_opt is not None:
+            fmv = float(fmv_opt)
+            if not math.isfinite(fmv) or fmv < 0.0:
+                raise ValueError(f"trade[{idx}] fmv_2018 must be finite and non-negative, got {fmv}")
+        norm_trades.append((idx, (int(day), q, p, bool(is_buy), fmv)))
+
+    if not norm_trades:
+        return (0.0, 0.0, [], [])
+
+    norm_trades.sort(key=lambda item: (item[1][0], not item[1][3], item[0]))
+
+    queue: deque[List[Any]] = deque()
+    matched_lots: List[Tuple[int, int, float, float, float, float, int, bool]] = []
+    stcg = 0.0
+    ltcg = 0.0
+    qty_eps = 1.0e-12
+
+    for _, (day, qty, price, is_buy, fmv_2018) in norm_trades:
+        if is_buy:
+            queue.append([day, qty, price, fmv_2018])
+        else:
+            remaining_sell = qty
+            while remaining_sell > qty_eps and queue:
+                front = queue[0]
+                buy_day: int = front[0]
+                lot_qty: float = front[1]
+                buy_price: float = front[2]
+                lot_fmv: Optional[float] = front[3]
+
+                matched_qty = min(remaining_sell, lot_qty)
+                holding_days = day - buy_day
+                is_ltcg = holding_days > 365
+                if is_ltcg and lot_fmv is not None:
+                    effective_cost = max(buy_price, min(lot_fmv, price))
+                else:
+                    effective_cost = buy_price
+
+                gain = (price - effective_cost) * matched_qty
+                if is_ltcg:
+                    ltcg += gain
+                else:
+                    stcg += gain
+
+                matched_lots.append(
+                    (buy_day, day, matched_qty, effective_cost, price, gain, holding_days, is_ltcg)
+                )
+                front[1] -= matched_qty
+                remaining_sell -= matched_qty
+                if front[1] <= qty_eps:
+                    queue.popleft()
+
+    open_lots = [(int(l[0]), float(l[1]), float(l[2]), l[3]) for l in queue]
+    return (stcg, ltcg, matched_lots, open_lots)
+
+
+def fifo_indian_tax_lots(
+    trades: Sequence[Tuple[int, float, float, bool, Optional[float]]],
+    *,
+    force_python: bool = False,
+) -> Tuple[
+    float,
+    float,
+    List[Tuple[int, int, float, float, float, float, int, bool]],
+    List[Tuple[int, float, float, Optional[float]]],
+]:
+    """Compute Indian Equity FIFO realized STCG/LTCG (with optional 31-Jan-2018 FMV) and open lots."""
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "fifo_indian_tax_lots")
+    ):
+        payload = [
+            (
+                int(day),
+                float(qty),
+                float(price),
+                bool(is_buy),
+                None if fmv is None else float(fmv),
+            )
+            for day, qty, price, is_buy, fmv in trades
+        ]
+        stcg, ltcg, matched, open_lots = _rust_core.fifo_indian_tax_lots(payload)
+        return (
+            float(stcg),
+            float(ltcg),
+            [tuple(m) for m in matched],
+            [tuple(o) for o in open_lots],
+        )
+    return _fifo_indian_tax_lots_python(trades)

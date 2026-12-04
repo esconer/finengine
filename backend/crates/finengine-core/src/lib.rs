@@ -1,5 +1,9 @@
 //! Pure-math, zero-I/O, rayon-parallel compute kernels for FinEngine.
 
+pub mod options;
+pub mod risk;
+pub mod tax;
+
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::prelude::*;
@@ -1026,6 +1030,20 @@ fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bivariate_tail_dependence_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(bivariate_tail_dependence_matrix_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(compute_xirr, m)?)?;
+    // Options & Derivatives Desk kernels
+    m.add_function(wrap_pyfunction!(options::bs_price_greeks, m)?)?;
+    m.add_function(wrap_pyfunction!(options::implied_volatility, m)?)?;
+    m.add_function(wrap_pyfunction!(options::option_chain_greeks_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(options::strategy_payoff_grid, m)?)?;
+    // Heavy Analytics Engine risk kernels
+    m.add_function(wrap_pyfunction!(risk::ewma_volatility_series, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::historical_var_cvar, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::cornish_fisher_var, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::drawdown_metrics, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::concentration_hhi_gini, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::stress_test_portfolio, m)?)?;
+    // Indian FIFO Tax-Lot & Section 112A kernel
+    m.add_function(wrap_pyfunction!(tax::fifo_indian_tax_lots, m)?)?;
     Ok(())
 }
 
