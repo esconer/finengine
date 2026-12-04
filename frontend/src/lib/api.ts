@@ -50,9 +50,25 @@ import {
   AmfiMonthlyAumResponse,
 } from '@/types';
 
+const DEFAULT_API_BASE_URL = 'http://localhost:8000/api/v1';
+
+export function normalizeApiBaseUrl(rawUrl?: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return DEFAULT_API_BASE_URL;
+  }
+  const stripped = trimmed.replace(/\/+$/, '');
+  if (!stripped) {
+    return DEFAULT_API_BASE_URL;
+  }
+  return stripped.endsWith('/api/v1') ? stripped : `${stripped}/api/v1`;
+}
+
+export const API_BASE_URL = normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_URL);
+
 // Create axios instance
 const apiClient: AxiosInstance = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api/v1',
+  baseURL: API_BASE_URL,
   timeout: 60000,
   headers: {
     'Content-Type': 'application/json',

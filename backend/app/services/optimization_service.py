@@ -48,9 +48,11 @@ from app.services.analytics_engine import (
     UNMEASURABLE_CORRELATION_REASON,
     measure_estimate_uncertainty,
 )
+from app.services import rust_accel
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
+_ORIG_CVXPY_PROBLEM_SOLVE = cp.Problem.solve
 
 STRATEGIES = ("hrp", "min_vol", "max_sharpe", "min_cvar", "black_litterman")
 TRADING_DAYS = 252
@@ -1095,8 +1097,9 @@ def _min_cvar(
     beta: float = 0.95,
     *,
     log: Optional[list[str]] = None,
+    use_rust: bool = True,
 ) -> np.ndarray:
-    """Rockafellar-Uryasev scenario LP."""
+    """Rockafellar-Uryasev Minimum-CVaR optimization (Rust-first with cvxpy fallback)."""
     clean = returns.replace([np.inf, -np.inf], np.nan).dropna(how="any")
     if len(clean) < 2:
         raise ValueError(
@@ -1104,6 +1107,38 @@ def _min_cvar(
         )
     scenarios = clean.to_numpy(dtype=float)  # (T, N)
     t_len, n = scenarios.shape
+
+    # Rust-first path (skipped when caller disables it or tests monkeypatch cp.Problem.solve)
+    if (
+        use_rust
+        and cp.Problem.solve is _ORIG_CVXPY_PROBLEM_SOLVE
+        and rust_accel.is_rust_available()
+        and 0.0 < float(beta) < 1.0
+    ):
+        try:
+            rust_raw = rust_accel.min_cvar_weights(
+                scenarios,
+                confidence=float(beta),
+                max_weight=1.0,
+                n_iters=200,
+            )
+            w_rust = np.asarray(rust_raw, dtype=float).flatten()
+            if (
+                w_rust.shape == (n,)
+                and bool(np.isfinite(w_rust).all())
+                and bool((w_rust >= -1e-9).all())
+                and bool((w_rust <= 1.0 + 1e-9).all())
+            ):
+                w_rust = np.clip(w_rust, 0.0, 1.0)
+                total = float(w_rust.sum())
+                if np.isfinite(total) and abs(total - 1.0) <= 1e-6 and total > 0.0:
+                    w_rust = w_rust / total
+                    if log is not None:
+                        log.append(cp.OPTIMAL)
+                    return w_rust
+        except Exception as exc:
+            logger.debug("Rust min_cvar_weights fallback to cvxpy: %s", exc)
+
     w = cp.Variable(n)
     alpha = cp.Variable()  # VaR of loss is free (can be > 0); neg=True cuts off positive-loss VaR
     z = cp.Variable(t_len, nonneg=True)

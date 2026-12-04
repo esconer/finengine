@@ -16,11 +16,20 @@ exact pure-Python fallbacks and strict NaN/Inf sanitization throughout.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+import copy
 from datetime import date, datetime, timezone
 import math
+import threading
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services import rust_accel
+from app.services.cache_service import (
+    cache_generation_is_current,
+    get_cache_generation,
+    get_runtime_cache_snapshot,
+)
 from app.services.market_data_gateway import MarketDataGateway
 from app.utils.logger import setup_logger
 
@@ -318,6 +327,43 @@ def _implied_volatility_python(
     return mid if (math.isfinite(mid) and abs(diff_mid) <= 1e-4) else None
 
 
+def _is_rust_bsm_safe(spot: float, time_to_expiry: float, volatility: float) -> bool:
+    """Return True when inputs avoid the underflow/zero-vol edge cases handled by Python."""
+    if time_to_expiry <= 0.0:
+        return True
+    if volatility <= 0.0:
+        return False
+    sigma_sqrt_t = volatility * math.sqrt(time_to_expiry)
+    if not math.isfinite(sigma_sqrt_t) or sigma_sqrt_t <= _SIGMA_SQRT_T_MIN:
+        return False
+    denom_gamma = spot * sigma_sqrt_t
+    return math.isfinite(denom_gamma) and denom_gamma > 0.0
+
+
+def _scale_rust_greeks_tuple(raw: Sequence[Any]) -> Optional[Dict[str, float]]:
+    if len(raw) != 6:
+        return None
+    vals = [_safe_float(v) for v in raw]
+    if any(v is None for v in vals):
+        return None
+    price, delta, gamma, vega_raw, theta_annual, rho_raw = (
+        float(vals[0]),  # type: ignore[arg-type]
+        float(vals[1]),  # type: ignore[arg-type]
+        float(vals[2]),  # type: ignore[arg-type]
+        float(vals[3]),  # type: ignore[arg-type]
+        float(vals[4]),  # type: ignore[arg-type]
+        float(vals[5]),  # type: ignore[arg-type]
+    )
+    return {
+        "price": price,
+        "delta": delta,
+        "gamma": gamma,
+        "vega": vega_raw / 100.0,
+        "theta": theta_annual / 365.0,
+        "rho": rho_raw / 100.0,
+    }
+
+
 def _try_rust_bs_price_greeks(
     spot: float,
     strike: float,
@@ -328,32 +374,67 @@ def _try_rust_bs_price_greeks(
     dividend_yield: float,
 ) -> Optional[Dict[str, float]]:
     fn = getattr(rust_accel, "bs_price_greeks", None)
-    if fn is None:
+    if fn is None or not _is_rust_bsm_safe(spot, time_to_expiry, volatility):
         return None
+    is_call = option_type == "call"
     try:
         res = fn(
             spot,
             strike,
             time_to_expiry,
             risk_free_rate,
-            volatility,
-            option_type,
             dividend_yield,
+            volatility,
+            is_call,
         )
-    except TypeError:
-        try:
-            res = fn(spot, strike, time_to_expiry, risk_free_rate, volatility, option_type)
-        except Exception:
-            return None
     except Exception:
         return None
 
-    if not isinstance(res, dict):
+    if isinstance(res, dict):
+        keys = ("price", "delta", "gamma", "vega", "theta", "rho")
+        if all(k in res and _safe_float(res[k]) is not None for k in keys):
+            return {k: float(res[k]) for k in keys}
         return None
-    keys = ("price", "delta", "gamma", "vega", "theta", "rho")
-    if not all(k in res and _safe_float(res[k]) is not None for k in keys):
+    if isinstance(res, (tuple, list)):
+        return _scale_rust_greeks_tuple(res)
+    return None
+
+
+def _try_rust_option_chain_greeks_batch(
+    spots: Sequence[float],
+    strikes: Sequence[float],
+    t_years: Sequence[float],
+    rates: Sequence[float],
+    div_yields: Sequence[float],
+    sigmas: Sequence[float],
+    is_calls: Sequence[bool],
+) -> Optional[List[Dict[str, float]]]:
+    if not spots:
+        return []
+    fn = getattr(rust_accel, "option_chain_greeks_batch", None)
+    if fn is None:
         return None
-    return {k: float(res[k]) for k in keys}
+    try:
+        raw_rows = fn(spots, strikes, t_years, rates, div_yields, sigmas, is_calls)
+    except Exception:
+        return None
+    if not isinstance(raw_rows, (list, tuple)) or len(raw_rows) != len(spots):
+        return None
+    out: List[Dict[str, float]] = []
+    for row in raw_rows:
+        if isinstance(row, dict):
+            keys = ("price", "delta", "gamma", "vega", "theta", "rho")
+            if not all(k in row and _safe_float(row[k]) is not None for k in keys):
+                return None
+            out.append({k: float(row[k]) for k in keys})
+        elif isinstance(row, (tuple, list)):
+            scaled = _scale_rust_greeks_tuple(row)
+            if scaled is None:
+                return None
+            out.append(scaled)
+        else:
+            return None
+    return out
 
 
 def _try_rust_implied_volatility(
@@ -368,6 +449,7 @@ def _try_rust_implied_volatility(
     fn = getattr(rust_accel, "implied_volatility", None)
     if fn is None:
         return False, None
+    is_call = option_type == "call"
     try:
         val = fn(
             market_price,
@@ -375,14 +457,9 @@ def _try_rust_implied_volatility(
             strike,
             time_to_expiry,
             risk_free_rate,
-            option_type,
             dividend_yield,
+            is_call,
         )
-    except TypeError:
-        try:
-            val = fn(market_price, spot, strike, time_to_expiry, risk_free_rate, option_type)
-        except Exception:
-            return False, None
     except Exception:
         return False, None
     return True, _safe_float(val)
@@ -390,6 +467,62 @@ def _try_rust_implied_volatility(
 
 class DerivativesService:
     """Institutional-grade options pricing, chain enrichment, and strategy payoff service."""
+
+    _CHAIN_CACHE_TTL_POPULATED = 300.0
+    _CHAIN_CACHE_TTL_EMPTY = 60.0
+    _CHAIN_CACHE_MAX_ENTRIES = 128
+    _chain_cache_lock = threading.RLock()
+    _chain_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, int, float, Dict[str, Any]]]" = OrderedDict()
+
+    @classmethod
+    def clear_cache(cls) -> None:
+        """Clear the in-memory option chain TTL cache."""
+        with cls._chain_cache_lock:
+            cls._chain_cache.clear()
+
+    @classmethod
+    def _chain_cache_get(cls, key: Tuple[Any, ...], generation: int) -> Optional[Dict[str, Any]]:
+        runtime_cfg = get_runtime_cache_snapshot()
+        if runtime_cfg is not None and not runtime_cfg.enabled:
+            return None
+        with cls._chain_cache_lock:
+            entry = cls._chain_cache.get(key)
+            if entry is None:
+                return None
+            ts, entry_gen, ttl, payload = entry
+            if entry_gen != generation or not cache_generation_is_current(generation):
+                cls._chain_cache.pop(key, None)
+                return None
+            if time.monotonic() - ts > ttl:
+                cls._chain_cache.pop(key, None)
+                return None
+            cls._chain_cache.move_to_end(key)
+            return copy.deepcopy(payload)
+
+    @classmethod
+    def _chain_cache_set(
+        cls,
+        key: Tuple[Any, ...],
+        generation: int,
+        payload: Dict[str, Any],
+        *,
+        ttl_seconds: float,
+    ) -> None:
+        runtime_cfg = get_runtime_cache_snapshot()
+        if runtime_cfg is not None and not runtime_cfg.enabled:
+            return
+        if not cache_generation_is_current(generation):
+            return
+        with cls._chain_cache_lock:
+            cls._chain_cache[key] = (
+                time.monotonic(),
+                generation,
+                float(ttl_seconds),
+                copy.deepcopy(payload),
+            )
+            cls._chain_cache.move_to_end(key)
+            while len(cls._chain_cache) > cls._CHAIN_CACHE_MAX_ENTRIES:
+                cls._chain_cache.popitem(last=False)
 
     @classmethod
     def bs_price_greeks(
@@ -612,8 +745,11 @@ class DerivativesService:
             spot_val = None
         tte = cls._time_to_expiry_years(expiry, as_of=as_of)
 
-        def _enrich_side(rows: Sequence[Dict[str, Any]], opt_type: str) -> List[Dict[str, Any]]:
-            enriched: List[Dict[str, Any]] = []
+        _validate_bsm_bounds(tte, r, 0.0)
+        _safe_discount_factor(r, tte, "risk_free_rate")
+
+        def _prepare_side(rows: Sequence[Dict[str, Any]], opt_type: str) -> List[Tuple[Dict[str, Any], Optional[float]]]:
+            prepared: List[Tuple[Dict[str, Any], Optional[float]]] = []
             for row in rows:
                 strike = _safe_float(row.get("strike"))
                 if strike is None or strike <= 0.0:
@@ -638,33 +774,12 @@ class DerivativesService:
 
                 iv = raw_iv
                 if iv is None and spot_val is not None and ref_price is not None and ref_price > 0.0 and tte > 0.0:
-                    iv = _implied_volatility_python(ref_price, spot_val, strike, tte, r, opt_type)
-
-                greeks: Dict[str, Optional[float]] = {
-                    "theoretical_price": None,
-                    "delta": None,
-                    "gamma": None,
-                    "vega": None,
-                    "theta": None,
-                    "rho": None,
-                }
-                if spot_val is not None and iv is not None and iv >= 0.0:
-                    bs = cls.bs_price_greeks(
-                        spot=spot_val,
-                        strike=strike,
-                        time_to_expiry=tte,
-                        risk_free_rate=r,
-                        volatility=iv,
-                        option_type=opt_type,
+                    used_rust_iv, rust_iv = _try_rust_implied_volatility(
+                        ref_price, spot_val, strike, tte, r, opt_type, 0.0
                     )
-                    greeks = {
-                        "theoretical_price": bs["price"],
-                        "delta": bs["delta"],
-                        "gamma": bs["gamma"],
-                        "vega": bs["vega"],
-                        "theta": bs["theta"],
-                        "rho": bs["rho"],
-                    }
+                    iv = rust_iv if used_rust_iv else _implied_volatility_python(
+                        ref_price, spot_val, strike, tte, r, opt_type
+                    )
 
                 moneyness: Optional[str] = None
                 if spot_val is not None:
@@ -676,25 +791,97 @@ class DerivativesService:
                     else:
                         moneyness = "OTM"
 
-                enriched.append(
-                    {
-                        "strike": strike,
-                        "option_type": opt_type,
-                        "last_price": last_price,
-                        "bid": bid,
-                        "ask": ask,
-                        "volume": max(0.0, vol),
-                        "open_interest": max(0.0, oi),
-                        "implied_volatility": round(iv, 6) if iv is not None else None,
-                        "moneyness": moneyness,
-                        **greeks,
-                    }
-                )
-            enriched.sort(key=lambda item: item["strike"])
-            return enriched
+                item: Dict[str, Any] = {
+                    "strike": strike,
+                    "option_type": opt_type,
+                    "last_price": last_price,
+                    "bid": bid,
+                    "ask": ask,
+                    "volume": max(0.0, vol),
+                    "open_interest": max(0.0, oi),
+                    "implied_volatility": round(iv, 6) if iv is not None else None,
+                    "moneyness": moneyness,
+                    "theoretical_price": None,
+                    "delta": None,
+                    "gamma": None,
+                    "vega": None,
+                    "theta": None,
+                    "rho": None,
+                }
+                prepared.append((item, iv))
+            return prepared
 
-        calls = _enrich_side(calls_raw, "call")
-        puts = _enrich_side(puts_raw, "put")
+        prepared_calls = _prepare_side(calls_raw, "call")
+        prepared_puts = _prepare_side(puts_raw, "put")
+
+        if spot_val is not None:
+            batch_targets: List[Dict[str, Any]] = []
+            batch_spots: List[float] = []
+            batch_strikes: List[float] = []
+            batch_ttes: List[float] = []
+            batch_rates: List[float] = []
+            batch_divs: List[float] = []
+            batch_sigmas: List[float] = []
+            batch_is_calls: List[bool] = []
+            fallback_targets: List[Tuple[Dict[str, Any], float]] = []
+
+            for item, iv in prepared_calls + prepared_puts:
+                if iv is None or iv < 0.0:
+                    continue
+                if _is_rust_bsm_safe(spot_val, tte, iv):
+                    batch_targets.append(item)
+                    batch_spots.append(spot_val)
+                    batch_strikes.append(item["strike"])
+                    batch_ttes.append(tte)
+                    batch_rates.append(r)
+                    batch_divs.append(0.0)
+                    batch_sigmas.append(iv)
+                    batch_is_calls.append(item["option_type"] == "call")
+                else:
+                    fallback_targets.append((item, iv))
+
+            batch_res = _try_rust_option_chain_greeks_batch(
+                batch_spots,
+                batch_strikes,
+                batch_ttes,
+                batch_rates,
+                batch_divs,
+                batch_sigmas,
+                batch_is_calls,
+            )
+            if batch_res is not None:
+                for item, bs in zip(batch_targets, batch_res):
+                    item["theoretical_price"] = round(bs["price"], 6)
+                    item["delta"] = round(bs["delta"], 6)
+                    item["gamma"] = round(bs["gamma"], 8)
+                    item["vega"] = round(bs["vega"], 6)
+                    item["theta"] = round(bs["theta"], 6)
+                    item["rho"] = round(bs["rho"], 6)
+            else:
+                for item, iv in zip(batch_targets, batch_sigmas):
+                    fallback_targets.append((item, iv))
+
+            for item, iv in fallback_targets:
+                bs = _bs_price_greeks_python(
+                    spot=spot_val,
+                    strike=item["strike"],
+                    time_to_expiry=tte,
+                    risk_free_rate=r,
+                    volatility=iv,
+                    option_type=item["option_type"],
+                    dividend_yield=0.0,
+                )
+                item["theoretical_price"] = round(bs["price"], 6)
+                item["delta"] = round(bs["delta"], 6)
+                item["gamma"] = round(bs["gamma"], 8)
+                item["vega"] = round(bs["vega"], 6)
+                item["theta"] = round(bs["theta"], 6)
+                item["rho"] = round(bs["rho"], 6)
+
+        calls = [item for item, _ in prepared_calls]
+        puts = [item for item, _ in prepared_puts]
+        calls.sort(key=lambda item: item["strike"])
+        puts.sort(key=lambda item: item["strike"])
 
         total_call_oi = sum(c["open_interest"] for c in calls)
         total_put_oi = sum(p["open_interest"] for p in puts)
@@ -783,9 +970,23 @@ class DerivativesService:
         r = _require_finite("risk_free_rate", risk_free_rate)
         _validate_bsm_bounds(0.0, r, 0.0)
 
+        generation = get_cache_generation()
+        bf_fetch_id = id(getattr(cls._fetch_bfinance_chain_sync, "__func__", cls._fetch_bfinance_chain_sync))
+        gw_fetch_id = id(
+            getattr(
+                MarketDataGateway.get_derivatives_summary,
+                "__func__",
+                MarketDataGateway.get_derivatives_summary,
+            )
+        )
+        cache_key = (clean_sym, str(expiry or ""), round(r, 8), bf_fetch_id, gw_fetch_id)
+        cached = cls._chain_cache_get(cache_key, generation)
+        if cached is not None:
+            return cached
+
         raw = await asyncio.to_thread(cls._fetch_bfinance_chain_sync, clean_sym, expiry)
         if raw and (raw.get("calls") or raw.get("puts")):
-            return cls.enrich_option_chain(
+            result = cls.enrich_option_chain(
                 symbol=clean_sym,
                 spot=raw.get("spot"),
                 calls_raw=raw.get("calls", []),
@@ -795,6 +996,10 @@ class DerivativesService:
                 risk_free_rate=r,
                 source=raw.get("source", "bfinance"),
             )
+            cls._chain_cache_set(
+                cache_key, generation, result, ttl_seconds=cls._CHAIN_CACHE_TTL_POPULATED
+            )
+            return result
 
         # Fallback to LakeClient derivatives summary if available
         try:
@@ -824,7 +1029,7 @@ class DerivativesService:
                     elif otype in ("PE", "P", "PUT"):
                         puts_raw.append(mapped)
                 if calls_raw or puts_raw:
-                    return cls.enrich_option_chain(
+                    result = cls.enrich_option_chain(
                         symbol=clean_sym,
                         spot=spot,
                         calls_raw=calls_raw,
@@ -834,10 +1039,14 @@ class DerivativesService:
                         risk_free_rate=r,
                         source="lake",
                     )
+                    cls._chain_cache_set(
+                        cache_key, generation, result, ttl_seconds=cls._CHAIN_CACHE_TTL_POPULATED
+                    )
+                    return result
         except Exception as exc:
             logger.debug("Lake derivatives fallback failed for %s: %s", clean_sym, exc)
 
-        return {
+        unavailable = {
             "status": "unavailable",
             "reason": f"Option chain data unavailable for {clean_sym}",
             "symbol": clean_sym,
@@ -857,6 +1066,10 @@ class DerivativesService:
             "calls": [],
             "puts": [],
         }
+        cls._chain_cache_set(
+            cache_key, generation, unavailable, ttl_seconds=cls._CHAIN_CACHE_TTL_EMPTY
+        )
+        return unavailable
 
     @classmethod
     def calculate_strategy_payoff(

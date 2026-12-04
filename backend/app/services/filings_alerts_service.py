@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+import copy
 import math
 import os
 import sqlite3
+import threading
+import time
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from sqlalchemy.engine import make_url
 
@@ -211,6 +215,10 @@ def _check_rule_condition(rule_type: str, value: float, threshold: float) -> boo
 class FilingsAlertsService:
     """Self-bootstrapping SQLite alert rules engine + local-first filings/deals wire."""
 
+    _FEED_CACHE_TTL_POPULATED = 300.0
+    _FEED_CACHE_TTL_EMPTY = 60.0
+    _FEED_CACHE_MAX_ENTRIES = 128
+
     def __init__(
         self,
         db_path: Optional[Union[str, Path]] = None,
@@ -218,7 +226,34 @@ class FilingsAlertsService:
     ) -> None:
         self._db_path = Path(db_path).expanduser() if db_path is not None else _resolve_default_alerts_db_path()
         self._bfinance_loader = bfinance_loader
+        self._feed_cache_lock = threading.RLock()
+        self._feed_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, float, List[Dict[str, Any]]]]" = OrderedDict()
         self._init_schema()
+
+    def clear_cache(self) -> None:
+        """Clear in-memory filings and deals TTL cache."""
+        with self._feed_cache_lock:
+            self._feed_cache.clear()
+
+    def _feed_cache_get(self, key: Tuple[Any, ...]) -> Optional[List[Dict[str, Any]]]:
+        with self._feed_cache_lock:
+            entry = self._feed_cache.get(key)
+            if entry is None:
+                return None
+            ts, ttl, payload = entry
+            if time.monotonic() - ts > ttl:
+                self._feed_cache.pop(key, None)
+                return None
+            self._feed_cache.move_to_end(key)
+            return copy.deepcopy(payload)
+
+    def _feed_cache_set(self, key: Tuple[Any, ...], payload: List[Dict[str, Any]]) -> None:
+        ttl = self._FEED_CACHE_TTL_POPULATED if payload else self._FEED_CACHE_TTL_EMPTY
+        with self._feed_cache_lock:
+            self._feed_cache[key] = (time.monotonic(), ttl, copy.deepcopy(payload))
+            self._feed_cache.move_to_end(key)
+            while len(self._feed_cache) > self._FEED_CACHE_MAX_ENTRIES:
+                self._feed_cache.popitem(last=False)
 
     @property
     def db_path(self) -> Path:
@@ -548,6 +583,11 @@ class FilingsAlertsService:
             return []
 
         norm_ticker = _normalize_ticker(ticker) if ticker and ticker.strip() else None
+        cache_key = ("corporate_filings", norm_ticker or "", cap, id(bf))
+        cached = self._feed_cache_get(cache_key)
+        if cached is not None:
+            return cached
+
         records: List[Dict[str, Any]] = []
 
         if norm_ticker is not None:
@@ -614,7 +654,9 @@ class FilingsAlertsService:
             except Exception as exc:
                 logger.warning("Lake corporate filings fallback failed: %s", type(exc).__name__)
 
-        return [scrub_non_finite(item) for item in records[:cap]]
+        result = [scrub_non_finite(item) for item in records[:cap]]
+        self._feed_cache_set(cache_key, result)
+        return result
 
     def get_bulk_block_deals(
         self,
@@ -629,6 +671,11 @@ class FilingsAlertsService:
             return []
 
         norm_ticker = _normalize_ticker(ticker) if ticker and ticker.strip() else None
+        cache_key = ("bulk_block_deals", norm_ticker or "", cap, id(bf))
+        cached = self._feed_cache_get(cache_key)
+        if cached is not None:
+            return cached
+
         records: List[Dict[str, Any]] = []
 
         try:
@@ -677,7 +724,9 @@ class FilingsAlertsService:
         except Exception as exc:
             logger.warning("Bulk/block deals lookup failed: %s", type(exc).__name__)
 
-        return [scrub_non_finite(item) for item in records[:cap]]
+        result = [scrub_non_finite(item) for item in records[:cap]]
+        self._feed_cache_set(cache_key, result)
+        return result
 
     # ---- Async wrappers for FastAPI routes ---------------------------------
 

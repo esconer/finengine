@@ -12,8 +12,10 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import math
+import threading
 import time
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
@@ -171,39 +173,58 @@ def _compute_max_pain(option_chain: List[Dict[str, Any]]) -> Optional[float]:
 
 class MarketDataGateway:
     _RESPONSE_CACHE_TTL_SECONDS = 300.0
+    _EMPTY_CACHE_TTL_SECONDS = 60.0
     _RESPONSE_CACHE_MAX_ENTRIES = 128
-    _response_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, int, Dict[str, Any]]]" = OrderedDict()
+    _cache_lock = threading.RLock()
+    _response_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, int, float, Any]]" = OrderedDict()
     _profile_cache: "OrderedDict[Tuple[str, str], Tuple[float, int, Any]]" = OrderedDict()
 
     @classmethod
-    def _cache_get(cls, key: Tuple[Any, ...], generation: int) -> Optional[Dict[str, Any]]:
+    def clear_cache(cls) -> None:
+        """Clear in-memory response and profile TTL caches."""
+        with cls._cache_lock:
+            cls._response_cache.clear()
+            cls._profile_cache.clear()
+
+    @classmethod
+    def _cache_get(cls, key: Tuple[Any, ...], generation: int) -> Optional[Any]:
         runtime_cfg = get_runtime_cache_snapshot()
         if runtime_cfg is not None and not runtime_cfg.enabled:
             return None
-        entry = cls._response_cache.get(key)
-        if entry is None:
-            return None
-        ts, entry_gen, payload = entry
-        if entry_gen != generation or not cache_generation_is_current(generation):
-            cls._response_cache.pop(key, None)
-            return None
-        if time.monotonic() - ts > cls._RESPONSE_CACHE_TTL_SECONDS:
-            cls._response_cache.pop(key, None)
-            return None
-        cls._response_cache.move_to_end(key)
-        return payload
+        with cls._cache_lock:
+            entry = cls._response_cache.get(key)
+            if entry is None:
+                return None
+            ts, entry_gen, ttl_seconds, payload = entry
+            if entry_gen != generation or not cache_generation_is_current(generation):
+                cls._response_cache.pop(key, None)
+                return None
+            if time.monotonic() - ts > ttl_seconds:
+                cls._response_cache.pop(key, None)
+                return None
+            cls._response_cache.move_to_end(key)
+            return copy.deepcopy(payload)
 
     @classmethod
-    def _cache_set(cls, key: Tuple[Any, ...], generation: int, payload: Dict[str, Any]) -> None:
+    def _cache_set(
+        cls,
+        key: Tuple[Any, ...],
+        generation: int,
+        payload: Any,
+        *,
+        ttl_seconds: Optional[float] = None,
+    ) -> None:
         runtime_cfg = get_runtime_cache_snapshot()
         if runtime_cfg is not None and not runtime_cfg.enabled:
             return
         if not cache_generation_is_current(generation):
             return
-        cls._response_cache[key] = (time.monotonic(), generation, payload)
-        cls._response_cache.move_to_end(key)
-        while len(cls._response_cache) > cls._RESPONSE_CACHE_MAX_ENTRIES:
-            cls._response_cache.popitem(last=False)
+        ttl = cls._RESPONSE_CACHE_TTL_SECONDS if ttl_seconds is None else float(ttl_seconds)
+        with cls._cache_lock:
+            cls._response_cache[key] = (time.monotonic(), generation, ttl, copy.deepcopy(payload))
+            cls._response_cache.move_to_end(key)
+            while len(cls._response_cache) > cls._RESPONSE_CACHE_MAX_ENTRIES:
+                cls._response_cache.popitem(last=False)
 
     """Thin async gateway delegating Indian market reads to bfinance v3 LakeClient & live APIs."""
 
@@ -399,10 +420,17 @@ class MarketDataGateway:
         end: Optional[Union[str, date]] = None,
     ) -> List[Dict[str, Any]]:
         """Return daily INR FX cross-rates (USD/EUR/GBP/JPY) from bfinance v3 as JSON-safe dicts."""
+        generation = get_cache_generation()
+        cache_key = ("fx_rates", str(start or ""), str(end or ""), id(bf.fx_rates))
+        cached = cls._cache_get(cache_key, generation)
+        if cached is not None:
+            return cached
+
         try:
             df = await asyncio.to_thread(bf.fx_rates, start=start, end=end)
         except Exception as exc:
             logger.warning("bf.fx_rates lookup failed: %s", type(exc).__name__)
+            cls._cache_set(cache_key, generation, [], ttl_seconds=cls._EMPTY_CACHE_TTL_SECONDS)
             return []
 
         records: List[Dict[str, Any]] = []
@@ -420,6 +448,8 @@ class MarketDataGateway:
                     "source": _safe_str(_row_get_ci(row, "Source", "source")),
                 }
             )
+        ttl = cls._RESPONSE_CACHE_TTL_SECONDS if records else cls._EMPTY_CACHE_TTL_SECONDS
+        cls._cache_set(cache_key, generation, records, ttl_seconds=ttl)
         return records
 
     @classmethod
@@ -429,10 +459,17 @@ class MarketDataGateway:
         end: Optional[Union[str, date]] = None,
     ) -> List[Dict[str, Any]]:
         """Return Indian macro interest rates & CPI from bfinance v3 as JSON-safe dicts."""
+        generation = get_cache_generation()
+        cache_key = ("macro_rates", str(start or ""), str(end or ""), id(bf.macro_rates))
+        cached = cls._cache_get(cache_key, generation)
+        if cached is not None:
+            return cached
+
         try:
             df = await asyncio.to_thread(bf.macro_rates, start=start, end=end)
         except Exception as exc:
             logger.warning("bf.macro_rates lookup failed: %s", type(exc).__name__)
+            cls._cache_set(cache_key, generation, [], ttl_seconds=cls._EMPTY_CACHE_TTL_SECONDS)
             return []
 
         records: List[Dict[str, Any]] = []
@@ -452,6 +489,8 @@ class MarketDataGateway:
                     "source": _safe_str(_row_get_ci(row, "Source", "source")),
                 }
             )
+        ttl = cls._RESPONSE_CACHE_TTL_SECONDS if records else cls._EMPTY_CACHE_TTL_SECONDS
+        cls._cache_set(cache_key, generation, records, ttl_seconds=ttl)
         return records
 
     @classmethod
@@ -854,6 +893,6 @@ class MarketDataGateway:
             "futures": futures,
             "participant_oi": participant_oi,
         }
-        if has_any:
-            cls._cache_set(cache_key, generation, result)
+        ttl = cls._RESPONSE_CACHE_TTL_SECONDS if has_any else cls._EMPTY_CACHE_TTL_SECONDS
+        cls._cache_set(cache_key, generation, result, ttl_seconds=ttl)
         return result
