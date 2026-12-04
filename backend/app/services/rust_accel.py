@@ -1356,3 +1356,691 @@ def fifo_indian_tax_lots(
             [tuple(o) for o in open_lots],
         )
     return _fifo_indian_tax_lots_python(trades)
+
+
+# ---------------------------------------------------------------------------
+# 8. Cointegration & Rolling Factor Regression kernels
+# ---------------------------------------------------------------------------
+
+_COINT_MIN_OBS = 5
+_COINT_VAR_EPS = 1.0e-18
+_COINT_SPREAD_EPS = 1.0e-24
+
+
+def _ols_cointegration_spread_python(
+    y: Sequence[float],
+    x: Sequence[float],
+) -> Optional[Tuple[float, float, List[float], float, float]]:
+    import math
+
+    if len(y) != len(x):
+        raise ValueError(f"y length ({len(y)}) does not match x length ({len(x)})")
+    n = len(y)
+    if n < _COINT_MIN_OBS:
+        return None
+
+    yf = [float(v) for v in y]
+    xf = [float(v) for v in x]
+    if not (all(math.isfinite(v) for v in yf) and all(math.isfinite(v) for v in xf)):
+        return None
+
+    min_x = min(xf)
+    max_x = max(xf)
+    if not (max_x > min_x):
+        return None
+
+    mean_x = sum(xf) / n
+    mean_y = sum(yf) / n
+    if not (math.isfinite(mean_x) and math.isfinite(mean_y)):
+        return None
+
+    s_xx = 0.0
+    s_xy = 0.0
+    s_yy = 0.0
+    for yi, xi in zip(yf, xf):
+        dx = xi - mean_x
+        dy = yi - mean_y
+        s_xx += dx * dx
+        s_xy += dx * dy
+        s_yy += dy * dy
+    if not (math.isfinite(s_xx) and math.isfinite(s_xy) and math.isfinite(s_yy)) or s_xx <= _COINT_VAR_EPS:
+        return None
+
+    beta = s_xy / s_xx
+    alpha = mean_y - beta * mean_x
+    if not (math.isfinite(beta) and math.isfinite(alpha)):
+        return None
+
+    residuals: List[float] = []
+    ss_res = 0.0
+    for yi, xi in zip(yf, xf):
+        e = yi - (alpha + beta * xi)
+        if not math.isfinite(e):
+            return None
+        ss_res += e * e
+        residuals.append(e)
+
+    if not math.isfinite(ss_res) or ss_res <= _COINT_SPREAD_EPS:
+        return None
+    if s_yy > 0.0 and ss_res <= _COINT_SPREAD_EPS * s_yy:
+        return None
+
+    r_squared = max(0.0, min(1.0, 1.0 - ss_res / s_yy)) if s_yy > _COINT_VAR_EPS else 0.0
+
+    dof = float(n - 2)
+    sum_lag2 = 0.0
+    sum_lag_diff = 0.0
+    for t in range(1, n):
+        lag = residuals[t - 1]
+        diff = residuals[t] - lag
+        sum_lag2 += lag * lag
+        sum_lag_diff += lag * diff
+    if not (math.isfinite(sum_lag2) and math.isfinite(sum_lag_diff)) or sum_lag2 <= _COINT_SPREAD_EPS:
+        return None
+
+    gamma = sum_lag_diff / sum_lag2
+    if not math.isfinite(gamma):
+        return None
+
+    rss = 0.0
+    for t in range(1, n):
+        lag = residuals[t - 1]
+        u = (residuals[t] - lag) - gamma * lag
+        rss += u * u
+    sigma2 = rss / dof
+    if not math.isfinite(sigma2) or sigma2 <= 1.0e-30:
+        return None
+
+    se_gamma = math.sqrt(sigma2 / sum_lag2)
+    if not math.isfinite(se_gamma) or se_gamma <= _COINT_VAR_EPS:
+        return None
+
+    adf_t_stat = gamma / se_gamma
+    if not math.isfinite(adf_t_stat):
+        return None
+
+    return (alpha, beta, residuals, r_squared, adf_t_stat)
+
+
+def ols_cointegration_spread(
+    y: Sequence[float],
+    x: Sequence[float],
+    *,
+    force_python: bool = False,
+) -> Optional[Tuple[float, float, List[float], float, float]]:
+    """Compute OLS cointegration `(alpha, beta, residuals, r_squared, adf_t_stat)` or None."""
+    if len(y) != len(x):
+        raise ValueError(f"y length ({len(y)}) does not match x length ({len(x)})")
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "ols_cointegration_spread")
+    ):
+        res = _rust_core.ols_cointegration_spread([float(v) for v in y], [float(v) for v in x])
+        if res is None:
+            return None
+        alpha, beta, residuals, r2, adf_t = res
+        return (float(alpha), float(beta), list(residuals), float(r2), float(adf_t))
+    return _ols_cointegration_spread_python(y, x)
+
+
+def _rolling_factor_regression_python(
+    port_returns: Sequence[float],
+    factor_returns: Sequence[float],
+    window: int,
+) -> Tuple[List[float], List[float], List[float]]:
+    import math
+
+    if len(port_returns) != len(factor_returns):
+        raise ValueError(
+            f"port_returns length ({len(port_returns)}) does not match factor_returns length ({len(factor_returns)})"
+        )
+    if window < 2:
+        raise ValueError(f"window must be >= 2, got {window}")
+    n = len(port_returns)
+    if n == 0:
+        return ([], [], [])
+
+    yf = [float(v) for v in port_returns]
+    xf = [float(v) for v in factor_returns]
+    nan = float("nan")
+    alphas: List[float] = []
+    betas: List[float] = []
+    r_squareds: List[float] = []
+
+    for i in range(n):
+        if i + 1 < window:
+            alphas.append(nan)
+            betas.append(nan)
+            r_squareds.append(nan)
+            continue
+        start = i + 1 - window
+        y_win = yf[start : i + 1]
+        x_win = xf[start : i + 1]
+        if not (all(math.isfinite(v) for v in y_win) and all(math.isfinite(v) for v in x_win)):
+            alphas.append(nan)
+            betas.append(nan)
+            r_squareds.append(nan)
+            continue
+        if not (max(x_win) > min(x_win)):
+            alphas.append(nan)
+            betas.append(nan)
+            r_squareds.append(nan)
+            continue
+        mean_x = sum(x_win) / window
+        mean_y = sum(y_win) / window
+        s_xx = 0.0
+        s_xy = 0.0
+        s_yy = 0.0
+        for yi, xi in zip(y_win, x_win):
+            dx = xi - mean_x
+            dy = yi - mean_y
+            s_xx += dx * dx
+            s_xy += dx * dy
+            s_yy += dy * dy
+        if not (math.isfinite(s_xx) and math.isfinite(s_xy) and math.isfinite(s_yy)) or s_xx <= _COINT_VAR_EPS:
+            alphas.append(nan)
+            betas.append(nan)
+            r_squareds.append(nan)
+            continue
+        beta = s_xy / s_xx
+        alpha = mean_y - beta * mean_x
+        if not (math.isfinite(beta) and math.isfinite(alpha)):
+            alphas.append(nan)
+            betas.append(nan)
+            r_squareds.append(nan)
+            continue
+        ss_res = sum((yi - (alpha + beta * xi)) ** 2 for yi, xi in zip(y_win, x_win))
+        r2 = max(0.0, min(1.0, 1.0 - ss_res / s_yy)) if s_yy > _COINT_VAR_EPS else 0.0
+        alphas.append(alpha)
+        betas.append(beta)
+        r_squareds.append(r2)
+
+    return (alphas, betas, r_squareds)
+
+
+def rolling_factor_regression(
+    port_returns: Sequence[float],
+    factor_returns: Sequence[float],
+    window: int,
+    *,
+    force_python: bool = False,
+) -> Tuple[List[float], List[float], List[float]]:
+    """Compute rolling OLS `(alphas, betas, r_squareds)` with NaN for warm-up/degenerate windows."""
+    if len(port_returns) != len(factor_returns):
+        raise ValueError(
+            f"port_returns length ({len(port_returns)}) does not match factor_returns length ({len(factor_returns)})"
+        )
+    if int(window) < 2:
+        raise ValueError(f"window must be >= 2, got {window}")
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "rolling_factor_regression")
+    ):
+        a, b, r2 = _rust_core.rolling_factor_regression(
+            [float(v) for v in port_returns],
+            [float(v) for v in factor_returns],
+            int(window),
+        )
+        return (list(a), list(b), list(r2))
+    return _rolling_factor_regression_python(port_returns, factor_returns, int(window))
+
+
+# ---------------------------------------------------------------------------
+# 9. Portfolio Optimization & Correlated Monte Carlo Stress kernels
+# ---------------------------------------------------------------------------
+
+def _as_2d_float_lists(matrix: Any, name: str) -> List[List[float]]:
+    if isinstance(matrix, np.ndarray):
+        if matrix.ndim != 2:
+            raise ValueError(f"{name} must be 2D, got {matrix.ndim}D")
+        return [[float(v) for v in row] for row in matrix.tolist()]
+    return [[float(v) for v in row] for row in matrix]
+
+
+def _hrp_cluster_variance_py(cov: List[List[float]], items: List[int]) -> float:
+    k = len(items)
+    if k == 0:
+        return 0.0
+    if k == 1:
+        return max(cov[items[0]][items[0]], 0.0)
+    inv_var = [1.0 / max(cov[idx][idx], 1.0e-12) for idx in items]
+    inv_sum = sum(inv_var)
+    ivp = [v / inv_sum for v in inv_var] if inv_sum > 0.0 else [1.0 / k] * k
+    quad = 0.0
+    for a, ia in enumerate(items):
+        wa = ivp[a]
+        for b, ib in enumerate(items):
+            quad += wa * cov[ia][ib] * ivp[b]
+    return max(quad, 0.0)
+
+
+def _hrp_weights_python(cov_matrix: List[List[float]]) -> List[float]:
+    import math
+
+    n = len(cov_matrix)
+    if n == 0:
+        return []
+    for i, row in enumerate(cov_matrix):
+        if len(row) != n:
+            raise ValueError(f"cov_matrix must be square ({n}x{n}), row {i} has length {len(row)}")
+        for j, v in enumerate(row):
+            if not math.isfinite(v):
+                raise ValueError(f"cov_matrix[{i}][{j}] is non-finite")
+
+    cov = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        if cov_matrix[i][i] < -1.0e-12:
+            raise ValueError(f"cov_matrix diagonal [{i}][{i}] must be non-negative, got {cov_matrix[i][i]}")
+        cov[i][i] = max(cov_matrix[i][i], 0.0)
+        for j in range(i + 1, n):
+            sym = 0.5 * (cov_matrix[i][j] + cov_matrix[j][i])
+            cov[i][j] = sym
+            cov[j][i] = sym
+
+    if n == 1:
+        return [1.0]
+
+    stds = [math.sqrt(cov[i][i]) for i in range(n)]
+    total_clusters = 2 * n - 1
+    dist = [[0.0] * total_clusters for _ in range(total_clusters)]
+    for i in range(n):
+        for j in range(i + 1, n):
+            if stds[i] > 1.0e-15 and stds[j] > 1.0e-15:
+                corr = max(-1.0, min(1.0, cov[i][j] / (stds[i] * stds[j])))
+            else:
+                corr = 0.0
+            d = math.sqrt(max(0.5 * (1.0 - corr), 0.0))
+            dist[i][j] = d
+            dist[j][i] = d
+
+    active = [i < n for i in range(total_clusters)]
+    children: List[Optional[Tuple[int, int]]] = [None] * total_clusters
+    for step in range(n - 1):
+        best_d = float("inf")
+        best_a = 0
+        best_b = 0
+        limit = n + step
+        for a in range(limit):
+            if not active[a]:
+                continue
+            for b in range(a + 1, limit):
+                if not active[b]:
+                    continue
+                if dist[a][b] < best_d:
+                    best_d = dist[a][b]
+                    best_a = a
+                    best_b = b
+        new_id = n + step
+        children[new_id] = (best_a, best_b)
+        active[best_a] = False
+        active[best_b] = False
+        active[new_id] = True
+        for k in range(new_id):
+            if active[k]:
+                d = min(dist[best_a][k], dist[best_b][k])
+                dist[new_id][k] = d
+                dist[k][new_id] = d
+
+    order: List[int] = []
+    stack = [total_clusters - 1]
+    while stack:
+        node = stack.pop()
+        ch = children[node]
+        if ch is not None:
+            stack.append(ch[1])
+            stack.append(ch[0])
+        else:
+            order.append(node)
+
+    weights = [1.0] * n
+    clusters: List[List[int]] = [order]
+    while clusters:
+        next_clusters: List[List[int]] = []
+        for cluster in clusters:
+            if len(cluster) <= 1:
+                continue
+            mid = len(cluster) // 2
+            left = cluster[:mid]
+            right = cluster[mid:]
+            v_left = _hrp_cluster_variance_py(cov, left)
+            v_right = _hrp_cluster_variance_py(cov, right)
+            denom = v_left + v_right
+            alpha = max(0.0, min(1.0, 1.0 - v_left / denom)) if (denom > 1.0e-18 and math.isfinite(denom)) else 0.5
+            for idx in left:
+                weights[idx] *= alpha
+            for idx in right:
+                weights[idx] *= 1.0 - alpha
+            if len(left) > 1:
+                next_clusters.append(left)
+            if len(right) > 1:
+                next_clusters.append(right)
+        clusters = next_clusters
+
+    sum_w = sum(max(w, 0.0) for w in weights)
+    if sum_w > 0.0 and math.isfinite(sum_w):
+        return [max(w, 0.0) / sum_w for w in weights]
+    return [1.0 / n] * n
+
+
+def hrp_weights(
+    cov_matrix: np.ndarray | Sequence[Sequence[float]],
+    *,
+    force_python: bool = False,
+) -> List[float]:
+    """Compute Hierarchical Risk Parity (HRP) weights summing to 1.0."""
+    mat = _as_2d_float_lists(cov_matrix, "cov_matrix")
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "hrp_weights")
+    ):
+        return list(_rust_core.hrp_weights(mat))
+    return _hrp_weights_python(mat)
+
+
+def _project_capped_simplex_py(v: List[float], cap: float) -> List[float]:
+    n = len(v)
+    if n == 0:
+        return []
+    if n == 1:
+        return [1.0]
+    lo = min(v) - cap - 1.0
+    hi = max(v) + 1.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        s = sum(max(0.0, min(cap, x - mid)) for x in v)
+        if s > 1.0:
+            lo = mid
+        else:
+            hi = mid
+        if (hi - lo) <= 1.0e-15 * (1.0 + abs(lo) + abs(hi)):
+            break
+    tau = 0.5 * (lo + hi)
+    w = [max(0.0, min(cap, x - tau)) for x in v]
+    s = sum(w)
+    if abs(s - 1.0) > 1.0e-12 and s > 0.0:
+        w = [wi / s for wi in w]
+    return w
+
+
+def _cvar_and_subgrad_py(
+    returns_matrix: List[List[float]],
+    w: List[float],
+    confidence: float,
+) -> Tuple[float, List[float]]:
+    import math
+
+    t_len = len(returns_matrix)
+    n = len(w)
+    losses = [(-sum(row[j] * w[j] for j in range(n)), t) for t, row in enumerate(returns_matrix)]
+    losses.sort(key=lambda item: (-item[0], item[1]))
+    q = (1.0 - confidence) * t_len
+    grad = [0.0] * n
+    if q <= 1.0:
+        worst_loss, idx = losses[0]
+        return (worst_loss, [-returns_matrix[idx][j] for j in range(n)])
+    m = min(int(math.floor(q)), t_len)
+    frac = max(q - m, 0.0)
+    cvar_sum = 0.0
+    for k in range(m):
+        loss, idx = losses[k]
+        cvar_sum += loss
+        row = returns_matrix[idx]
+        for j in range(n):
+            grad[j] -= row[j]
+    if m < t_len and frac > 0.0:
+        loss, idx = losses[m]
+        cvar_sum += frac * loss
+        row = returns_matrix[idx]
+        for j in range(n):
+            grad[j] -= frac * row[j]
+    inv_q = 1.0 / q
+    return (cvar_sum * inv_q, [g * inv_q for g in grad])
+
+
+def _min_cvar_weights_python(
+    returns_matrix: List[List[float]],
+    confidence: float,
+    max_weight: float,
+    n_iters: int,
+) -> List[float]:
+    import math
+
+    if not returns_matrix:
+        raise ValueError("returns_matrix must be non-empty")
+    n = len(returns_matrix[0])
+    if n == 0:
+        raise ValueError("returns_matrix must have at least 1 asset column")
+    for t, row in enumerate(returns_matrix):
+        if len(row) != n:
+            raise ValueError(f"returns_matrix row {t} has length {len(row)}, expected {n}")
+        for j, v in enumerate(row):
+            if not math.isfinite(v):
+                raise ValueError(f"returns_matrix[{t}][{j}] is non-finite")
+    if not math.isfinite(confidence) or confidence <= 0.0 or confidence >= 1.0:
+        raise ValueError(f"confidence must be finite and strictly in (0, 1), got {confidence}")
+    if not math.isfinite(max_weight) or max_weight <= 0.0:
+        raise ValueError(f"max_weight must be finite and > 0, got {max_weight}")
+    cap = min(max_weight, 1.0)
+    if cap * n < 1.0 - 1.0e-12:
+        raise ValueError(f"infeasible capped simplex: n_assets ({n}) * max_weight ({cap}) < 1.0")
+    if n == 1:
+        return [1.0]
+
+    w = [1.0 / n] * n
+    if n_iters == 0:
+        return w
+
+    best_cvar, grad = _cvar_and_subgrad_py(returns_matrix, w, confidence)
+    best_w = list(w)
+    for it in range(n_iters):
+        g_norm = math.sqrt(sum(g * g for g in grad))
+        if g_norm > 1.0e-15 and math.isfinite(g_norm):
+            step = 0.5 / math.sqrt(it + 1.0)
+            scale = step / g_norm
+            cand = [wi - scale * gi for wi, gi in zip(w, grad)]
+            w = _project_capped_simplex_py(cand, cap)
+        cvar_val, next_grad = _cvar_and_subgrad_py(returns_matrix, w, confidence)
+        if math.isfinite(cvar_val) and cvar_val < best_cvar:
+            best_cvar = cvar_val
+            best_w = list(w)
+        grad = next_grad
+    return best_w
+
+
+def min_cvar_weights(
+    returns_matrix: np.ndarray | Sequence[Sequence[float]],
+    confidence: float = 0.95,
+    max_weight: float = 1.0,
+    n_iters: int = 200,
+    *,
+    force_python: bool = False,
+) -> List[float]:
+    """Optimize Rockafellar-Uryasev Min-CVaR weights on the capped simplex."""
+    mat = _as_2d_float_lists(returns_matrix, "returns_matrix")
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "min_cvar_weights")
+    ):
+        return list(_rust_core.min_cvar_weights(mat, float(confidence), float(max_weight), int(n_iters)))
+    return _min_cvar_weights_python(mat, float(confidence), float(max_weight), int(n_iters))
+
+
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+
+
+def _splitmix64_next_py(state: int) -> Tuple[int, int]:
+    state = (state + 0x9E3779B97F4A7C15) & _MASK64
+    z = state
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return state, (z ^ (z >> 31)) & _MASK64
+
+
+def _cholesky_psd_safe_py(cov: List[List[float]]) -> List[List[float]]:
+    import math
+
+    n = len(cov)
+    max_diag = max([1.0] + [abs(cov[i][i]) for i in range(n)])
+    for jit_rel in (0.0, 1.0e-12, 1.0e-10, 1.0e-8, 1.0e-6, 1.0e-5, 1.0e-4, 1.0e-3):
+        jitter = jit_rel * max_diag
+        chol = [[0.0] * n for _ in range(n)]
+        ok = True
+        for i in range(n):
+            for j in range(i + 1):
+                s = cov[i][j] + (jitter if i == j else 0.0)
+                for k in range(j):
+                    s -= chol[i][k] * chol[j][k]
+                if i == j:
+                    if s > 0.0 and math.isfinite(s):
+                        chol[i][j] = math.sqrt(s)
+                    elif s >= -1.0e-15 * max_diag and jit_rel > 0.0:
+                        chol[i][j] = 0.0
+                    else:
+                        ok = False
+                        break
+                elif chol[j][j] > 0.0:
+                    chol[i][j] = s / chol[j][j]
+                else:
+                    chol[i][j] = 0.0
+            if not ok:
+                break
+        if ok:
+            return chol
+    raise ValueError("cov_matrix is not positive semi-definite")
+
+
+def _linear_quantile_py(sorted_vals: List[float], q: float) -> float:
+    import math
+
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return sorted_vals[0]
+    pos = max(0.0, min(1.0, q)) * (n - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    frac = pos - lo
+    return sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac
+
+
+def _monte_carlo_stress_paths_python(
+    weights: Sequence[float],
+    mean_returns: Sequence[float],
+    cov_matrix: List[List[float]],
+    n_paths: int,
+    horizon_days: int,
+    seed: int,
+) -> Tuple[float, float, float, float, float, float]:
+    import math
+
+    wf = [float(v) for v in weights]
+    mf = [float(v) for v in mean_returns]
+    n = len(wf)
+    if n == 0:
+        raise ValueError("weights must be non-empty")
+    if len(mf) != n:
+        raise ValueError(f"mean_returns length ({len(mf)}) does not match weights length ({n})")
+    if len(cov_matrix) != n or any(len(r) != n for r in cov_matrix):
+        raise ValueError(f"cov_matrix must be square ({n}x{n})")
+    if not (
+        all(math.isfinite(v) for v in wf)
+        and all(math.isfinite(v) for v in mf)
+        and all(math.isfinite(v) for row in cov_matrix for v in row)
+    ):
+        raise ValueError("weights, mean_returns, and cov_matrix must all be finite")
+    if n_paths <= 0:
+        raise ValueError("n_paths must be >= 1")
+    if horizon_days == 0:
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    cov = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        if cov_matrix[i][i] < -1.0e-12:
+            raise ValueError(f"cov_matrix diagonal [{i}][{i}] must be non-negative, got {cov_matrix[i][i]}")
+        cov[i][i] = max(cov_matrix[i][i], 0.0)
+        for j in range(i + 1, n):
+            sym = 0.5 * (cov_matrix[i][j] + cov_matrix[j][i])
+            cov[i][j] = sym
+            cov[j][i] = sym
+
+    chol = _cholesky_psd_safe_py(cov)
+    h_f = float(horizon_days)
+    sqrt_h = math.sqrt(h_f)
+    drifts = [(mf[i] - 0.5 * cov[i][i]) * h_f for i in range(n)]
+    inv_2_53 = 1.0 / float(1 << 53)
+    two_pi = 2.0 * math.pi
+    seed_u64 = int(seed) & _MASK64
+
+    terminal_returns: List[float] = []
+    for p in range(n_paths):
+        rng = (seed_u64 + ((p * 0x9E3779B97F4A7C15) & _MASK64)) & _MASK64
+        z = [0.0] * n
+        k = 0
+        while k < n:
+            rng, b1 = _splitmix64_next_py(rng)
+            rng, b2 = _splitmix64_next_py(rng)
+            u1 = ((b1 >> 11) + 0.5) * inv_2_53
+            u2 = ((b2 >> 11) + 0.5) * inv_2_53
+            r = math.sqrt(-2.0 * math.log(u1))
+            theta = two_pi * u2
+            z[k] = r * math.cos(theta)
+            if k + 1 < n:
+                z[k + 1] = r * math.sin(theta)
+            k += 2
+
+        port_ret = 0.0
+        for i in range(n):
+            shock = sum(chol[i][j] * z[j] for j in range(i + 1))
+            asset_ret = math.exp(drifts[i] + sqrt_h * shock) - 1.0
+            port_ret += wf[i] * asset_ret
+        terminal_returns.append(port_ret)
+
+    terminal_returns.sort()
+    p5 = _linear_quantile_py(terminal_returns, 0.05)
+    p25 = _linear_quantile_py(terminal_returns, 0.25)
+    p50 = _linear_quantile_py(terminal_returns, 0.50)
+    p75 = _linear_quantile_py(terminal_returns, 0.75)
+    p95 = _linear_quantile_py(terminal_returns, 0.95)
+
+    tail = [r for r in terminal_returns if r <= p5]
+    es95 = (sum(tail) / len(tail)) if tail else p5
+    return (p5, p25, p50, p75, p95, es95)
+
+
+def monte_carlo_stress_paths(
+    weights: Sequence[float],
+    mean_returns: Sequence[float],
+    cov_matrix: np.ndarray | Sequence[Sequence[float]],
+    n_paths: int = 5000,
+    horizon_days: int = 21,
+    seed: int = 42,
+    *,
+    force_python: bool = False,
+) -> Tuple[float, float, float, float, float, float]:
+    """Simulate correlated multi-asset GBM terminal return `(p5, p25, p50, p75, p95, es95)`."""
+    mat = _as_2d_float_lists(cov_matrix, "cov_matrix")
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "monte_carlo_stress_paths")
+    ):
+        res = _rust_core.monte_carlo_stress_paths(
+            [float(v) for v in weights],
+            [float(v) for v in mean_returns],
+            mat,
+            int(n_paths),
+            int(horizon_days),
+            int(seed) & _MASK64,
+        )
+        return tuple(float(v) for v in res)  # type: ignore[return-value]
+    return _monte_carlo_stress_paths_python(weights, mean_returns, mat, int(n_paths), int(horizon_days), int(seed))

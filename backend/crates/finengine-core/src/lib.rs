@@ -1,6 +1,8 @@
 //! Pure-math, zero-I/O, rayon-parallel compute kernels for FinEngine.
 
+pub mod coint_factors;
 pub mod options;
+pub mod portfolio_opt;
 pub mod risk;
 pub mod tax;
 
@@ -1044,6 +1046,13 @@ fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(risk::stress_test_portfolio, m)?)?;
     // Indian FIFO Tax-Lot & Section 112A kernel
     m.add_function(wrap_pyfunction!(tax::fifo_indian_tax_lots, m)?)?;
+    // Cointegration & rolling factor kernels
+    m.add_function(wrap_pyfunction!(coint_factors::ols_cointegration_spread, m)?)?;
+    m.add_function(wrap_pyfunction!(coint_factors::rolling_factor_regression, m)?)?;
+    // Portfolio optimization & correlated Monte Carlo stress kernels
+    m.add_function(wrap_pyfunction!(portfolio_opt::hrp_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(portfolio_opt::min_cvar_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(portfolio_opt::monte_carlo_stress_paths, m)?)?;
     Ok(())
 }
 
