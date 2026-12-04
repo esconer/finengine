@@ -1,3 +1,4 @@
+import math
 """
 Screener Service for Indian Equities.
 Provides institutional strategies: Coffee Can, Magic Formula, Debt-Free Compounders,
@@ -286,8 +287,10 @@ class ScreenerService:
                 try:
                     info = bf.Ticker(r.get("symbol", "")).info or {}
                     de = info.get("debtToEquity")
-                    if de is not None and float(de) <= DEBT_FREE_MAX_DE_RATIO:
-                        kept.append(r)
+                    if de is not None:
+                        de_val = float(de)
+                        if math.isfinite(de_val) and 0.0 <= de_val <= DEBT_FREE_MAX_DE_RATIO:
+                            kept.append(r)
                 except Exception:
                     continue
             return kept

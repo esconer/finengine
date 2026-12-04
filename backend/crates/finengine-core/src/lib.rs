@@ -504,10 +504,12 @@ fn bivariate_tail_dependence_matrix(
                     }
                 }
 
-                // 3. Marginal Student-t degrees of freedom (`nu` clipped to [2.1, 30.0])
+                // 3. Marginal Student-t degrees of freedom (clip each marginal to [2.1, 30.0] before averaging)
                 let nu: Option<f64> = match (marginal_dfs[i], marginal_dfs[j]) {
                     (Some(df_a), Some(df_b)) if df_a.is_finite() && df_b.is_finite() => {
-                        let avg = 0.5 * (df_a + df_b);
+                        let ca = df_a.clamp(2.1, 30.0);
+                        let cb = df_b.clamp(2.1, 30.0);
+                        let avg = 0.5 * (ca + cb);
                         if avg.is_finite() {
                             Some(avg.clamp(2.1, 30.0))
                         } else {
@@ -522,9 +524,9 @@ fn bivariate_tail_dependence_matrix(
                 let (lambda_l, unmeasurable_reason): (Option<f64>, Option<String>) =
                     if let Some(r) = rho {
                         if let Some(df) = nu {
-                            let lam = if r <= -0.999 {
+                            let lam = if r <= -1.0 {
                                 0.0
-                            } else if r >= 0.999 {
+                            } else if r >= 1.0 {
                                 1.0
                             } else {
                                 let v = df + 1.0;
@@ -621,36 +623,60 @@ fn compute_xirr(amounts: Vec<f64>, day_offsets: Vec<f64>) -> PyResult<Option<f64
         return Ok(None);
     }
 
+    // Aggregate cash flows sharing the exact same day_offset before sign/date/scale checks
+    // so offsetting same-day flows cannot produce fabricated XIRR on zero-net or sign-invariant schedules.
+    let mut pairs: Vec<(f64, f64)> = amounts
+        .iter()
+        .zip(day_offsets.iter())
+        .filter(|(&cf, _)| cf != 0.0)
+        .map(|(&cf, &day)| (day, cf))
+        .collect();
+    if pairs.len() < 2 {
+        return Ok(None);
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut nz_amounts = Vec::with_capacity(pairs.len());
+    let mut nz_days = Vec::with_capacity(pairs.len());
+    let mut idx = 0usize;
+    while idx < pairs.len() {
+        let day = pairs[idx].0;
+        let mut net_cf = 0.0_f64;
+        let mut gross_abs = 0.0_f64;
+        while idx < pairs.len() && pairs[idx].0 == day {
+            net_cf += pairs[idx].1;
+            gross_abs += pairs[idx].1.abs();
+            idx += 1;
+        }
+        if net_cf.abs() > 1.0e-12 * gross_abs.max(1.0) {
+            nz_days.push(day);
+            nz_amounts.push(net_cf);
+        }
+    }
+
     let mut has_pos = false;
     let mut has_neg = false;
     let mut min_day = f64::INFINITY;
     let mut max_day = f64::NEG_INFINITY;
     let mut scale = 0.0_f64;
 
-    let mut nz_amounts = Vec::with_capacity(amounts.len());
-    let mut nz_days = Vec::with_capacity(day_offsets.len());
-
-    for (&cf, &day) in amounts.iter().zip(day_offsets.iter()) {
-        if cf != 0.0 {
-            if cf > 0.0 {
-                has_pos = true;
-            } else {
-                has_neg = true;
-            }
-            if day < min_day {
-                min_day = day;
-            }
-            if day > max_day {
-                max_day = day;
-            }
-            scale += cf.abs();
-            nz_amounts.push(cf);
-            nz_days.push(day);
+    for (&cf, &day) in nz_amounts.iter().zip(nz_days.iter()) {
+        if cf > 0.0 {
+            has_pos = true;
+        } else {
+            has_neg = true;
         }
+        if day < min_day {
+            min_day = day;
+        }
+        if day > max_day {
+            max_day = day;
+        }
+        scale += cf.abs();
     }
 
-    // Honest refusal: same-sign cash flows or < 2 distinct dates
-    if !has_pos || !has_neg || !(max_day > min_day) || scale <= 0.0 {
+    // Honest refusal: same-sign net cash flows or < 2 distinct netted dates
+    if nz_amounts.len() < 2 || !has_pos || !has_neg || !(max_day > min_day) || scale <= 0.0 {
         return Ok(None);
     }
 

@@ -341,11 +341,11 @@ class VolatilityService:
 
             # Average daily variance over the forecast horizon
             mean_daily_variance = float(np.mean(var_steps))
-            # Rescale back and annualize: sqrt(mean_daily_variance * 252) / 100
-            ann_vol = float(np.sqrt(max(0.0, mean_daily_variance * 252.0)) / 100.0)
+            # Rescale back from 100x return units and apply caller's annualization_factor
+            ann_vol = float((np.sqrt(max(0.0, mean_daily_variance)) / 100.0) * annualization_factor)
 
             params = {
-                "omega": float(res.params.get("omega", 0.0)),
+                "omega": float(res.params.get("omega", 0.0)) / (100.0 ** 2),
                 "alpha": float(res.params.get("alpha[1]", 0.0)),
                 "beta": float(res.params.get("beta[1]", 0.0)),
                 "persistence": float(res.params.get("alpha[1]", 0.0) + res.params.get("beta[1]", 0.0)),

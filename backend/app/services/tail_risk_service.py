@@ -346,6 +346,8 @@ class TailRiskService:
                 if not np.isfinite(shape) or not np.isfinite(scale) or scale <= 0.0 or shape >= 1.0:
                     return float("nan"), float("nan")
                 ratio = (n_total / n_u) * alpha
+                if ratio >= 1.0:
+                    return float("nan"), float("nan")
                 if abs(shape) > 1e-6:
                     var_loss = threshold_u + (scale / shape) * (ratio ** (-shape) - 1.0)
                 else:
@@ -465,10 +467,14 @@ class TailRiskService:
             "confidence_level": round(confidence_level, 4),
             **neutral,
             "evt_pot_var_unconstrained": (
-                round(-float(raw_var_loss), 6) if raw_var_loss is not None else None
+                round(-float(raw_var_loss), 6)
+                if raw_var_loss is not None and np.isfinite(raw_var_loss)
+                else None
             ),
             "evt_pot_es_unconstrained": (
-                round(-float(raw_es_loss), 6) if raw_es_loss is not None else None
+                round(-float(raw_es_loss), 6)
+                if raw_es_loss is not None and np.isfinite(raw_es_loss)
+                else None
             ),
             "threshold_u": round(float(threshold_u), 6),
             # Headline shape is the raw MLE fit, never the clipped stability
@@ -641,12 +647,30 @@ class TailRiskService:
         # Degrees of freedom: caller-cached marginal fits, else fit here.
         nu: Optional[float]
         if marginal_df_a is not None and marginal_df_b is not None:
-            nu = float(np.clip((marginal_df_a + marginal_df_b) / 2.0, 2.1, 30.0))
+            if np.isfinite(marginal_df_a) and np.isfinite(marginal_df_b):
+                nu = float(
+                    0.5
+                    * (
+                        float(np.clip(marginal_df_a, 2.1, 30.0))
+                        + float(np.clip(marginal_df_b, 2.1, 30.0))
+                    )
+                )
+            else:
+                nu = None
         else:
             try:
                 df_a, _, _ = stats.t.fit(r_a)
                 df_b, _, _ = stats.t.fit(r_b)
-                nu = float(np.clip((df_a + df_b) / 2.0, 2.1, 30.0))
+                if np.isfinite(df_a) and np.isfinite(df_b):
+                    nu = float(
+                        0.5
+                        * (
+                            float(np.clip(df_a, 2.1, 30.0))
+                            + float(np.clip(df_b, 2.1, 30.0))
+                        )
+                    )
+                else:
+                    nu = None
             except Exception:
                 # No substitution. nu = 4.0 sat inside the [2.1, 30.0] clip the
                 # successful path is clamped to, so it cleared every downstream
@@ -668,10 +692,10 @@ class TailRiskService:
         elif nu is None:
             lambda_l = None
             unmeasurable_reason = TAIL_DEPENDENCE_T_FIT_FAILED
-        elif rho <= -0.999:
+        elif rho <= -1.0:
             lambda_l = 0.0
             unmeasurable_reason = None
-        elif rho >= 0.999:
+        elif rho >= 1.0:
             lambda_l = 1.0
             unmeasurable_reason = None
         else:

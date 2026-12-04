@@ -346,8 +346,17 @@ async def replay_fifo_for_ticker(db: AsyncSession, ticker: str) -> List[TaxLot]:
                 realized_gross = (float(txn.price) - float(lot.unit_cost)) * qty_taken
                 realized_net = realized_gross - allocated_fees
 
-                holding_days = max(0, (txn.trade_date.date() - lot.acquired_date.date()).days)
-                term_class = "STCG" if holding_days <= 365 else "LTCG"
+                acq_d = lot.acquired_date.date()
+                disp_d = txn.trade_date.date()
+                holding_days = max(0, (disp_d - acq_d).days)
+                # Indian Income-tax Act Sec 2(42A): listed equity is LTCG only if held
+                # strictly MORE than 12 calendar months (handles leap years accurately).
+                try:
+                    anniversary = acq_d.replace(year=acq_d.year + 1)
+                except ValueError:
+                    # Feb 29 -> Feb 28 in non-leap year
+                    anniversary = date(acq_d.year + 1, 2, 28)
+                term_class = "LTCG" if disp_d > anniversary else "STCG"
 
                 disposal = RealizedLotDisposal(
                     sell_transaction_id=txn.id,
@@ -739,6 +748,7 @@ def _solve_xirr_rate(dated_flows: Sequence[Tuple[date, float]]) -> Optional[floa
         1000.0,
     ]
     bracket: Optional[Tuple[float, float, float, float]] = None
+    best_dist = float("inf")
     prev_r = grid[0]
     prev_f = _xnpv(prev_r, flows)
     for curr_r in grid[1:]:
@@ -748,9 +758,11 @@ def _solve_xirr_rate(dated_flows: Sequence[Tuple[date, float]]) -> Optional[floa
                 return prev_r
             if abs(curr_f) <= _XIRR_TOL * scale:
                 return curr_r
-            if prev_f * curr_f < 0.0:
-                bracket = (prev_r, curr_r, prev_f, curr_f)
-                break
+            if (prev_f > 0.0) != (curr_f > 0.0):
+                dist = abs(0.5 * (prev_r + curr_r))
+                if dist < best_dist:
+                    best_dist = dist
+                    bracket = (prev_r, curr_r, prev_f, curr_f)
         prev_r, prev_f = curr_r, curr_f
 
     if bracket is None:
@@ -817,11 +829,15 @@ async def compute_portfolio_xirr(
     whenever inputs are non-finite/negative, fewer than 2 distinct dated cash flows exist,
     all cash flows share a single sign, or root-finding fails to converge.
     """
-    as_of_dt = (
-        _normalize_trade_date(as_of)
-        if as_of is not None
-        else datetime.now(timezone.utc).replace(tzinfo=None)
-    )
+    if as_of is None:
+        as_of_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+    elif isinstance(as_of, date) and not isinstance(as_of, datetime):
+        as_of_dt = datetime(as_of.year, as_of.month, as_of.day, 23, 59, 59, 999999)
+    elif isinstance(as_of, str) and "T" not in as_of and " " not in as_of.strip():
+        parsed_d = _normalize_trade_date(as_of).date()
+        as_of_dt = datetime(parsed_d.year, parsed_d.month, parsed_d.day, 23, 59, 59, 999999)
+    else:
+        as_of_dt = _normalize_trade_date(as_of)
     as_of_date = as_of_dt.date()
 
     try:
@@ -855,6 +871,20 @@ async def compute_portfolio_xirr(
     by_date: Dict[date, float] = defaultdict(float)
     total_invested = 0.0
     total_returned = 0.0
+
+    currencies_seen = {str(t.currency or "INR").upper() for t in txns}
+    if len(currencies_seen) > 1:
+        missing_fx = [
+            t.ticker for t in txns
+            if str(t.currency or "INR").upper() != "INR" and t.fx_rate_to_base is None
+        ]
+        if missing_fx:
+            return {
+                "xirr": None,
+                "status": "unavailable",
+                "reason": "Mixed-currency transactions require explicit fx_rate_to_base for non-INR legs",
+                "as_of": as_of_date.isoformat(),
+            }
 
     for txn in txns:
         cf = _transaction_cash_flow(txn)

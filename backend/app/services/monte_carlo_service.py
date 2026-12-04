@@ -156,8 +156,20 @@ def _simulate_student_t(
     df_fit = float(max(df_, 2.1))  # variance undefined at df <= 2
     innov = student_t.rvs(df_fit, loc=loc_, scale=scale_,
                           size=(num_paths, steps), random_state=rng)
+    from scipy import special as _sp_special
+
     analytic_std = scale_ * np.sqrt(df_fit / (df_fit - 2.0))
-    z = np.clip((innov - loc_) / analytic_std, -8.0, 8.0)
+    clip_bound = 8.0
+    z = np.clip((innov - loc_) / analytic_std, -clip_bound, clip_bound)
+    # Exact analytical variance of winsorized standardized t_df variable so Var(z) == 1.0
+    a_t = clip_bound * np.sqrt(df_fit / (df_fit - 2.0))
+    win_var = (
+        1.0
+        - float(_sp_special.betainc(0.5 * (df_fit - 2.0), 1.5, df_fit / (df_fit + a_t * a_t)))
+        + 2.0 * (clip_bound ** 2) * float(student_t.sf(a_t, df_fit))
+    )
+    if np.isfinite(win_var) and win_var > 0.0:
+        z = z / np.sqrt(win_var)
     daily_sim = daily_returns.mean() + daily_returns.std(ddof=1) * z
     daily_sim = np.clip(daily_sim, -0.95, None)
     log_paths = np.cumsum(np.log1p(daily_sim), axis=1)

@@ -183,7 +183,7 @@ async def test_full_three_repo_e2e_accuracy(tmp_path: Path) -> None:
             assert r_mfd.status_code == 200
             mfd = r_mfd.json()
             assert mfd["data_status"] == "available"
-            assert mfd["return_1y_pct"] is not None and mfd["return_1y_pct"] > 0
+            assert mfd["return_1y_pct"] is None  # only 25 sessions (< 1Y) -> must not fabricate 1Y return
             assert mfd["annualized_vol_pct"] is not None and mfd["annualized_vol_pct"] > 0
             assert mfd["max_drawdown_pct"] is not None and mfd["max_drawdown_pct"] <= 0
             assert len(mfd["history"]) >= 20

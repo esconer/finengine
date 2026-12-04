@@ -2259,10 +2259,10 @@ def market_model_witness(periods: int = 252) -> Dict[str, Any]:
         # column is actually solving, assembled rather than assumed.
         design = np.empty((rows, 2), dtype=float)
         design[:, 0] = 1.0
-        design[:, 1] = values[:, 0, 1]
         slopes = np.empty(draws, dtype=float)
         intercepts = np.empty(draws, dtype=float)
         for draw in range(draws):
+            design[:, 1] = values[:, draw, 1]
             solution, *_ = np.linalg.lstsq(design, values[:, draw, 0], rcond=None)
             slopes[draw] = float(solution[1])
             intercepts[draw] = float(solution[0])
@@ -2457,7 +2457,17 @@ def pairwise_average_correlation_statistics(
             variance_j = (
                 sum_sq_j - 2.0 * mean_j * sum_j + mean_j * mean_j * overlap
             )
-            correlations = covariance / np.sqrt(variance_i * variance_j)
+            # Guard against catastrophic cancellation on constant series where both
+            # variances evaluate to ~1e-34 roundoff of identical sign: require strictly
+            # positive individual variances exceeding floating-point noise floor.
+            eps_i = 1e-24 * np.maximum(sum_sq_i, 1.0)
+            eps_j = 1e-24 * np.maximum(sum_sq_j, 1.0)
+            valid_var = (variance_i > eps_i) & (variance_j > eps_j)
+            correlations = np.where(
+                valid_var,
+                np.clip(covariance / np.sqrt(np.where(valid_var, variance_i * variance_j, 1.0)), -1.0, 1.0),
+                np.nan,
+            )
             upper = correlations[:, upper_index[0], upper_index[1]]
             # pandas' own "not measurable": a pair with fewer than two shared
             # rows, or no variation, contributes nothing to the mean.
@@ -3902,9 +3912,14 @@ class AnalyticsEngine:
                 eq = 1.0 / len(returns.columns)
                 weights = {col: eq for col in returns.columns}
             else:
-                w_sum = sum(weights.values())
-                if w_sum > 0:
-                    weights = {k: v / w_sum for k, v in weights.items()}
+                clean_weights = {
+                    k: float(v)
+                    for k, v in weights.items()
+                    if k in returns.columns and v is not None and np.isfinite(float(v)) and float(v) > 0.0
+                }
+                w_sum = sum(clean_weights.values())
+                if w_sum > 0.0:
+                    weights = {k: v / w_sum for k, v in clean_weights.items()}
                 else:
                     eq = 1.0 / len(returns.columns)
                     weights = {col: eq for col in returns.columns}
@@ -4583,7 +4598,7 @@ class AnalyticsEngine:
                 weighted_impact += ticker_impact * weight
 
             portfolio_impact = round(weighted_impact, 4)
-            max_drawdown = round(portfolio_impact * STRESS_DRAWDOWN_UPLIFT, 4)
+            max_drawdown = round(min(0.0, portfolio_impact * STRESS_DRAWDOWN_UPLIFT), 4)
 
             # Who is in the unclassified bucket, what number was applied to all
             # of them, and what was measured about each.  The bucket's NAME says
@@ -5069,13 +5084,16 @@ class AnalyticsEngine:
                 np.fill_diagonal(current_corr_values, 1.0)
                 current_cov = current_corr_values * np.outer(current_vol_values, current_vol_values)
                 current_vec = np.asarray(current_weight_values, dtype=float)
+                w_norm = float(current_vec.sum())
+                if np.isfinite(w_norm) and w_norm > 0.0:
+                    current_vec = current_vec / w_norm
                 variance = float(current_vec @ current_cov @ current_vec)
-                if np.isfinite(variance):
-                    current_volatility = float(np.sqrt(max(0.0, variance)) * np.sqrt(252))
+                if np.isfinite(variance) and variance >= 0.0:
+                    current_volatility = float(np.sqrt(variance) * np.sqrt(252))
                 else:
                     current_volatility_reason = (
                         "the correlation quadratic form did not evaluate to a "
-                        "finite variance on the measured legs"
+                        "finite non-negative variance on the measured legs"
                     )
             # The same book measured on the sample covariance.  Published
             # because `current_volatility` above is a MODEL quantity
@@ -5911,7 +5929,7 @@ class AnalyticsEngine:
                 # re-decide, and widening it here would change published
                 # numbers on the >= 30-day path this branch never reaches.
                 annual_return = None
-                annual_volatility = float(returns.std() * np.sqrt(252)) if len(returns) > 1 else 0.0
+                annual_volatility = float(returns.std() * np.sqrt(252)) if len(returns) > 1 else None
                 sharpe_ratio = None
                 sortino_ratio = None
             else:
@@ -6071,9 +6089,13 @@ class AnalyticsEngine:
             if returns.empty:
                 return {}
             
+            if not _measures_dispersion(returns):
+                return {"skewness": None, "kurtosis": None}
+            skew_val = returns.skew()
+            kurt_val = returns.kurtosis()
             return {
-                "skewness": returns.skew(),
-                "kurtosis": returns.kurtosis()
+                "skewness": float(skew_val) if pd.notna(skew_val) and np.isfinite(float(skew_val)) else None,
+                "kurtosis": float(kurt_val) if pd.notna(kurt_val) and np.isfinite(float(kurt_val)) else None,
             }
         except Exception:
             return {}
@@ -6495,9 +6517,7 @@ class AnalyticsEngine:
             "cvar_to_var_ratio_fixed_by_construction": True,
             "var_clip_bounds": [TAIL_CLIP_LOW, float(var_clip_high)],
             "var_clipped_by_bounds": bool(
-                abs(var_forecast - float(np.clip(
-                    -return_space_vol * TAIL_Z_MULTIPLIER, TAIL_CLIP_LOW, var_clip_high
-                ))) > 1e-15
+                abs(var_forecast - float(-return_space_vol * TAIL_Z_MULTIPLIER)) > 1e-15
             ),
             "cvar_clip_bounds": [TAIL_CLIP_LOW, float(var_clip_high)],
             "volatility_forecast_units": "annualized",

@@ -128,8 +128,54 @@ def _compute_sync(df: pd.DataFrame, indicators: List[str]) -> pd.DataFrame:
     stock_df = wrap(df.copy())
     computed = {}
     for ind in indicators:
-        _ = stock_df[ind]  # attribute access triggers lazy calculation
-        computed[ind] = pd.to_numeric(stock_df[ind], errors="coerce").to_numpy()
+        if ind == "mfi":
+            # NaN-safe 14-period Money Flow Index (0-100) avoiding stockstats cumsum NaN poisoning
+            high = pd.to_numeric(df["High"], errors="coerce")
+            low = pd.to_numeric(df["Low"], errors="coerce")
+            close = pd.to_numeric(df["Close"], errors="coerce")
+            vol = pd.to_numeric(df["Volume"], errors="coerce")
+            tp = (high + low + close) / 3.0
+            rmf = tp * vol
+            tp_diff = tp.diff()
+            pos_mf = np.where((tp_diff > 0.0) & rmf.notna(), rmf, np.where(rmf.notna() & tp_diff.notna(), 0.0, np.nan))
+            neg_mf = np.where((tp_diff < 0.0) & rmf.notna(), rmf, np.where(rmf.notna() & tp_diff.notna(), 0.0, np.nan))
+            pos_sum = pd.Series(pos_mf, index=df.index).rolling(14, min_periods=14).sum()
+            neg_sum = pd.Series(neg_mf, index=df.index).rolling(14, min_periods=14).sum()
+            total_mf = pos_sum + neg_sum
+            mfi_vals = np.where(total_mf > 0.0, 100.0 * pos_sum / total_mf, np.nan)
+            computed[ind] = np.asarray(mfi_vals, dtype=float)
+        elif ind == "vwma":
+            # NaN-safe 14-period Volume-Weighted Moving Average using Typical Price with matched valid mask
+            high = pd.to_numeric(df["High"], errors="coerce")
+            low = pd.to_numeric(df["Low"], errors="coerce")
+            close = pd.to_numeric(df["Close"], errors="coerce")
+            vol = pd.to_numeric(df["Volume"], errors="coerce")
+            tp = (high + low + close) / 3.0
+            valid_bar = tp.notna() & vol.notna() & (vol >= 0.0)
+            tp_v = (tp * vol).where(valid_bar)
+            v_masked = vol.where(valid_bar)
+            num = tp_v.rolling(14, min_periods=14).sum()
+            den = v_masked.rolling(14, min_periods=14).sum()
+            vwma_vals = np.where(den > 0.0, num / den, np.nan)
+            computed[ind] = np.asarray(vwma_vals, dtype=float)
+        elif ind == "atr":
+            # NaN-safe 14-period Wilder ATR without nan_to_num(tr) zero-injection
+            high = pd.to_numeric(df["High"], errors="coerce")
+            low = pd.to_numeric(df["Low"], errors="coerce")
+            close = pd.to_numeric(df["Close"], errors="coerce")
+            prev_close = close.shift(1)
+            hl = high - low
+            hc = (high - prev_close).abs()
+            lc = (low - prev_close).abs()
+            tr = pd.concat([hl, hc, lc], axis=1).max(axis=1, skipna=False)
+            # First bar has no prev_close: use high - low if finite
+            if len(tr) > 0 and pd.isna(tr.iloc[0]) and pd.notna(hl.iloc[0]):
+                tr.iloc[0] = hl.iloc[0]
+            atr_series = tr.ewm(alpha=1.0 / 14.0, adjust=False, ignore_na=True, min_periods=1).mean()
+            computed[ind] = atr_series.to_numpy(dtype=float)
+        else:
+            _ = stock_df[ind]  # attribute access triggers lazy calculation
+            computed[ind] = pd.to_numeric(stock_df[ind], errors="coerce").to_numpy()
 
     base_cols = [c for c in ["Date", "Open", "High", "Low", "Close", "Volume"] if c in df.columns]
     out = df[base_cols].reset_index(drop=True).copy()
@@ -147,7 +193,7 @@ def _compute_sync(df: pd.DataFrame, indicators: List[str]) -> pd.DataFrame:
         "macds": ("Close",),
         "macdh": ("Close",),
         "atr": ("High", "Low", "Close"),
-        "vwma": ("Close", "Volume"),
+        "vwma": ("High", "Low", "Close", "Volume"),
         "mfi": ("High", "Low", "Close", "Volume"),
     }
     for ind, values in computed.items():
@@ -155,8 +201,7 @@ def _compute_sync(df: pd.DataFrame, indicators: List[str]) -> pd.DataFrame:
         # positive/(positive+negative) fraction, while this service's public
         # contract documents the conventional 0–100 oscillator (>80/<20).
         # Convert at the adapter boundary rather than exposing two scales.
-        if ind == "mfi":
-            values = values * 100.0
+        # mfi is already computed on the conventional 0-100 scale above
         values = np.asarray(values, dtype=float).copy()
         needed = [column for column in required_inputs.get(ind, ()) if column in df.columns]
         if needed:
@@ -188,7 +233,7 @@ class IndicatorsService:
         # after NSE holidays) so long-window indicators like close_200_sma
         # have enough history even when lookback_days itself is short.
         end = datetime.strptime(end_date, "%Y-%m-%d") if end_date else datetime.now()
-        start = end - timedelta(days=max(int(lookback_days * 1.6) + 120, 365))
+        start = end - timedelta(days=int(lookback_days) + 330)
         return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
 
     async def compute_window(

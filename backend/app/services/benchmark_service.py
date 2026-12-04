@@ -94,7 +94,8 @@ def _close_series(df: pd.DataFrame) -> Optional[pd.Series]:
     for dcol in ("date", "Date"):
         if dcol in df.columns:
             idx = pd.to_datetime(df[dcol], errors="coerce")
-            return pd.Series(values.values, index=idx, name=price_col).dropna()
+            s = pd.Series(values.values, index=idx, name=price_col)
+            return s[s.index.notna()].sort_index()
     if isinstance(df.index, pd.DatetimeIndex):
         out = values.copy()
         out.index = pd.to_datetime(df.index)

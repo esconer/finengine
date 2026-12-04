@@ -46,9 +46,18 @@ def _compute_max_pain(option_chain: List[Dict[str, Any]]) -> Optional[float]:
     strikes = sorted({row["strike"] for row in option_chain if row.get("strike") is not None})
     if not strikes:
         return None
-    calls = [(r["strike"], r["open_interest"] or 0.0) for r in option_chain if r.get("option_type") == "CE"]
-    puts = [(r["strike"], r["open_interest"] or 0.0) for r in option_chain if r.get("option_type") == "PE"]
-    if not calls and not puts:
+    calls = [
+        (r["strike"], float(r["open_interest"] or 0.0))
+        for r in option_chain
+        if r.get("option_type") == "CE" and r.get("strike") is not None
+    ]
+    puts = [
+        (r["strike"], float(r["open_interest"] or 0.0))
+        for r in option_chain
+        if r.get("option_type") == "PE" and r.get("strike") is not None
+    ]
+    total_oi = sum(oi for _, oi in calls) + sum(oi for _, oi in puts)
+    if (not calls and not puts) or total_oi <= 0.0:
         return None
 
     best_strike: Optional[float] = None
@@ -202,8 +211,18 @@ class MarketDataGateway:
             factors = await asyncio.to_thread(lake.factor_returns)
             if not factors.empty and "RF" in factors.columns:
                 rf_daily = pd.to_numeric(factors["RF"], errors="coerce").dropna()
-                if not rf_daily.empty:
-                    ann = float(rf_daily.iloc[-1]) * 252.0
+                if len(rf_daily) >= 2:
+                    r_last = float(rf_daily.iloc[-1])
+                    delta_days = 1
+                    try:
+                        d_last = pd.Timestamp(rf_daily.index[-1])
+                        d_prev = pd.Timestamp(rf_daily.index[-2])
+                        diff = int((d_last - d_prev).days)
+                        if diff > 0:
+                            delta_days = diff
+                    except Exception:
+                        delta_days = 1
+                    ann = (1.0 + r_last) ** (365.0 / float(delta_days)) - 1.0 if r_last > -1.0 else float("nan")
                     if math.isfinite(ann) and 0.0 <= ann <= 0.30:
                         return round(ann, 6)
         except Exception as exc:
@@ -358,8 +377,23 @@ class MarketDataGateway:
         latest_date = pd.Timestamp(valid["date"].iloc[-1]).strftime("%Y-%m-%d")
 
         return_1y_pct: Optional[float] = None
-        if len(nav_arr) >= 2 and nav_arr[0] > 0:
-            return_1y_pct = round(((nav_arr[-1] / nav_arr[0]) - 1.0) * 100.0, 2)
+        if len(nav_arr) >= 2 and nav_arr[-1] > 0:
+            last_ts = pd.Timestamp(valid["date"].iloc[-1])
+            first_ts = pd.Timestamp(valid["date"].iloc[0])
+            actual_days = int((last_ts - first_ts).days)
+            # Anchor return_1y_pct strictly to the NAV closest to latest_date - 365 days
+            # when >= 355 days of history exist; otherwise compute SEBI-compliant period return
+            # only if caller requested a 1Y window with at least 355 days of data.
+            if actual_days >= 355:
+                target_ts = last_ts - pd.Timedelta(days=365)
+                deltas = (valid["date"] - target_ts).abs()
+                anchor_idx = int(deltas.idxmin())
+                anchor_nav = float(valid.loc[anchor_idx, "nav"])
+                anchor_days = int((last_ts - pd.Timestamp(valid.loc[anchor_idx, "date"])).days)
+                if anchor_nav > 0 and anchor_days >= 300:
+                    cagr_1y = ((float(nav_arr[-1]) / anchor_nav) ** (365.25 / float(anchor_days)) - 1.0) * 100.0
+                    if math.isfinite(cagr_1y):
+                        return_1y_pct = round(cagr_1y, 2)
 
         annualized_vol_pct: Optional[float] = None
         max_drawdown_pct: Optional[float] = None
@@ -515,7 +549,12 @@ class MarketDataGateway:
 
         has_any = bool(option_chain or futures or participant_oi or fo_ban_list)
         pcr_oi = round(total_put_oi / total_call_oi, 4) if (has_oi and total_call_oi > 0) else None
-        max_pain = _compute_max_pain(option_chain) if option_chain else None
+        if option_chain and expiries_set:
+            nearest_expiry = min(expiries_set)
+            nearest_chain = [r for r in option_chain if r.get("expiry") == nearest_expiry]
+            max_pain = _compute_max_pain(nearest_chain) if nearest_chain else _compute_max_pain(option_chain)
+        else:
+            max_pain = _compute_max_pain(option_chain) if option_chain else None
 
         return {
             "data_status": "available" if has_any else "unavailable",

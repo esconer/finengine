@@ -257,9 +257,11 @@ def _bivariate_tail_dependence_matrix_python(
             df_b = marginal_dfs[j]
             nu: Optional[float] = None
             if df_a is not None and df_b is not None:
-                avg = (float(df_a) + float(df_b)) / 2.0
-                if np.isfinite(avg):
-                    nu = float(np.clip(avg, 2.1, 30.0))
+                fa, fb = float(df_a), float(df_b)
+                if np.isfinite(fa) and np.isfinite(fb):
+                    avg = 0.5 * (float(np.clip(fa, 2.1, 30.0)) + float(np.clip(fb, 2.1, 30.0)))
+                    if np.isfinite(avg):
+                        nu = float(np.clip(avg, 2.1, 30.0))
 
             lambda_l: Optional[float]
             unmeasurable_reason: Optional[str]
@@ -269,10 +271,10 @@ def _bivariate_tail_dependence_matrix_python(
             elif nu is None:
                 lambda_l = None
                 unmeasurable_reason = TAIL_DEPENDENCE_T_FIT_FAILED
-            elif rho <= -0.999:
+            elif rho <= -1.0:
                 lambda_l = 0.0
                 unmeasurable_reason = None
-            elif rho >= 0.999:
+            elif rho >= 1.0:
                 lambda_l = 1.0
                 unmeasurable_reason = None
             else:
@@ -360,9 +362,24 @@ def _compute_xirr_python(
     if not (np.isfinite(cfs).all() and np.isfinite(days).all()):
         return None
 
-    nz = cfs != 0.0
-    cfs = cfs[nz]
-    days = days[nz]
+    by_day_net: Dict[float, float] = {}
+    by_day_gross: Dict[float, float] = {}
+    for cf_val, d_val in zip(cfs.tolist(), days.tolist()):
+        if cf_val == 0.0:
+            continue
+        by_day_net[d_val] = by_day_net.get(d_val, 0.0) + cf_val
+        by_day_gross[d_val] = by_day_gross.get(d_val, 0.0) + abs(cf_val)
+
+    net_days_list: List[float] = []
+    net_cfs_list: List[float] = []
+    for d_val in sorted(by_day_net.keys()):
+        net_val = by_day_net[d_val]
+        if abs(net_val) > 1e-12 * max(by_day_gross[d_val], 1.0):
+            net_days_list.append(d_val)
+            net_cfs_list.append(net_val)
+
+    cfs = np.asarray(net_cfs_list, dtype=np.float64)
+    days = np.asarray(net_days_list, dtype=np.float64)
     if cfs.size < 2 or not (np.any(cfs > 0.0) and np.any(cfs < 0.0)):
         return None
     if float(np.ptp(days)) <= 0.0:
