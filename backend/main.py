@@ -26,6 +26,7 @@ from app.config import settings
 from app.db.database import init_db, close_db_connections
 from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives, macro, filings_alerts
 from app.services.lake_scheduler import lake_scheduler
+from app.services.sqlite_backup_service import backup_scheduler
 from app.utils.logger import setup_logger
 
 
@@ -118,21 +119,32 @@ async def lifespan(app: FastAPI):
     await init_db()
     logger.info("Database initialized")
 
-    await lake_scheduler.start()
-
-    yield
-
-    # Cleanup on shutdown — always dispose DB connections even if task cleanup fails
-    logger.info("Shutting down Daisy Risk Engine Backend")
     try:
-        await lake_scheduler.stop()
-        task = websocket.update_task
-        if task and not task.done():
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        await lake_scheduler.start()
+        await backup_scheduler.start()
+        yield
     finally:
-        await close_db_connections()
+        # Cleanup on shutdown — isolate each teardown step and always dispose DB connections
+        logger.info("Shutting down Daisy Risk Engine Backend")
+        try:
+            try:
+                await backup_scheduler.stop()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to stop backup_scheduler cleanly: %s", exc)
+            try:
+                await lake_scheduler.stop()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to stop lake_scheduler cleanly: %s", exc)
+            try:
+                task = websocket.update_task
+                if task and not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to stop websocket update_task cleanly: %s", exc)
+        finally:
+            await close_db_connections()
 
 
 # Create FastAPI application

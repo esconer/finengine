@@ -1,5 +1,5 @@
 """
-Local SQLite Online Backup & Retention Rotation Service.
+Local SQLite Online Backup, Retention Rotation & Daily Scheduler Service.
 
 Uses Python stdlib ``sqlite3.Connection.backup()`` so backups are safe while
 WAL-mode writers are active. Each backup is written to a temporary file on the
@@ -10,13 +10,15 @@ snapshots.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import sqlite3
 import tempfile
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 from sqlalchemy.engine import make_url
 
@@ -29,15 +31,39 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_BACKUP_DIR = _BACKEND_ROOT / "data" / "backups"
 _SAFE_LABEL_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _BACKUP_EXTENSIONS = frozenset({".sqlite", ".db"})
+_TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 
 
 def _resolve_default_db_path() -> Path:
     url = make_url(settings.database_url)
     raw_db = url.database or "./data/daisy.db"
+    if raw_db == ":memory:":
+        return Path(":memory:")
     candidate = Path(raw_db).expanduser()
     if not candidate.is_absolute():
         candidate = (_BACKEND_ROOT / candidate).resolve()
     return candidate
+
+
+def is_backup_scheduler_disabled_by_env() -> bool:
+    """Return True during pytest runs or when background schedulers are disabled via env."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return True
+    for env_name in ("FINENGINE_DISABLE_LAKE_SCHEDULER", "FINENGINE_DISABLE_BACKUP_SCHEDULER"):
+        if os.getenv(env_name, "").strip().lower() in _TRUTHY_ENV_VALUES:
+            return True
+    return False
+
+
+def _default_backup_interval_seconds() -> float:
+    raw = os.getenv("FINENGINE_BACKUP_INTERVAL_HOURS", "24").strip()
+    try:
+        hours = float(raw)
+        if hours > 0:
+            return max(60.0, hours * 3600.0)
+    except ValueError:
+        pass
+    return 24.0 * 3600.0
 
 
 class SQLiteBackupService:
@@ -49,9 +75,17 @@ class SQLiteBackupService:
         backup_dir: str | Path | None = None,
         max_backups: int = 7,
     ) -> None:
-        if int(max_backups) < 1:
+        if isinstance(max_backups, bool) or int(max_backups) < 1:
             raise ValueError(f"max_backups must be >= 1, got {max_backups}")
-        self.db_path = Path(db_path).expanduser().resolve() if db_path is not None else _resolve_default_db_path()
+        if db_path is not None:
+            raw_str = str(db_path)
+            self.db_path = (
+                Path(":memory:")
+                if raw_str == ":memory:"
+                else Path(db_path).expanduser().resolve()
+            )
+        else:
+            self.db_path = _resolve_default_db_path()
         self.backup_dir = (
             Path(backup_dir).expanduser().resolve()
             if backup_dir is not None
@@ -61,7 +95,7 @@ class SQLiteBackupService:
 
     def create_backup(self, *, label: str | None = None) -> Path:
         """Create an atomic, verified online backup and prune snapshots beyond ``max_backups``."""
-        if not self.db_path.is_file():
+        if str(self.db_path) == ":memory:" or not self.db_path.is_file():
             raise FileNotFoundError(f"SQLite database not found: {self.db_path}")
 
         self.backup_dir.mkdir(parents=True, exist_ok=True)
@@ -112,7 +146,12 @@ class SQLiteBackupService:
             tmp_path.unlink(missing_ok=True)
             raise RuntimeError(f"SQLite backup failed PRAGMA integrity_check: {tmp_path}")
 
-        os.replace(tmp_path, final_path)
+        try:
+            os.replace(tmp_path, final_path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
         self.rotate_backups()
         logger.info("Created verified SQLite backup: %s", final_path)
         return final_path
@@ -121,28 +160,55 @@ class SQLiteBackupService:
         """Return existing backup snapshots sorted newest-first."""
         if not self.backup_dir.is_dir():
             return []
-        candidates: list[Path] = [
-            p
-            for p in self.backup_dir.iterdir()
-            if p.is_file()
-            and not p.name.startswith(".")
-            and p.suffix.lower() in _BACKUP_EXTENSIONS
-        ]
-        candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
-        return candidates
+        entries: list[tuple[int, str, Path]] = []
+        for p in self.backup_dir.iterdir():
+            if p.name.startswith(".") or p.suffix.lower() not in _BACKUP_EXTENSIONS:
+                continue
+            try:
+                if not p.is_file():
+                    continue
+                mtime_ns = p.stat().st_mtime_ns
+            except OSError:
+                continue
+            entries.append((mtime_ns, p.name, p))
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [item[2] for item in entries]
+
+    def list_backup_metadata(self, *, verify: bool = True) -> list[dict[str, Any]]:
+        """Return JSON-safe metadata for existing backup snapshots sorted newest-first."""
+        snapshots: list[dict[str, Any]] = []
+        for path in self.list_backups():
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            created_at = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+            integrity_ok = self.verify_backup(path) if verify else True
+            snapshots.append(
+                {
+                    "filename": path.name,
+                    "size_bytes": int(st.st_size),
+                    "created_at": created_at,
+                    "integrity_ok": bool(integrity_ok),
+                }
+            )
+        return snapshots
 
     def verify_backup(self, path: str | Path) -> bool:
         """Run ``PRAGMA integrity_check`` on ``path`` and return ``True`` iff intact."""
         target = Path(path).expanduser().resolve()
-        if not target.is_file() or target.stat().st_size == 0:
+        try:
+            if not target.is_file() or target.stat().st_size == 0:
+                return False
+        except OSError:
             return False
 
         conn: sqlite3.Connection | None = None
         try:
-            conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=10.0)
+            conn = sqlite3.connect(f"{target.as_uri()}?mode=ro", uri=True, timeout=10.0)
             rows = conn.execute("PRAGMA integrity_check").fetchall()
             return rows == [("ok",)]
-        except sqlite3.DatabaseError:
+        except (sqlite3.DatabaseError, ValueError, OSError):
             return False
         finally:
             if conn is not None:
@@ -156,6 +222,101 @@ class SQLiteBackupService:
             stale.unlink(missing_ok=True)
             removed.append(stale)
         return removed
+
+
+class DailySQLiteBackupScheduler:
+    """Lightweight asyncio background scheduler for periodic SQLite backups."""
+
+    def __init__(
+        self,
+        service: SQLiteBackupService | None = None,
+        *,
+        interval_seconds: float | None = None,
+        enabled: bool | None = None,
+    ) -> None:
+        self.service = service or SQLiteBackupService()
+        self._explicit_enabled = enabled
+        resolved_interval = (
+            float(interval_seconds)
+            if interval_seconds is not None
+            else _default_backup_interval_seconds()
+        )
+        self.interval_seconds = max(0.01, resolved_interval)
+        self._loop_task: asyncio.Task[None] | None = None
+        self._lock: asyncio.Lock | None = None
+        self.last_run_at: str | None = None
+        self.last_backup_filename: str | None = None
+        self.last_error: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        if self._explicit_enabled is not None:
+            return bool(self._explicit_enabled)
+        return not is_backup_scheduler_disabled_by_env()
+
+    @property
+    def is_running(self) -> bool:
+        return bool(self._loop_task is not None and not self._loop_task.done())
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    async def run_once(self, *, label: str | None = "daily") -> Path:
+        """Execute a single non-blocking online backup under an asyncio lock."""
+        async with self._get_lock():
+            created = await asyncio.to_thread(self.service.create_backup, label=label)
+            self.last_run_at = datetime.now(timezone.utc).isoformat()
+            self.last_backup_filename = created.name
+            self.last_error = None
+            return created
+
+    async def _run_loop(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self.interval_seconds)
+                try:
+                    await self.run_once(label="daily")
+                except asyncio.CancelledError:
+                    raise
+                except FileNotFoundError as exc:
+                    self.last_error = str(exc)
+                    logger.info("Scheduled SQLite backup skipped: %s", exc)
+                except Exception as exc:  # noqa: BLE001
+                    self.last_error = f"{type(exc).__name__}: {exc}"
+                    logger.warning("Scheduled SQLite backup failed: %s", exc)
+        except asyncio.CancelledError:
+            raise
+
+    async def start(self) -> bool:
+        """Start the daily backup loop unless disabled by environment or config."""
+        if not self.enabled:
+            logger.info("DailySQLiteBackupScheduler disabled by configuration or test environment")
+            return False
+        if self._loop_task is not None and not self._loop_task.done():
+            return True
+        self._loop_task = asyncio.create_task(self._run_loop())
+        logger.info("DailySQLiteBackupScheduler started (interval=%.1fs)", self.interval_seconds)
+        return True
+
+    async def stop(self) -> None:
+        """Cancel the daily backup loop cleanly."""
+        if self._loop_task is not None:
+            if not self._loop_task.done():
+                self._loop_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self._loop_task
+            self._loop_task = None
+
+
+_default_backup_service = SQLiteBackupService()
+backup_scheduler = DailySQLiteBackupScheduler(service=_default_backup_service)
+
+
+def get_sqlite_backup_service() -> SQLiteBackupService:
+    """FastAPI dependency returning the process-wide SQLiteBackupService."""
+    return _default_backup_service
 
 
 def run_backup_cli(args: Iterable[str] | None = None) -> int:

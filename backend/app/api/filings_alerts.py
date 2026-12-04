@@ -1,17 +1,25 @@
-"""FastAPI router for corporate filings wire, local alert rules, and lake refresh scheduler."""
+"""FastAPI router for corporate filings wire, local alert rules, lake scheduler, backups, and broker WS status."""
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
+from app.services.broker_ws_adapter import get_broker_ws_status
 from app.services.filings_alerts_service import (
     FilingsAlertsService,
     get_filings_alerts_service,
 )
 from app.services.lake_scheduler import LakeRefreshScheduler, get_lake_scheduler
+from app.services.sqlite_backup_service import (
+    SQLiteBackupService,
+    get_sqlite_backup_service,
+)
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -36,6 +44,10 @@ class AlertEvaluateRequest(BaseModel):
 
 class LakeRefreshRequest(BaseModel):
     datasets: Optional[List[str]] = None
+
+
+class BackupRunRequest(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=64)
 
 
 # ---- Corporate Filings & Bulk/Block Deals ----------------------------------
@@ -160,3 +172,56 @@ async def trigger_lake_refresh(
     """Trigger an on-demand non-blocking lake refresh (coalesces concurrent triggers)."""
     datasets = payload.datasets if payload is not None else None
     return await scheduler.trigger_refresh(datasets=datasets)
+
+
+# ---- Local SQLite Backup Management ----------------------------------------
+
+
+@router.get("/system/backups")
+async def list_sqlite_backups(
+    backup_service: SQLiteBackupService = Depends(get_sqlite_backup_service),
+) -> Dict[str, Any]:
+    """List verified local SQLite backup snapshots sorted newest-first."""
+    snapshots = await asyncio.to_thread(backup_service.list_backup_metadata)
+    return {
+        "backup_dir": str(backup_service.backup_dir),
+        "max_backups": backup_service.max_backups,
+        "count": len(snapshots),
+        "backups": snapshots,
+    }
+
+
+@router.post("/system/backups/run")
+async def run_sqlite_backup(
+    payload: Optional[BackupRunRequest] = Body(default=None),
+    backup_service: SQLiteBackupService = Depends(get_sqlite_backup_service),
+) -> Dict[str, Any]:
+    """Trigger a WAL-safe online SQLite backup with integrity verification and rotation."""
+    label = payload.label if payload is not None else None
+    try:
+        created = await asyncio.to_thread(backup_service.create_backup, label=label)
+        st = created.stat()
+        retained = await asyncio.to_thread(backup_service.list_backups)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (RuntimeError, sqlite3.DatabaseError, OSError) as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    return {
+        "status": "ok",
+        "filename": created.name,
+        "size_bytes": int(st.st_size),
+        "created_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+        "integrity_ok": True,
+        "retained_count": len(retained),
+        "max_backups": backup_service.max_backups,
+    }
+
+
+# ---- Broker WebSocket Status -----------------------------------------------
+
+
+@router.get("/system/broker-ws/status")
+async def broker_ws_status() -> Dict[str, Any]:
+    """Return configured broker WebSocket provider, enabled state, and supported modes."""
+    return get_broker_ws_status()
