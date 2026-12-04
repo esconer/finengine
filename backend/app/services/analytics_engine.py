@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - arch layout guard
 import statsmodels.api as sm
 
 from app.config import settings
+from app.services import rust_accel
 from app.utils.allocations import (
     build_sizing_basis,
     build_trade_instructions,
@@ -3951,20 +3952,17 @@ class AnalyticsEngine:
             top_5 = np.sum(np.sort(weights_array)[-5:])
             top_10 = np.sum(np.sort(weights_array)[-10:]) if len(weights_array) >= 10 else 1.0
             
-            # Herfindahl Index
-            herfindahl = float(np.sum(weights_array ** 2))
-            
-            # Effective number of positions
-            effective_positions = float(1 / herfindahl if herfindahl > 0 else len(weights))
-            
-            # Diversification score (normalized against theoretical maximum 1 - 1/N)
+            # Herfindahl Index, Effective N, and Gini via Rust-accelerated kernel
             n_assets = len(weights)
+            herfindahl, effective_positions, gini, _ = rust_accel.concentration_hhi_gini(
+                weights_array.tolist()
+            )
+            if herfindahl <= 0.0:
+                effective_positions = float(n_assets)
+
+            # Diversification score (normalized against theoretical maximum 1 - 1/N)
             diversification_score = float(((1 - herfindahl) / (1 - 1/n_assets)) * 100) if n_assets > 1 else 0.0
             diversification_ratio = float(effective_positions / n_assets) if n_assets > 0 else 1.0
-            
-            # Gini Inequality Coefficient
-            sorted_w = np.sort(weights_array)
-            gini = float((2 * np.sum((np.arange(1, n_assets + 1) * sorted_w)) - (n_assets + 1)) / n_assets) if n_assets > 1 else 0.0
 
             return {
                 "largest_position": float(largest_position),
@@ -6010,18 +6008,30 @@ class AnalyticsEngine:
             if returns.empty:
                 return {}
 
-            # Historical VaR (95%)
-            var_95 = np.percentile(returns, 5)
-
-            # Conditional VaR (Expected Shortfall): the mean of the tail the
-            # quantile selects.  Never the quantile restated.
-            tail = returns[returns <= var_95]
-            if tail.empty:
+            arr = np.asarray(returns, dtype=np.float64)
+            if arr.size == 0:
+                return {}
+            if not np.all(np.isfinite(arr)):
                 return {"var_95": None, "cvar_95": None}
+
+            # Delegate Historical VaR / CVaR (95%) to Rust-accelerated kernel.
+            # rust_accel returns positive loss fractions clamped at 0.0; recover
+            # signed return-space values when the 5th percentile is negative,
+            # and compute exact signed tail stats only when the 5th percentile >= 0.
+            var_loss, cvar_loss = rust_accel.historical_var_cvar(arr.tolist(), 0.95)
+            if var_loss > 0.0:
+                var_95 = -float(var_loss)
+                cvar_95 = -float(cvar_loss)
+            else:
+                var_95 = float(np.percentile(arr, 5))
+                tail = arr[arr <= var_95]
+                if tail.size == 0:
+                    return {"var_95": None, "cvar_95": None}
+                cvar_95 = float(tail.mean())
 
             return {
                 "var_95": var_95,
-                "cvar_95": tail.mean()
+                "cvar_95": cvar_95
             }
         except Exception:
             return {}
@@ -6037,15 +6047,19 @@ class AnalyticsEngine:
             if clean.empty:
                 return {}
 
-            wealth = (1.0 + clean).cumprod()
-            wealth_with_baseline = pd.concat(
-                [pd.Series([1.0]), wealth], ignore_index=True
-            )
-            running_max = wealth_with_baseline.cummax()
-            drawdown = (wealth_with_baseline - running_max) / running_max
+            clean_arr = clean.to_numpy(dtype=np.float64)
+            if float(np.min(clean_arr)) < -1.0:
+                wealth = (1.0 + clean).cumprod()
+                wealth_with_baseline = pd.concat(
+                    [pd.Series([1.0]), wealth], ignore_index=True
+                )
+                running_max = wealth_with_baseline.cummax()
+                drawdown = (wealth_with_baseline - running_max) / running_max
+                return {"max_drawdown": float(drawdown.min())}
 
+            max_dd, _, _, _, _ = rust_accel.drawdown_metrics(clean_arr.tolist())
             return {
-                "max_drawdown": float(drawdown.min())
+                "max_drawdown": -float(max_dd) if max_dd > 0.0 else 0.0
             }
         except Exception:
             return {}
@@ -7406,10 +7420,14 @@ def volatility_forecast_point(
                 f"{int(window.size)}-observation window and measures no "
                 f"dispersion: {'fewer than two observations' if window.size < 2 else 'every observation is the same value'}"
             )
-        var = float(np.var(window, ddof=1))
-        for x in window:
-            var = EWMA_LAMBDA * var + (1.0 - EWMA_LAMBDA) * x * x
-        raw = float(np.sqrt(max(0.0, var) * 252))
+        var_seed = float(np.var(window, ddof=1))
+        seed_shock = float(np.sqrt(max(0.0, var_seed)))
+        ewma_series = rust_accel.ewma_volatility_series(
+            [seed_shock, *window.tolist()],
+            lambda_decay=EWMA_LAMBDA,
+        )
+        ewma_daily_vol = float(ewma_series[-1]) if ewma_series else float("nan")
+        raw = float(np.sqrt(max(0.0, ewma_daily_vol * ewma_daily_vol) * 252))
         if not np.isfinite(raw):
             # Refuse rather than fall back to the clipped path below.  Every
             # other consumer of this raw value (`_volatility_sizing`'s
