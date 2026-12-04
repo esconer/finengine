@@ -8,15 +8,19 @@ Routes:
 - GET    /tax-lots
 - GET    /realized-gains
 - GET    /xirr
+- POST   /portfolios/{portfolio_id}/corporate-action
+- GET    /portfolios/{portfolio_id}/tax-report
+- POST   /portfolios/{portfolio_id}/import-csv
 """
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import date, datetime
 from typing import Any, Dict, Literal, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,13 +30,16 @@ from app.models.database import PortfolioPosition
 from app.services.ledger_service import (
     LedgerNotFoundError,
     LedgerValidationError,
+    apply_corporate_action,
     compute_portfolio_xirr,
     delete_transaction,
+    generate_indian_tax_report,
     get_realized_gains,
     get_tax_lots,
     get_transactions,
     record_transaction,
 )
+from app.services.tradebook_importer import TradebookImportError, import_tradebook_csv
 
 router = APIRouter()
 
@@ -64,6 +71,19 @@ class TransactionCreate(BaseModel):
     source: str = Field(default="manual", max_length=32)
     idempotency_key: Optional[str] = Field(default=None, max_length=64)
     notes: Optional[str] = Field(default=None, max_length=250)
+
+
+class CorporateActionRequest(BaseModel):
+    """Payload to apply SPLIT, BONUS, or DEMERGER corporate action."""
+
+    ticker: str = Field(..., min_length=1, max_length=20)
+    action_type: Literal["SPLIT", "BONUS", "DEMERGER"]
+    ratio: float = Field(..., gt=0.0, allow_inf_nan=False)
+    effective_date: Union[datetime, date, str]
+    cost_allocation_pct: Optional[float] = Field(
+        default=None, gt=0.0, lt=100.0, allow_inf_nan=False
+    )
+    demerged_ticker: Optional[str] = Field(default=None, min_length=1, max_length=20)
 
 
 @router.get("/transactions")
@@ -173,4 +193,113 @@ async def get_portfolio_xirr(
         )
         return await compute_portfolio_xirr(db, current_market_value=cmv, as_of=as_of)
     except LedgerValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/portfolios/{portfolio_id}/corporate-action", status_code=201)
+async def post_corporate_action(
+    portfolio_id: str,
+    payload: CorporateActionRequest,
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    try:
+        return await apply_corporate_action(
+            db=db,
+            portfolio_id=portfolio_id,
+            ticker=payload.ticker,
+            action_type=payload.action_type,
+            ratio=payload.ratio,
+            effective_date=payload.effective_date,
+            cost_allocation_pct=payload.cost_allocation_pct,
+            demerged_ticker=payload.demerged_ticker,
+        )
+    except LedgerValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/portfolios/{portfolio_id}/tax-report")
+async def get_indian_tax_report(
+    portfolio_id: str,
+    financial_year: Optional[str] = Query(
+        default=None,
+        max_length=16,
+        description="Optional Indian Financial Year (Apr 1 - Mar 31), e.g. FY2024-25",
+    ),
+    grandfathering_fmv: Optional[str] = Query(
+        default=None,
+        max_length=4096,
+        description="Optional JSON object mapping ticker to 31-Jan-2018 FMV, e.g. '{\"RELIANCE.NS\": 960.0}'",
+    ),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    fmv_map: Optional[Dict[str, float]] = None
+    if grandfathering_fmv is not None and grandfathering_fmv.strip():
+        try:
+            parsed = json.loads(grandfathering_fmv)
+            if not isinstance(parsed, dict):
+                raise ValueError("grandfathering_fmv must be a JSON object")
+            fmv_map = parsed
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid grandfathering_fmv: {exc}") from exc
+    try:
+        return await generate_indian_tax_report(
+            db=db,
+            portfolio_id=portfolio_id,
+            financial_year=financial_year,
+            grandfathering_fmv=fmv_map,
+        )
+    except LedgerValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/portfolios/{portfolio_id}/import-csv")
+async def import_portfolio_csv(
+    portfolio_id: str,
+    request: Request,
+    broker_format: Optional[str] = Query(
+        default=None,
+        max_length=32,
+        description="Optional explicit format: zerodha, groww, or generic (auto-detected if omitted)",
+    ),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Import trades from a local Zerodha, Groww, or Generic CSV (JSON body, multipart upload, or raw CSV)."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    csv_text: Optional[str] = None
+    fmt = broker_format
+
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(status_code=400, detail="Multipart upload requires a 'file' field")
+        raw_bytes = await upload.read()
+        csv_text = raw_bytes.decode("utf-8", errors="replace")
+        if not fmt and form.get("broker_format"):
+            fmt = str(form.get("broker_format"))
+    elif content_type.startswith("application/json"):
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON body must be an object")
+        csv_text = body.get("csv_content") or body.get("csv_text") or body.get("content")
+        if not fmt and body.get("broker_format"):
+            fmt = str(body.get("broker_format"))
+    else:
+        raw_bytes = await request.body()
+        csv_text = raw_bytes.decode("utf-8", errors="replace")
+
+    if not csv_text or not str(csv_text).strip():
+        raise HTTPException(status_code=400, detail="CSV content must not be empty")
+
+    try:
+        return await import_tradebook_csv(
+            db=db,
+            portfolio_id=portfolio_id,
+            csv_text=str(csv_text),
+            broker_format=fmt,
+        )
+    except (TradebookImportError, LedgerValidationError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

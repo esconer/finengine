@@ -11,6 +11,7 @@ Implements:
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import defaultdict
@@ -265,6 +266,22 @@ async def replay_fifo_for_ticker(db: AsyncSession, ticker: str) -> List[TaxLot]:
             all_lots.append(lot)
 
         elif ttype == "SPLIT":
+            if txn.source == "corporate_action_demerger" and txn.notes:
+                try:
+                    meta = json.loads(txn.notes)
+                except (TypeError, ValueError):
+                    meta = {}
+                cost_factor = float(meta.get("parent_cost_factor", 1.0))
+                if not math.isfinite(cost_factor) or cost_factor <= 0.0 or cost_factor > 1.0:
+                    raise LedgerValidationError(
+                        f"Invalid DEMERGER parent_cost_factor for {canonical}: {cost_factor!r}"
+                    )
+                for lot in all_lots:
+                    if lot.remaining_quantity > _QTY_EPS:
+                        lot.unit_cost = float(lot.unit_cost) * cost_factor
+                        lot.unit_cost_net = float(lot.unit_cost_net) * cost_factor
+                continue
+
             ratio = txn.split_ratio
             if ratio is None or ratio <= 0:
                 raise LedgerValidationError(
@@ -711,6 +728,9 @@ def _transaction_cash_flow(txn: PortfolioTransaction) -> float:
     fees = float(txn.fees)
     taxes = float(txn.taxes)
 
+    if txn.source == "corporate_action_demerger":
+        return 0.0
+
     if ttype in ("BUY", "OPENING_BALANCE"):
         raw = -(qty * price + fees + taxes)
     elif ttype == "SELL":
@@ -861,4 +881,413 @@ async def compute_portfolio_xirr(
         "cash_flow_count": len(dated_flows),
         "total_invested": total_invested,
         "total_returned": total_returned,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Corporate Actions (SPLIT, BONUS, DEMERGER) & Indian Tax Schedule (Sec 112A)
+# ---------------------------------------------------------------------------
+
+_GRANDFATHERING_CUTOFF = date(2018, 1, 31)
+_INDIAN_LTCG_EXEMPTION_INR = 125_000.0
+_INDIAN_STCG_TAX_RATE = 0.20
+_INDIAN_LTCG_TAX_RATE = 0.125
+
+
+def _indian_fy_for_date(dt: date) -> str:
+    """Return normalized Indian Financial Year label (Apr 1 - Mar 31), e.g. 'FY2024-25'."""
+    start_year = dt.year if dt.month >= 4 else dt.year - 1
+    end_year = start_year + 1
+    return f"FY{start_year}-{str(end_year)[-2:]}"
+
+
+async def apply_corporate_action(
+    db: AsyncSession,
+    portfolio_id: str,
+    ticker: str,
+    action_type: str,
+    ratio: float,
+    effective_date: Union[datetime, date, str],
+    cost_allocation_pct: Optional[float] = None,
+    demerged_ticker: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Apply SPLIT, BONUS, or DEMERGER corporate action without corrupting historical cashflows.
+
+    Conventions:
+    - ``SPLIT``: ``ratio`` is the split factor (e.g., ``5.0`` for a 5:1 split -> qty * 5, unit_cost / 5).
+    - ``BONUS``: ``ratio`` is bonus shares per existing share (e.g., ``1.0`` for a 1:1 bonus ->
+      total share multiplier ``1 + ratio = 2.0``, qty * 2, unit_cost / 2).
+    - ``DEMERGER``: ``ratio`` is demerged shares received per parent share; ``cost_allocation_pct``
+      (in ``(0, 100)``) specifies the percentage of parent cost basis transferred to ``demerged_ticker``.
+      Demerged tax lots inherit the parent lot's ``acquired_date`` (Indian Income-tax Act Sec 2(42A) & 49(2C)).
+    """
+    canonical = _normalize_ticker(ticker)
+    action = str(action_type or "").strip().upper()
+    if action not in ("SPLIT", "BONUS", "DEMERGER"):
+        raise LedgerValidationError(
+            f"Unsupported action_type {action_type!r}; expected SPLIT, BONUS, or DEMERGER"
+        )
+
+    eff_dt = _normalize_trade_date(effective_date)
+    ratio_val = _validate_optional_positive_finite("ratio", ratio)
+    if ratio_val is None:
+        raise LedgerValidationError("ratio must be a finite number > 0")
+
+    if action in ("SPLIT", "BONUS"):
+        multiplier = ratio_val if action == "SPLIT" else (1.0 + ratio_val)
+        if not math.isfinite(multiplier) or multiplier <= 0.0:
+            raise LedgerValidationError("Computed share multiplier must be finite and > 0")
+
+        txn = PortfolioTransaction(
+            ticker=canonical,
+            txn_type=action,
+            trade_date=eff_dt,
+            trade_sequence=0,
+            quantity=0.0,
+            price=0.0,
+            fees=0.0,
+            taxes=0.0,
+            currency="INR" if canonical.endswith((".NS", ".BO")) else "USD",
+            split_ratio=multiplier,
+            source="corporate_action",
+            notes=f"{action} ratio={ratio_val:g} multiplier={multiplier:g}",
+        )
+        try:
+            async with db.begin_nested():
+                db.add(txn)
+                await db.flush()
+                lots = await replay_fifo_for_ticker(db, canonical)
+            await db.commit()
+            await db.refresh(txn)
+        except LedgerError:
+            await db.rollback()
+            raise
+        except Exception:
+            await db.rollback()
+            raise
+
+        return {
+            "portfolio_id": str(portfolio_id),
+            "action_type": action,
+            "ticker": canonical,
+            "ratio": ratio_val,
+            "multiplier": multiplier,
+            "effective_date": eff_dt.date().isoformat(),
+            "transaction": serialize_transaction(txn),
+            "lots": [serialize_tax_lot(lot) for lot in lots],
+        }
+
+    # DEMERGER
+    if not demerged_ticker or not str(demerged_ticker).strip():
+        raise LedgerValidationError("demerged_ticker is required for DEMERGER")
+    demerged_canonical = _normalize_ticker(demerged_ticker)
+    if demerged_canonical == canonical:
+        raise LedgerValidationError("demerged_ticker must differ from parent ticker")
+
+    alloc_pct = _validate_optional_positive_finite("cost_allocation_pct", cost_allocation_pct)
+    if alloc_pct is None or alloc_pct >= 100.0:
+        raise LedgerValidationError("cost_allocation_pct must be strictly between 0 and 100")
+
+    alloc_frac = alloc_pct / 100.0
+    parent_cost_factor = 1.0 - alloc_frac
+
+    # Inspect open parent lots as of effective_date
+    parent_lots_res = await db.execute(
+        select(TaxLot)
+        .where(
+            TaxLot.ticker == canonical,
+            TaxLot.remaining_quantity > _QTY_EPS,
+            TaxLot.acquired_date <= eff_dt,
+        )
+        .order_by(TaxLot.acquired_date.asc(), TaxLot.id.asc())
+    )
+    open_parent_lots = parent_lots_res.scalars().all()
+    if not open_parent_lots:
+        raise LedgerValidationError(
+            f"No open tax lots found for {canonical} on or before {eff_dt.date().isoformat()}"
+        )
+
+    parent_meta = json.dumps(
+        {
+            "action": "DEMERGER",
+            "demerged_ticker": demerged_canonical,
+            "ratio": ratio_val,
+            "cost_allocation_pct": alloc_pct,
+            "parent_cost_factor": parent_cost_factor,
+        },
+        separators=(",", ":"),
+    )[:250]
+
+    parent_txn = PortfolioTransaction(
+        ticker=canonical,
+        txn_type="SPLIT",
+        trade_date=eff_dt,
+        trade_sequence=0,
+        quantity=0.0,
+        price=0.0,
+        fees=0.0,
+        taxes=0.0,
+        currency=open_parent_lots[0].currency,
+        split_ratio=1.0,
+        source="corporate_action_demerger",
+        notes=parent_meta,
+    )
+
+    demerged_txns: List[PortfolioTransaction] = []
+    for idx, p_lot in enumerate(open_parent_lots):
+        parent_qty = float(p_lot.remaining_quantity)
+        demerged_qty = parent_qty * ratio_val
+        demerged_unit_cost = (float(p_lot.unit_cost) * alloc_frac) / ratio_val
+        per_share_fee = max(0.0, float(p_lot.unit_cost_net) - float(p_lot.unit_cost))
+        demerged_total_fees = per_share_fee * alloc_frac * parent_qty
+
+        demerged_txns.append(
+            PortfolioTransaction(
+                ticker=demerged_canonical,
+                txn_type="OPENING_BALANCE",
+                trade_date=p_lot.acquired_date,
+                trade_sequence=idx,
+                quantity=demerged_qty,
+                price=demerged_unit_cost,
+                fees=demerged_total_fees,
+                taxes=0.0,
+                currency=p_lot.currency,
+                source="corporate_action_demerger",
+                notes=f"DEMERGER from {canonical} eff={eff_dt.date().isoformat()} alloc={alloc_pct:g}%",
+            )
+        )
+
+    try:
+        async with db.begin_nested():
+            db.add(parent_txn)
+            for d_txn in demerged_txns:
+                db.add(d_txn)
+            await db.flush()
+            parent_lots = await replay_fifo_for_ticker(db, canonical)
+            demerged_lots = await replay_fifo_for_ticker(db, demerged_canonical)
+        await db.commit()
+        await db.refresh(parent_txn)
+    except LedgerError:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise
+
+    return {
+        "portfolio_id": str(portfolio_id),
+        "action_type": "DEMERGER",
+        "ticker": canonical,
+        "demerged_ticker": demerged_canonical,
+        "ratio": ratio_val,
+        "cost_allocation_pct": alloc_pct,
+        "parent_cost_retention_pct": round(100.0 - alloc_pct, 6),
+        "effective_date": eff_dt.date().isoformat(),
+        "transaction": serialize_transaction(parent_txn),
+        "parent_lots": [serialize_tax_lot(lot) for lot in parent_lots],
+        "demerged_lots": [serialize_tax_lot(lot) for lot in demerged_lots],
+    }
+
+
+async def generate_indian_tax_report(
+    db: AsyncSession,
+    portfolio_id: str,
+    financial_year: Optional[str] = None,
+    grandfathering_fmv: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    """Generate Indian Income-tax capital gains schedule (FIFO STCG vs LTCG).
+
+    Implements:
+    - Indian Financial Year windowing (April 1 - March 31)
+    - FIFO realized STCG (<= 12 months / 365 days) vs LTCG (> 12 months)
+    - Section 112A / 55(2)(ac) 31-Jan-2018 grandfathering for pre-Feb-2018 LTCG lots:
+      ``deemed_cost = max(actual_cost, min(fmv_31jan2018, sale_price))``
+    - Annual Rs 1,25,000 (Rs 1.25L) LTCG exemption per financial year
+    """
+    normalized_fmv: Dict[str, float] = {}
+    if grandfathering_fmv:
+        for raw_tk, raw_val in grandfathering_fmv.items():
+            val = _validate_optional_positive_finite(f"grandfathering_fmv[{raw_tk}]", raw_val)
+            if val is not None:
+                norm_tk = _normalize_ticker(raw_tk)
+                normalized_fmv[norm_tk] = val
+                # Also index without exchange suffix for fallback matching
+                base_tk = norm_tk.split(".")[0]
+                normalized_fmv.setdefault(base_tk, val)
+
+    stmt = (
+        select(RealizedLotDisposal, TaxLot.acquired_date)
+        .join(TaxLot, RealizedLotDisposal.tax_lot_id == TaxLot.id)
+    )
+
+    normalized_fy: Optional[str] = None
+    if financial_year is not None and str(financial_year).strip():
+        normalized_fy, start_dt, end_dt = _parse_indian_fy(financial_year)
+        stmt = stmt.where(
+            RealizedLotDisposal.disposal_date >= start_dt,
+            RealizedLotDisposal.disposal_date <= end_dt,
+        )
+
+    stmt = stmt.order_by(
+        RealizedLotDisposal.disposal_date.asc(),
+        RealizedLotDisposal.id.asc(),
+    )
+    result = await db.execute(stmt)
+    rows = result.all()
+
+    fy_buckets: Dict[str, Dict[str, Any]] = {}
+    disposal_items: List[Dict[str, Any]] = []
+
+    for disposal, acquired_dt in rows:
+        disp_date = disposal.disposal_date.date()
+        acq_date = acquired_dt.date() if acquired_dt else disp_date
+        fy_label = _indian_fy_for_date(disp_date)
+
+        qty = float(disposal.quantity_disposed)
+        actual_cost = float(disposal.cost_basis_unit)
+        sale_price = float(disposal.proceeds_unit)
+        alloc_fees = float(disposal.allocated_fees)
+        term_class = disposal.term_class
+
+        deemed_cost = actual_cost
+        grandfathered = False
+        fmv_used: Optional[float] = None
+
+        if term_class == "LTCG" and acq_date <= _GRANDFATHERING_CUTOFF:
+            fmv = normalized_fmv.get(disposal.ticker) or normalized_fmv.get(disposal.ticker.split(".")[0])
+            if fmv is not None and math.isfinite(fmv) and fmv > 0.0:
+                fmv_used = fmv
+                deemed_cost = max(actual_cost, min(fmv, sale_price))
+                grandfathered = deemed_cost > actual_cost + 1e-12
+
+        pnl_gross = (sale_price - deemed_cost) * qty
+        pnl_net = pnl_gross - alloc_fees
+
+        if fy_label not in fy_buckets:
+            fy_buckets[fy_label] = {
+                "financial_year": fy_label,
+                "stcg_gross": 0.0,
+                "stcg_net": 0.0,
+                "ltcg_gross": 0.0,
+                "ltcg_net": 0.0,
+                "stcg_count": 0,
+                "ltcg_count": 0,
+                "grandfathered_count": 0,
+                "total_allocated_fees": 0.0,
+            }
+
+        bucket = fy_buckets[fy_label]
+        bucket["total_allocated_fees"] += alloc_fees
+        if term_class == "STCG":
+            bucket["stcg_gross"] += pnl_gross
+            bucket["stcg_net"] += pnl_net
+            bucket["stcg_count"] += 1
+        else:
+            bucket["ltcg_gross"] += pnl_gross
+            bucket["ltcg_net"] += pnl_net
+            bucket["ltcg_count"] += 1
+            if grandfathered:
+                bucket["grandfathered_count"] += 1
+
+        disposal_items.append(
+            {
+                "disposal_id": disposal.id,
+                "ticker": disposal.ticker,
+                "financial_year": fy_label,
+                "acquired_date": acq_date.isoformat(),
+                "disposal_date": disp_date.isoformat(),
+                "holding_period_days": disposal.holding_period_days,
+                "term_class": term_class,
+                "quantity_disposed": qty,
+                "actual_cost_unit": round(actual_cost, 6),
+                "grandfathering_fmv_unit": round(fmv_used, 6) if fmv_used is not None else None,
+                "deemed_cost_unit": round(deemed_cost, 6),
+                "grandfathered": grandfathered,
+                "proceeds_unit": round(sale_price, 6),
+                "allocated_fees": round(alloc_fees, 6),
+                "realized_pnl_gross": round(pnl_gross, 6),
+                "realized_pnl_net": round(pnl_net, 6),
+                "currency": disposal.currency,
+            }
+        )
+
+    by_fy: List[Dict[str, Any]] = []
+    tot_stcg_gross = 0.0
+    tot_stcg_net = 0.0
+    tot_ltcg_gross = 0.0
+    tot_ltcg_net = 0.0
+    tot_exemption_used = 0.0
+    tot_taxable_ltcg = 0.0
+    tot_taxable_stcg = 0.0
+    tot_est_stcg_tax = 0.0
+    tot_est_ltcg_tax = 0.0
+    tot_grandfathered = 0
+    tot_fees = 0.0
+
+    for fy_label in sorted(fy_buckets.keys()):
+        b = fy_buckets[fy_label]
+        exemption_used = min(max(0.0, b["ltcg_net"]), _INDIAN_LTCG_EXEMPTION_INR)
+        taxable_ltcg = max(0.0, b["ltcg_net"] - _INDIAN_LTCG_EXEMPTION_INR)
+        taxable_stcg = max(0.0, b["stcg_net"])
+        est_stcg_tax = taxable_stcg * _INDIAN_STCG_TAX_RATE
+        est_ltcg_tax = taxable_ltcg * _INDIAN_LTCG_TAX_RATE
+
+        fy_summary = {
+            "financial_year": fy_label,
+            "stcg_gross": round(b["stcg_gross"], 6),
+            "stcg_net": round(b["stcg_net"], 6),
+            "ltcg_gross": round(b["ltcg_gross"], 6),
+            "ltcg_net": round(b["ltcg_net"], 6),
+            "ltcg_exemption_limit": _INDIAN_LTCG_EXEMPTION_INR,
+            "ltcg_exemption_used": round(exemption_used, 6),
+            "taxable_ltcg": round(taxable_ltcg, 6),
+            "taxable_stcg": round(taxable_stcg, 6),
+            "estimated_stcg_tax": round(est_stcg_tax, 6),
+            "estimated_ltcg_tax": round(est_ltcg_tax, 6),
+            "estimated_total_tax": round(est_stcg_tax + est_ltcg_tax, 6),
+            "stcg_count": b["stcg_count"],
+            "ltcg_count": b["ltcg_count"],
+            "grandfathered_count": b["grandfathered_count"],
+            "total_allocated_fees": round(b["total_allocated_fees"], 6),
+        }
+        by_fy.append(fy_summary)
+
+        tot_stcg_gross += b["stcg_gross"]
+        tot_stcg_net += b["stcg_net"]
+        tot_ltcg_gross += b["ltcg_gross"]
+        tot_ltcg_net += b["ltcg_net"]
+        tot_exemption_used += exemption_used
+        tot_taxable_ltcg += taxable_ltcg
+        tot_taxable_stcg += taxable_stcg
+        tot_est_stcg_tax += est_stcg_tax
+        tot_est_ltcg_tax += est_ltcg_tax
+        tot_grandfathered += b["grandfathered_count"]
+        tot_fees += b["total_allocated_fees"]
+
+    return {
+        "portfolio_id": str(portfolio_id),
+        "financial_year": normalized_fy or "ALL",
+        "ltcg_exemption_limit": _INDIAN_LTCG_EXEMPTION_INR,
+        "tax_rates": {
+            "stcg_rate": _INDIAN_STCG_TAX_RATE,
+            "ltcg_rate": _INDIAN_LTCG_TAX_RATE,
+            "grandfathering_cutoff": _GRANDFATHERING_CUTOFF.isoformat(),
+        },
+        "summary": {
+            "stcg_gross": round(tot_stcg_gross, 6),
+            "stcg_net": round(tot_stcg_net, 6),
+            "ltcg_gross": round(tot_ltcg_gross, 6),
+            "ltcg_net": round(tot_ltcg_net, 6),
+            "ltcg_exemption_used": round(tot_exemption_used, 6),
+            "taxable_ltcg": round(tot_taxable_ltcg, 6),
+            "taxable_stcg": round(tot_taxable_stcg, 6),
+            "estimated_stcg_tax": round(tot_est_stcg_tax, 6),
+            "estimated_ltcg_tax": round(tot_est_ltcg_tax, 6),
+            "estimated_total_tax": round(tot_est_stcg_tax + tot_est_ltcg_tax, 6),
+            "total_allocated_fees": round(tot_fees, 6),
+            "grandfathered_disposals_count": tot_grandfathered,
+            "total_disposals": len(disposal_items),
+        },
+        "by_financial_year": by_fy,
+        "disposals": disposal_items,
     }
