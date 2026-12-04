@@ -2431,62 +2431,13 @@ def pairwise_average_correlation_statistics(
 
     def _mean_upper_triangle(draws_first: np.ndarray) -> np.ndarray:
         draws, rows, columns = draws_first.shape
-        if columns < 2 or rows < 1:
+        if columns < 2 or rows < 2:
             return np.full(draws, np.nan)
-        if rust_accel.is_rust_available():
-            if rows < 2:
-                return np.full(draws, np.nan)
-            flat_values = np.ascontiguousarray(draws_first, dtype=np.float64).reshape(
-                draws * rows, columns
-            )
-            flat_indices = np.arange(draws * rows, dtype=np.int64).reshape(draws, rows)
-            return rust_accel.pairwise_avg_corr_bootstrap(flat_values, flat_indices)
-        finite = np.isfinite(draws_first)
-        filled = np.where(finite, draws_first, 0.0)
-        indicator = finite.astype(float)
-        squared = filled * filled
-        # (draws, i, j) accumulators over the rows on which BOTH i and j are
-        # finite. `filled` is already zero wherever a column is not finite, so a
-        # plain product over it carries the pairwise mask for free.
-        overlap = np.matmul(indicator.transpose(0, 2, 1), indicator)
-        sum_i = np.matmul(filled.transpose(0, 2, 1), indicator)
-        sum_j = np.matmul(indicator.transpose(0, 2, 1), filled)
-        cross = np.matmul(filled.transpose(0, 2, 1), filled)
-        sum_sq_i = np.matmul(squared.transpose(0, 2, 1), indicator)
-        sum_sq_j = np.matmul(indicator.transpose(0, 2, 1), squared)
-        upper_index = np.triu_indices(columns, k=1)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            mean_i = sum_i / overlap
-            mean_j = sum_j / overlap
-            covariance = (
-                cross - mean_i * sum_j - mean_j * sum_i + mean_i * mean_j * overlap
-            )
-            variance_i = (
-                sum_sq_i - 2.0 * mean_i * sum_i + mean_i * mean_i * overlap
-            )
-            variance_j = (
-                sum_sq_j - 2.0 * mean_j * sum_j + mean_j * mean_j * overlap
-            )
-            # Guard against catastrophic cancellation on constant series where both
-            # variances evaluate to ~1e-34 roundoff of identical sign: require strictly
-            # positive individual variances exceeding floating-point noise floor.
-            eps_i = 1e-24 * np.maximum(sum_sq_i, 1.0)
-            eps_j = 1e-24 * np.maximum(sum_sq_j, 1.0)
-            valid_var = (variance_i > eps_i) & (variance_j > eps_j)
-            correlations = np.where(
-                valid_var,
-                np.clip(covariance / np.sqrt(np.where(valid_var, variance_i * variance_j, 1.0)), -1.0, 1.0),
-                np.nan,
-            )
-            upper = correlations[:, upper_index[0], upper_index[1]]
-            # pandas' own "not measurable": a pair with fewer than two shared
-            # rows, or no variation, contributes nothing to the mean.
-            usable = np.isfinite(upper) & (
-                overlap[:, upper_index[0], upper_index[1]] >= 2
-            )
-            count = usable.sum(axis=1)
-            total = np.where(usable, np.nan_to_num(upper), 0.0).sum(axis=1)
-        return np.where(count > 0, total / np.maximum(count, 1), np.nan)
+        flat_values = np.ascontiguousarray(draws_first, dtype=np.float64).reshape(
+            draws * rows, columns
+        )
+        flat_indices = np.arange(draws * rows, dtype=np.int64).reshape(draws, rows)
+        return rust_accel.pairwise_avg_corr_bootstrap(flat_values, flat_indices)
 
     def avg_pairwise_correlation(block: Any) -> np.ndarray:
         values = np.asarray(block, dtype=float)

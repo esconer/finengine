@@ -12,7 +12,6 @@ import math
 from unittest.mock import patch
 
 import numpy as np
-import pandas as pd
 import pytest
 from scipy import optimize, stats
 
@@ -442,3 +441,109 @@ def test_rust_accel_automatic_fallback_when_extension_missing() -> None:
         assert rust_accel.is_rust_available() is False
         rate = rust_accel.compute_xirr([-1000.0, 1100.0], [0.0, 365.0])
         assert rate is not None and math.isclose(rate, 0.10, rel_tol=TOL, abs_tol=TOL)
+
+
+# ---------------------------------------------------------------------------
+# 6. FE-RUST regressions: extreme-scale corr, XIRR 1e308, fallback parity, GBM guards
+# ---------------------------------------------------------------------------
+
+
+def test_extreme_scale_correlation_no_overflow_or_underflow() -> None:
+    base = np.array(
+        [
+            [1.0, 2.0, -1.0],
+            [2.0, 4.0, -2.0],
+            [3.0, 6.0, -3.0],
+            [5.0, 10.0, -5.0],
+            [8.0, 16.0, -8.0],
+            [13.0, 26.0, -13.0],
+            [21.0, 42.0, -21.0],
+            [34.0, 68.0, -34.0],
+            [55.0, 110.0, -55.0],
+            [89.0, 178.0, -89.0],
+        ],
+        dtype=np.float64,
+    )
+    indices = np.arange(base.shape[0], dtype=np.int64).reshape(1, base.shape[0])
+    base_rs = rust_accel.pairwise_avg_corr_bootstrap(base, indices)
+    base_py = rust_accel.pairwise_avg_corr_bootstrap(base, indices, force_python=True)
+    assert np.isfinite(base_rs[0])
+    assert abs(base_rs[0] - base_py[0]) < TOL
+
+    for scale in (1e80, 1e-100):
+        scaled = base * scale
+        rs_val = rust_accel.pairwise_avg_corr_bootstrap(scaled, indices)
+        py_val = rust_accel.pairwise_avg_corr_bootstrap(scaled, indices, force_python=True)
+        assert np.isfinite(rs_val[0]), f"non-finite Rust corr at scale={scale}"
+        assert abs(rs_val[0] - base_rs[0]) < TOL
+        assert abs(rs_val[0] - py_val[0]) < TOL
+
+        # Tail dependence matrix at extreme scales
+        _, td_rs = rust_accel.bivariate_tail_dependence_matrix(scaled[:, :2], [5.0, 5.0])
+        _, td_py = rust_accel.bivariate_tail_dependence_matrix(
+            scaled[:, :2], [5.0, 5.0], force_python=True
+        )
+        assert td_rs[0]["unmeasurable_reason"] is None
+        assert td_py[0]["unmeasurable_reason"] is None
+        assert abs(td_rs[0]["linear_correlation"] - 0.9999) < TOL
+        assert abs(td_rs[0]["lower_tail_lambda"] - td_py[0]["lower_tail_lambda"]) < TOL
+
+
+def test_xirr_extreme_scale_1e308_never_fabricates_0_1() -> None:
+    amounts = [-1e308, 1.5e308]
+    days = [0.0, 365.0]
+    r_rs = rust_accel.compute_xirr(amounts, days)
+    r_py = rust_accel.compute_xirr(amounts, days, force_python=True)
+    assert r_rs is not None and math.isclose(r_rs, 0.5, rel_tol=TOL, abs_tol=TOL)
+    assert r_py is not None and math.isclose(r_py, 0.5, rel_tol=TOL, abs_tol=TOL)
+
+
+def test_ledger_xirr_and_analytics_corr_fallback_parity() -> None:
+    from datetime import date, timedelta
+    from app.services.ledger_service import _solve_xirr_rate
+
+    d0 = date(2024, 1, 1)
+    # Same-day offsetting flows must be refused on BOTH Rust and fallback paths
+    offsetting = [
+        (d0, 100.0),
+        (d0, -100.0),
+        (d0 + timedelta(days=365), 50.0),
+        (d0 + timedelta(days=365), -50.0),
+    ]
+    assert _solve_xirr_rate(offsetting) is None
+    with patch.object(rust_accel, "_rust_core", None), patch.object(
+        rust_accel, "HAS_RUST_CORE", False
+    ):
+        assert _solve_xirr_rate(offsetting) is None
+        r_huge = _solve_xirr_rate([(d0, -1e308), (d0 + timedelta(days=365), 1.5e308)])
+        assert r_huge is not None and math.isclose(r_huge, 0.5, rel_tol=TOL, abs_tol=TOL)
+
+    # Analytics pairwise correlation fallback must route through rust_accel (handles 1e80 & 1e-100)
+    block = np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0], [5.0, 10.0]], dtype=np.float64)[
+        :, None, :
+    ]
+    fn = pairwise_average_correlation_statistics()["avg_pairwise_correlation"]
+    with patch.object(rust_accel, "_rust_core", None), patch.object(
+        rust_accel, "HAS_RUST_CORE", False
+    ):
+        for scale in (1e80, 1e-100):
+            res = fn(block * scale)
+            assert np.isfinite(res[0]) and abs(res[0] - 1.0) < TOL
+
+
+def test_gbm_rejects_negative_dt_and_non_finite_scalars() -> None:
+    shocks = np.zeros((2, 3), dtype=np.float64)
+    bad_cases = [
+        (0.08, 0.2, 100.0, -0.01),
+        (float("nan"), 0.2, 100.0, 0.01),
+        (0.08, float("inf"), 100.0, 0.01),
+        (0.08, 0.2, float("-inf"), 0.01),
+        (0.08, 0.2, 100.0, float("nan")),
+    ]
+    for mu, sigma, init, dt in bad_cases:
+        with pytest.raises(ValueError):
+            rust_accel.simulate_gbm_checkpoints(mu, sigma, init, dt, 3, shocks, 2, [0, 3])
+        with pytest.raises(ValueError):
+            rust_accel.simulate_gbm_checkpoints(
+                mu, sigma, init, dt, 3, shocks, 2, [0, 3], force_python=True
+            )

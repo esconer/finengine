@@ -79,6 +79,15 @@ def simulate_gbm_checkpoints(
     force_python: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Simulate GBM paths and return `(terminal_values, checkpoint_matrix)`."""
+    if not (
+        np.isfinite(mu_annual)
+        and np.isfinite(sigma_annual)
+        and np.isfinite(initial_value)
+        and np.isfinite(dt)
+    ):
+        raise ValueError("mu_annual, sigma_annual, initial_value, and dt must all be finite")
+    if float(dt) < 0.0:
+        raise ValueError(f"dt must be non-negative, got {dt}")
     shocks_arr = np.asarray(shocks, dtype=np.float64)
     if shocks_arr.ndim == 2:
         if shocks_arr.shape != (num_paths, steps):
@@ -102,7 +111,7 @@ def simulate_gbm_checkpoints(
         if cp < 0 or cp > steps:
             raise ValueError(f"checkpoint step {cp} out of range [0, {steps}]")
 
-    if _rust_core is not None and not force_python:
+    if HAS_RUST_CORE and _rust_core is not None and not force_python:
         if hasattr(_rust_core, "simulate_gbm_checkpoints_bytes"):
             term_b, cp_b = _rust_core.simulate_gbm_checkpoints_bytes(
                 float(mu_annual),
@@ -178,7 +187,7 @@ def _pairwise_avg_corr_bootstrap_python(
                 with np.errstate(divide="ignore", invalid="ignore"):
                     r = float(np.corrcoef(x, y)[0, 1])
                 if np.isfinite(r):
-                    corr_sum += r
+                    corr_sum += float(np.clip(r, -1.0, 1.0))
                     usable += 1
         out[d] = corr_sum / usable if usable > 0 else np.nan
     return out
@@ -211,7 +220,7 @@ def pairwise_avg_corr_bootstrap(
     if idx_2d.size > 0 and (int(idx_2d.min()) < 0 or int(idx_2d.max()) >= n_rows):
         raise ValueError(f"indices out of bounds for n_rows={n_rows}")
 
-    if _rust_core is not None and not force_python:
+    if HAS_RUST_CORE and _rust_core is not None and not force_python:
         if hasattr(_rust_core, "pairwise_avg_corr_bootstrap_bytes"):
             res_b = _rust_core.pairwise_avg_corr_bootstrap_bytes(
                 vals_2d.tobytes(),
@@ -343,7 +352,7 @@ def bivariate_tail_dependence_matrix(
         None if v is None else float(v) for v in marginal_dfs
     ]
 
-    if _rust_core is not None and not force_python:
+    if HAS_RUST_CORE and _rust_core is not None and not force_python:
         if hasattr(_rust_core, "bivariate_tail_dependence_matrix_bytes"):
             mat_b, raw_records = _rust_core.bivariate_tail_dependence_matrix_bytes(
                 ret_2d.tobytes(),
@@ -407,7 +416,10 @@ def _compute_xirr_python(
     net_cfs_list: List[float] = []
     for d_val in sorted(by_day_net.keys()):
         net_val = by_day_net[d_val]
-        if abs(net_val) > 1e-12 * max(by_day_gross[d_val], 1.0):
+        gross_val = by_day_gross[d_val]
+        if not (np.isfinite(net_val) and np.isfinite(gross_val)):
+            return None
+        if abs(net_val) > 1e-12 * max(gross_val, 1.0):
             net_days_list.append(d_val)
             net_cfs_list.append(net_val)
 
@@ -418,8 +430,15 @@ def _compute_xirr_python(
     if float(np.ptp(days)) <= 0.0:
         return None
 
+    max_abs = float(np.max(np.abs(cfs)))
+    if not np.isfinite(max_abs) or max_abs <= 0.0:
+        return None
+    cfs = cfs / max_abs
+
     years = (days - float(days.min())) / 365.0
     scale = float(np.sum(np.abs(cfs)))
+    if not np.isfinite(scale) or scale <= 0.0:
+        return None
     tol_f = 1e-12 * max(scale, 1.0)
     verify_f = 1e-9 * max(scale, 1.0)
 
@@ -513,7 +532,7 @@ def compute_xirr(
             f"amounts length {len(amounts)} does not match day_offsets length {len(day_offsets)}"
         )
 
-    if _rust_core is not None and not force_python:
+    if HAS_RUST_CORE and _rust_core is not None and not force_python:
         return _rust_core.compute_xirr(
             [float(a) for a in amounts],
             [float(d) for d in day_offsets],
