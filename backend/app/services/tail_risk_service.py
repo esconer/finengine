@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from app.services import rust_accel
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -751,7 +752,6 @@ class TailRiskService:
                 "unmeasurable_pairs": [],
             }
 
-        matrix = np.eye(n, dtype=float)
         pairs_list = []
         unmeasurable_pairs = []
 
@@ -771,50 +771,45 @@ class TailRiskService:
             else:
                 marginal_dfs[t] = None
 
-        for i in range(n):
-            for j in range(i + 1, n):
-                t_i = tickers[i]
-                t_j = tickers[j]
-                lambda_l, rho, nu, unmeasurable_reason = (
-                    cls.calculate_bivariate_tail_dependence(
-                        returns_df[t_i],
-                        returns_df[t_j],
-                        marginal_df_a=marginal_dfs[t_i],
-                        marginal_df_b=marginal_dfs[t_j],
-                    )
-                )
+        returns_arr = returns_df.to_numpy(dtype=np.float64, na_value=np.nan)
+        marginal_df_list = [marginal_dfs[t] for t in tickers]
+        matrix, records = rust_accel.bivariate_tail_dependence_matrix(
+            returns_arr,
+            marginal_df_list,
+        )
 
-                # NaN, deliberately: the matrix is a float array and the cell
-                # has to stay "no measurement" all the way through to the JSON
-                # conversion below. A builtin min/max would swallow it.
-                cell = np.nan if lambda_l is None else lambda_l
-                matrix[i, j] = cell
-                matrix[j, i] = cell
+        for rec in records:
+            t_i = tickers[int(rec["i"])]
+            t_j = tickers[int(rec["j"])]
+            lambda_l = rec["lower_tail_lambda"]
+            rho = rec["linear_correlation"]
+            nu = rec["degrees_of_freedom"]
+            unmeasurable_reason = rec["unmeasurable_reason"]
 
-                if lambda_l is None:
-                    # An unmeasurable pair has no band. "LOW" would be a
-                    # verdict on a quantity nobody measured.
-                    category = "UNMEASURABLE"
-                    unmeasurable_pairs.append({
-                        "pair": [t_i, t_j],
-                        "reason": unmeasurable_reason,
-                    })
-                elif lambda_l >= 0.50:
-                    category = "VERY_HIGH"
-                elif lambda_l >= 0.35:
-                    category = "HIGH"
-                elif lambda_l >= 0.20:
-                    category = "MODERATE"
-                else:
-                    category = "LOW"
-
-                pairs_list.append({
+            if lambda_l is None:
+                # An unmeasurable pair has no band. "LOW" would be a
+                # verdict on a quantity nobody measured.
+                category = "UNMEASURABLE"
+                unmeasurable_pairs.append({
                     "pair": [t_i, t_j],
-                    "lower_tail_lambda": round(lambda_l, 4) if lambda_l is not None else None,
-                    "linear_correlation": round(rho, 4) if rho is not None else None,
-                    "degrees_of_freedom": round(nu, 2) if nu is not None else None,
-                    "risk_category": category,
+                    "reason": unmeasurable_reason,
                 })
+            elif lambda_l >= 0.50:
+                category = "VERY_HIGH"
+            elif lambda_l >= 0.35:
+                category = "HIGH"
+            elif lambda_l >= 0.20:
+                category = "MODERATE"
+            else:
+                category = "LOW"
+
+            pairs_list.append({
+                "pair": [t_i, t_j],
+                "lower_tail_lambda": round(lambda_l, 4) if lambda_l is not None else None,
+                "linear_correlation": round(rho, 4) if rho is not None else None,
+                "degrees_of_freedom": round(nu, 2) if nu is not None else None,
+                "risk_category": category,
+            })
 
         # Sort pairs by lower_tail_lambda descending, measured pairs first and
         # withheld ones after them in discovery order. Comparing None with a

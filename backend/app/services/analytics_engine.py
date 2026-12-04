@@ -2425,12 +2425,22 @@ def pairwise_average_correlation_statistics(
 
     `block` has shape ``(rows, draws, columns)``.
     """
+    from app.services import rust_accel
+
     chunk = max(1, int(draw_chunk))
 
     def _mean_upper_triangle(draws_first: np.ndarray) -> np.ndarray:
         draws, rows, columns = draws_first.shape
         if columns < 2 or rows < 1:
             return np.full(draws, np.nan)
+        if rust_accel.is_rust_available():
+            if rows < 2:
+                return np.full(draws, np.nan)
+            flat_values = np.ascontiguousarray(draws_first, dtype=np.float64).reshape(
+                draws * rows, columns
+            )
+            flat_indices = np.arange(draws * rows, dtype=np.int64).reshape(draws, rows)
+            return rust_accel.pairwise_avg_corr_bootstrap(flat_values, flat_indices)
         finite = np.isfinite(draws_first)
         filled = np.where(finite, draws_first, 0.0)
         indicator = finite.astype(float)

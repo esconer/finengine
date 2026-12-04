@@ -4,20 +4,24 @@ Logging configuration for Daisy Risk Engine
 
 import logging
 import sys
+import threading
 from typing import Optional
 
 from app.config import settings
+
+_LOGGER_LOCK = threading.Lock()
+_HANDLER_TAG = "_daisy_console_handler"
 
 
 def setup_logger(name: str, level: Optional[str] = None) -> logging.Logger:
     """
     Setup logger with proper formatting
-    
+
     Args:
         name: Logger name
         level: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL);
                defaults to settings.log_level (LOG_LEVEL env / .env)
-    
+
     Returns:
         Configured logger instance
     """
@@ -31,25 +35,25 @@ def setup_logger(name: str, level: Optional[str] = None) -> logging.Logger:
         # typo'd LOG_LEVEL must not crash logger setup (falls back to INFO)
         numeric_level = logging.INFO
 
-    # Create logger
-    logger = logging.getLogger(name)
-    logger.setLevel(numeric_level)
+    with _LOGGER_LOCK:
+        logger = logging.getLogger(name)
+        logger.setLevel(numeric_level)
 
-    # Avoid duplicate handlers
-    if logger.handlers:
-        return logger
+        # Update existing managed handler level instead of duplicating or leaving it stale
+        for existing in logger.handlers:
+            if getattr(existing, _HANDLER_TAG, False):
+                existing.setLevel(numeric_level)
+                return logger
 
-    # Create console handler
-    handler = logging.StreamHandler(sys.stdout)
-    handler.setLevel(numeric_level)
-    
-    # Create formatter
-    formatter = logging.Formatter(
-        '%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S'
-    )
-    
-    handler.setFormatter(formatter)
-    logger.addHandler(handler)
-    
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setLevel(numeric_level)
+        setattr(handler, _HANDLER_TAG, True)
+
+        formatter = logging.Formatter(
+            "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+        handler.setFormatter(formatter)
+        logger.addHandler(handler)
+
     return logger

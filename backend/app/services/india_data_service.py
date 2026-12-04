@@ -111,7 +111,8 @@ class IndiaDataService:
         # Resolving the gate per session (not per instance) is what makes one
         # service's write exclude the other's -- two instance locks would not.
         self._db_lock: SessionDbLock = session_db_lock(db)
-        os.makedirs(DATA_NSE_DIR, exist_ok=True)
+        if not os.path.isdir(DATA_NSE_DIR):
+            os.makedirs(DATA_NSE_DIR, exist_ok=True)
 
     def _normalize_bhav_record(self, record: Dict[str, Any], date_dt: datetime) -> Optional[Dict[str, Any]]:
         missing = [field for field in BHAV_REQUIRED_FIELDS if field not in record or record[field] is None]
@@ -131,11 +132,20 @@ class IndiaDataService:
             return None
         if any(numbers[field] <= 0 for field in ("open", "high", "low", "close")):
             return None
-        try:
-            delivery_qty = None if record.get("deliv_qty") is None else int(record["deliv_qty"])
-            delivery_pct = None if record.get("deliv_per") is None else float(record["deliv_per"])
-        except (TypeError, ValueError, OverflowError):
-            return None
+        raw_deliv_qty = record.get("deliv_qty")
+        raw_deliv_per = record.get("deliv_per")
+        delivery_qty: Optional[int] = None
+        delivery_pct: Optional[float] = None
+        if raw_deliv_qty is not None:
+            qty_num = _finite_number(raw_deliv_qty)
+            if qty_num is None or qty_num < 0:
+                return None
+            delivery_qty = int(qty_num)
+        if raw_deliv_per is not None:
+            pct_num = _finite_number(raw_deliv_per)
+            if pct_num is None or pct_num < 0:
+                return None
+            delivery_pct = pct_num
         return {
             "symbol": symbol,
             "date": _naive_date(date_dt),
@@ -351,8 +361,17 @@ class IndiaDataService:
         """Institutional-flow read body; the caller must hold `_db_lock`."""
         if not isinstance(lookback_days, int) or isinstance(lookback_days, bool) or lookback_days < 1:
             raise ProviderInvalidInputError("lookback_days must be a positive integer", provider="india_data")
+        latest_dates_subq = (
+            select(NSEInstitutionalFlow.date)
+            .distinct()
+            .order_by(desc(NSEInstitutionalFlow.date))
+            .limit(lookback_days)
+            .subquery()
+        )
         result = await self.db.execute(
-            select(NSEInstitutionalFlow).order_by(desc(NSEInstitutionalFlow.date))
+            select(NSEInstitutionalFlow)
+            .where(NSEInstitutionalFlow.date.in_(select(latest_dates_subq.c.date)))
+            .order_by(desc(NSEInstitutionalFlow.date))
         )
         flows = result.scalars().all()
         date_map: Dict[str, Dict[str, Any]] = {}
@@ -434,21 +453,34 @@ class IndiaDataService:
         covered_symbols = set()
         latest_date: Optional[str] = None
         cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=lookback_days * 2)
-        for symbol in symbols:
-            clean_symbol = str(symbol).replace(".NS", "").replace(".BO", "").upper().strip()
+        clean_symbols = [
+            str(symbol).replace(".NS", "").replace(".BO", "").upper().strip()
+            for symbol in symbols
+        ]
+        unique_symbols = list(dict.fromkeys(s for s in clean_symbols if s))
+        rows_by_symbol: Dict[str, List[Any]] = {s: [] for s in unique_symbols}
+        if unique_symbols:
             result = await self.db.execute(
                 select(NSEBhavcopy)
-                .where(and_(NSEBhavcopy.symbol == clean_symbol, NSEBhavcopy.date >= cutoff))
-                .order_by(desc(NSEBhavcopy.date))
+                .where(and_(NSEBhavcopy.symbol.in_(unique_symbols), NSEBhavcopy.date >= cutoff))
+                .order_by(NSEBhavcopy.symbol, desc(NSEBhavcopy.date))
             )
-            rows = result.scalars().all()
+            for row in result.scalars().all():
+                rows_by_symbol.setdefault(row.symbol, []).append(row)
+
+        for clean_symbol in clean_symbols:
+            rows = rows_by_symbol.get(clean_symbol, [])
             if rows:
                 row_date = rows[0].date
                 row_date_text = row_date.isoformat() if hasattr(row_date, "isoformat") else str(row_date)[:10]
                 latest_date = max(latest_date or row_date_text, row_date_text)
             if len(rows) < 3:
                 continue
-            delivery = [row.deliv_per for row in rows if row.deliv_per is not None]
+            delivery = [
+                val
+                for val in (_finite_number(row.deliv_per) for row in rows)
+                if val is not None
+            ]
             if len(delivery) < 3:
                 continue
             current = delivery[0]
@@ -522,7 +554,8 @@ class IndiaDataService:
                 if position.market_value and position.market_value > 0
                 else (position.quantity or 0) * (position.last_price or 0)
             )
-            base_value = float(converted_values.get(position.ticker, native_value))
+            converted_raw = converted_values.get(position.ticker)
+            base_value = float(converted_raw) if converted_raw is not None else native_value
             rate = float(fx_rates.get(position.ticker, 1.0) or 1.0)
             ticker = str(position.ticker or "").upper()
             region = str(getattr(position, "region", "") or "").upper()

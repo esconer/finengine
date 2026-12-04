@@ -16,6 +16,7 @@ import inspect
 import json
 import math
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import (
@@ -46,6 +47,7 @@ from app.api.analytics import (
 )
 from app.models.schemas import StressTestRequest
 from app.services.ai_context_india import compose_india_composite
+from app.services.data_service import SessionDbLock, session_db_lock
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -53,7 +55,79 @@ logger = setup_logger(__name__)
 
 SCHEMA_VERSION = "2.0"
 # Set once per export so a "written during this run" timestamp can be recognised.
-_EXPORT_STARTED_AT: List[Optional[datetime]] = [None]
+# ContextVar isolates concurrent exports; _EXPORT_STARTED_AT stays as a fallback
+# for unit tests that override it directly.
+_EXPORT_STARTED_AT: List[Optional[Any]] = [None]
+_EXPORT_STARTED_AT_VAR: ContextVar[Optional[Any]] = ContextVar(
+    "ai_context_export_started_at", default=None
+)
+
+
+def _current_export_started_at() -> Any:
+    current = _EXPORT_STARTED_AT_VAR.get()
+    return current if current is not None else _EXPORT_STARTED_AT[0]
+
+
+class _LockedAsyncSessionProxy:
+    """Serialize AsyncSession operations across concurrent tasks via SessionDbLock."""
+
+    _is_session_db_proxy = True
+
+    def __init__(self, session: Any, lock: SessionDbLock) -> None:
+        self._session = session
+        self._lock = lock
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        async with self._lock:
+            result = self._session.execute(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    async def commit(self) -> Any:
+        async with self._lock:
+            result = self._session.commit()
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    async def rollback(self) -> Any:
+        async with self._lock:
+            result = self._session.rollback()
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    async def flush(self, *args: Any, **kwargs: Any) -> Any:
+        async with self._lock:
+            result = self._session.flush(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    async def scalar(self, *args: Any, **kwargs: Any) -> Any:
+        async with self._lock:
+            result = self._session.scalar(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    async def scalars(self, *args: Any, **kwargs: Any) -> Any:
+        async with self._lock:
+            result = self._session.scalars(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    async def get(self, *args: Any, **kwargs: Any) -> Any:
+        async with self._lock:
+            result = self._session.get(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return await result
+            return result
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._session, name)
 # Public section-status vocabulary, mirrored by AIContextSection.status.
 # A section that was not requested is absent from the export; it is never
 # serialized as a `not_requested` placeholder row.
@@ -503,7 +577,7 @@ def _declared_as_of(value: Any, keys: Tuple[str, ...] = _AS_OF_KEYS) -> Optional
             for text in (_declared_as_of(item, _SERIES_AS_OF_KEYS) for item in value)
             if text
         ]
-        return max(stamps) if stamps else None
+        return max(stamps, key=_timestamp_sort_key) if stamps else None
     return None
 
 
@@ -542,7 +616,7 @@ def _as_of(value: Any) -> Optional[str]:
             if candidate:
                 stamps.append(candidate)
         if stamps:
-            return min(stamps)
+            return min(stamps, key=_timestamp_sort_key)
     return None
 
 
@@ -946,6 +1020,16 @@ def _parse_iso_timestamp(value: Any) -> Optional[datetime]:
         return None
 
 
+def _timestamp_sort_key(text: str) -> Tuple[int, float, str]:
+    """Chronological sort key for ISO dates/timestamps with mixed offsets."""
+    parsed = _parse_iso_timestamp(text)
+    if parsed is None:
+        return (1, 0.0, text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return (0, parsed.timestamp(), text)
+
+
 # Which declared field produced an as-of, so freshness is self-describing.  The
 # keys mirror `_AS_OF_KEYS`; a series resolves through its newest record date.
 _AS_OF_SEMANTICS: Dict[str, str] = {
@@ -1018,7 +1102,7 @@ def _run_timestamp_as_of(data: Any, resolved: Optional[str]) -> Optional[str]:
     stamp = _parse_iso_timestamp(resolved)
     if stamp is None:
         return None
-    started = _parse_iso_timestamp(_EXPORT_STARTED_AT[0])
+    started = _parse_iso_timestamp(_current_export_started_at())
     if started is None:
         return None
     if stamp.tzinfo is None:
@@ -1058,7 +1142,7 @@ def _stale_as_of_warning(resolved: Optional[str]) -> Optional[str]:
     if not resolved:
         return None
     stamp = _parse_iso_timestamp(resolved)
-    started = _parse_iso_timestamp(_EXPORT_STARTED_AT[0])
+    started = _parse_iso_timestamp(_current_export_started_at())
     if stamp is None or started is None:
         return None
     if stamp.tzinfo is None:
@@ -1172,23 +1256,24 @@ def _window_degradation(data: Any) -> Optional[str]:
         block = data.get(key)
         if not isinstance(block, Mapping):
             continue
-        delivered = block.get("covered_days")
-        if delivered is None:
-            delivered = block.get("days")
-        if delivered is None:
-            delivered = block.get("observation_count")
+        delivered_raw = block.get("covered_days")
+        if delivered_raw is None:
+            delivered_raw = block.get("days")
+        if delivered_raw is None:
+            delivered_raw = block.get("observation_count")
+        delivered = _optional_int(delivered_raw)
         requested = data.get("requested_window")
         requested = requested if isinstance(requested, Mapping) else None
         if requested is not None and delivered is not None:
             span = _calendar_span_days(requested.get("start"), requested.get("end"))
-            if span is not None and int(delivered) < span:
+            if span is not None and delivered < span:
                 flags = [
                     name
                     for name, value in block.items()
                     if isinstance(value, bool) and value and "truncat" in name
                 ]
                 return (
-                    f"Only {int(delivered)} of the {span} requested days were "
+                    f"Only {delivered} of the {span} requested days were "
                     "measured"
                     + (f" ({', '.join(flags)})" if flags else "")
                     + ": the delivered window is shorter than the request, so the "
@@ -1196,7 +1281,7 @@ def _window_degradation(data: Any) -> Optional[str]:
                 )
         if block.get("truncated") is True and delivered is not None:
             return (
-                f"The delivered history is truncated: {int(delivered)} day(s) "
+                f"The delivered history is truncated: {delivered} day(s) "
                 "measured, flagged truncated by the endpoint, so this section's "
                 "statistics describe that window and not the requested one"
             )
@@ -1743,11 +1828,17 @@ class PortfolioContextService:
         benchmark_service: Any = None,
         cache_service: Any = None,
     ) -> None:
-        self.db = db
-        self.data_service = data_service or analytics_api.get_data_service(db)
+        self._raw_db = db
+        self._db_lock = session_db_lock(db)
+        self.db = (
+            db
+            if getattr(type(db), "_is_session_db_proxy", False)
+            else _LockedAsyncSessionProxy(db, self._db_lock)
+        )
+        self.data_service = data_service or analytics_api.get_data_service(self.db)
         self.analytics_engine = analytics_engine or analytics_api.get_analytics_engine()
-        self.benchmark_service = benchmark_service or analytics_api.get_benchmark_service(db)
-        self.cache_service = cache_service or analytics_api.get_cache_service(db)
+        self.benchmark_service = benchmark_service or analytics_api.get_benchmark_service(self.db)
+        self.cache_service = cache_service or analytics_api.get_cache_service(self.db)
 
     async def _rollback_quietly(self) -> None:
         try:
@@ -1761,7 +1852,19 @@ class PortfolioContextService:
         options = _validate_options(options or ContextOptions())
         selected = parse_include(",".join(options.include))
         generated_at = _now()
+        export_token = _EXPORT_STARTED_AT_VAR.set(generated_at)
         _EXPORT_STARTED_AT[0] = generated_at
+        try:
+            return await self._build_with_clock(options, selected, generated_at)
+        finally:
+            _EXPORT_STARTED_AT_VAR.reset(export_token)
+
+    async def _build_with_clock(
+        self,
+        options: ContextOptions,
+        selected: Tuple[str, ...],
+        generated_at: str,
+    ) -> Dict[str, Any]:
         warnings: List[str] = []
 
         portfolio_data: Any = None
@@ -1806,7 +1909,11 @@ class PortfolioContextService:
             # their explicit ticker roster rather than treating it as empty.
             active_tickers = list(tickers)
         ticker_csv = ",".join(tickers) if tickers else None
-        total_value = float(portfolio_json.get("total_value", 0.0) or 0.0) if isinstance(portfolio_json, Mapping) else 0.0
+        total_value = (
+            _finite_number(portfolio_json.get("total_value")) or 0.0
+            if isinstance(portfolio_json, Mapping)
+            else 0.0
+        )
         context = _BuildContext(
             options=options,
             base_currency=options.base_currency,
@@ -1846,38 +1953,73 @@ class PortfolioContextService:
             # Market-context pages can still be useful without holdings. Do not
             # launch every portfolio calculation only to return the same empty
             # contract for each one.
+            market_keys = [key for key in selected if key in {"regime", "india_flows"}]
+            if market_keys:
+                market_results = await asyncio.gather(
+                    *(self._collect_section(key, context) for key in market_keys),
+                    return_exceptions=True,
+                )
+                for key, res in zip(market_keys, market_results):
+                    if isinstance(res, BaseException):
+                        sections[key] = self._make_section(
+                            key=key,
+                            data=None,
+                            inputs={},
+                            error=_safe_error(res),
+                            detail=options.detail,
+                        )
+                    else:
+                        sections[key] = res
             for key in selected:
-                if key == "portfolio":
+                if key == "portfolio" or key in sections:
                     continue
-                if key in {"regime", "india_flows"}:
-                    sections[key] = await self._collect_section(key, context)
-                else:
-                    sections[key] = self._make_section(
-                        key=key,
-                        data=None,
-                        inputs={"tickers": tickers},
-                        error=(
-                            "No positive portfolio value available for analytics"
-                            if tickers else "No portfolio positions found"
-                        ),
-                        detail=options.detail,
-                    )
+                sections[key] = self._make_section(
+                    key=key,
+                    data=None,
+                    inputs={"tickers": tickers},
+                    error=(
+                        "No positive portfolio value available for analytics"
+                        if tickers else "No portfolio positions found"
+                    ),
+                    detail=options.detail,
+                )
         else:
-            # Collect non-dashboard sections first so the dashboard can reuse
-            # the exact canonical results instead of issuing duplicate live
-            # calculations for the same page components.
-            for key in selected:
-                if key in {"portfolio", "dashboard"}:
-                    continue
-                section = await self._collect_section(key, context)
-                sections[key] = section
-                context.cached_sections[key] = section
-                if "data" in section:
-                    context.cached[key] = section.get("data")
+            # Collect independent non-dashboard sections concurrently so network
+            # fetches and CPU-offloaded analytics overlap while DB access is
+            # serialized through SessionDbLock. Defer risk_studio when
+            # risk_contribution is also selected so it reuses the cached result.
+            defer_risk_studio = "risk_studio" in selected and "risk_contribution" in selected
+            wave1_keys = [
+                key
+                for key in selected
+                if key not in {"portfolio", "dashboard"}
+                and not (defer_risk_studio and key == "risk_studio")
+            ]
+            if wave1_keys:
+                wave1_results = await asyncio.gather(
+                    *(self._collect_section(key, context) for key in wave1_keys),
+                    return_exceptions=True,
+                )
+                for key, res in zip(wave1_keys, wave1_results):
+                    section = (
+                        self._make_section(
+                            key=key,
+                            data=None,
+                            inputs={},
+                            error=_safe_error(res),
+                            detail=options.detail,
+                        )
+                        if isinstance(res, BaseException)
+                        else res
+                    )
+                    sections[key] = section
+                    context.cached_sections[key] = section
+                    if "data" in section:
+                        context.cached[key] = section.get("data")
 
-            if "dashboard" in selected:
+            async def _build_dashboard_section() -> Dict[str, Any]:
                 dashboard = await self._collect_dashboard(context)
-                sections["dashboard"] = self._make_section(
+                section = self._make_section(
                     key="dashboard",
                     data=dashboard.data,
                     inputs=dashboard.inputs,
@@ -1889,8 +2031,35 @@ class PortfolioContextService:
                 # A composite page is only as fresh as its stalest leg, so the
                 # published date stays the shared `_as_of` composite result and
                 # only its policy is labelled here.
-                sections["dashboard"]["as_of_semantics"] = COMPOSITE_AS_OF_SEMANTICS
-                context.cached_sections["dashboard"] = sections["dashboard"]
+                section["as_of_semantics"] = COMPOSITE_AS_OF_SEMANTICS
+                return section
+
+            wave2_tasks: List[Tuple[str, Awaitable[Dict[str, Any]]]] = []
+            if defer_risk_studio:
+                wave2_tasks.append(("risk_studio", self._collect_section("risk_studio", context)))
+            if "dashboard" in selected:
+                wave2_tasks.append(("dashboard", _build_dashboard_section()))
+            if wave2_tasks:
+                wave2_results = await asyncio.gather(
+                    *(coro for _, coro in wave2_tasks),
+                    return_exceptions=True,
+                )
+                for (key, _), res in zip(wave2_tasks, wave2_results):
+                    section = (
+                        self._make_section(
+                            key=key,
+                            data=None,
+                            inputs={},
+                            error=_safe_error(res),
+                            detail=options.detail,
+                        )
+                        if isinstance(res, BaseException)
+                        else res
+                    )
+                    sections[key] = section
+                    context.cached_sections[key] = section
+                    if "data" in section:
+                        context.cached[key] = section.get("data")
 
         # Keep the envelope's section order aligned with the requested/default
         # catalog even though dashboard collection is intentionally deferred.
@@ -2181,109 +2350,155 @@ class PortfolioContextService:
             "status": _component_status(context.portfolio),
             "data": _jsonable(context.portfolio),
         }
-        components["summary"] = await cached_or_fetch(
-            "summary",
-            None,
-            lambda: analytics_api.get_analytics_summary(
-                db=self.db,
-                data_service=self.data_service,
-                analytics_engine=self.analytics_engine,
-                benchmark_service=self.benchmark_service,
-            ),
-        )
-        components["performance_history"] = _performance_history_component(
-            await self._component(
+
+        async def _collect_perf() -> Dict[str, Any]:
+            raw_perf = await self._component(
                 "performance_history",
                 lambda: self._performance_history_request(context),
+            )
+            return _performance_history_component(raw_perf, PERFORMANCE_HISTORY_DAYS)
+
+        dashboard_specs: List[Tuple[str, Awaitable[Dict[str, Any]]]] = [
+            (
+                "summary",
+                cached_or_fetch(
+                    "summary",
+                    None,
+                    lambda: analytics_api.get_analytics_summary(
+                        db=self.db,
+                        data_service=self.data_service,
+                        analytics_engine=self.analytics_engine,
+                        benchmark_service=self.benchmark_service,
+                    ),
+                ),
             ),
-            PERFORMANCE_HISTORY_DAYS,
-        )
-        components["realized_risk"] = await cached_or_fetch(
-            "realized_risk",
-            "realized_risk",
-            lambda: analytics_api.get_realized_risk(
-                tickers=context.ticker_csv,
-                start=None,
-                end=None,
-                db=self.db,
-                data_service=self.data_service,
-                analytics_engine=self.analytics_engine,
+            ("performance_history", _collect_perf()),
+            (
+                "realized_risk",
+                cached_or_fetch(
+                    "realized_risk",
+                    "realized_risk",
+                    lambda: analytics_api.get_realized_risk(
+                        tickers=context.ticker_csv,
+                        start=None,
+                        end=None,
+                        db=self.db,
+                        data_service=self.data_service,
+                        analytics_engine=self.analytics_engine,
+                    ),
+                ),
             ),
-        )
-        components["forecast_risk"] = await cached_or_fetch(
-            "forecast_risk",
-            "forecast_risk",
-            lambda: analytics_api.get_forecast_risk(
-                model=context.options.forecast_model,
-                horizon=context.options.forecast_horizon,
-                tickers=context.ticker_csv,
-                start=None,
-                end=None,
-                db=self.db,
-                data_service=self.data_service,
-                analytics_engine=self.analytics_engine,
+            (
+                "forecast_risk",
+                cached_or_fetch(
+                    "forecast_risk",
+                    "forecast_risk",
+                    lambda: analytics_api.get_forecast_risk(
+                        model=context.options.forecast_model,
+                        horizon=context.options.forecast_horizon,
+                        tickers=context.ticker_csv,
+                        start=None,
+                        end=None,
+                        db=self.db,
+                        data_service=self.data_service,
+                        analytics_engine=self.analytics_engine,
+                    ),
+                ),
             ),
-        )
-        components["factor_exposure"] = await cached_or_fetch(
-            "factor_exposure",
-            "factor_exposure",
-            lambda: analytics_api.get_factor_exposure(
-                tickers=context.ticker_csv,
-                lookback_days=context.options.factor_lookback_days,
-                db=self.db,
-                data_service=self.data_service,
-                benchmark_service=self.benchmark_service,
-                analytics_engine=self.analytics_engine,
+            (
+                "factor_exposure",
+                cached_or_fetch(
+                    "factor_exposure",
+                    "factor_exposure",
+                    lambda: analytics_api.get_factor_exposure(
+                        tickers=context.ticker_csv,
+                        lookback_days=context.options.factor_lookback_days,
+                        db=self.db,
+                        data_service=self.data_service,
+                        benchmark_service=self.benchmark_service,
+                        analytics_engine=self.analytics_engine,
+                    ),
+                ),
             ),
-        )
-        components["concentration"] = await cached_or_fetch(
-            "concentration",
-            "concentration",
-            lambda: analytics_api.get_concentration_metrics(
-                db=self.db,
-                data_service=self.data_service,
-                analytics_engine=self.analytics_engine,
+            (
+                "concentration",
+                cached_or_fetch(
+                    "concentration",
+                    "concentration",
+                    lambda: analytics_api.get_concentration_metrics(
+                        db=self.db,
+                        data_service=self.data_service,
+                        analytics_engine=self.analytics_engine,
+                    ),
+                ),
             ),
-        )
-        components["liquidity"] = await cached_or_fetch(
-            "liquidity",
-            "liquidity",
-            lambda: analytics_api.get_liquidity_metrics(
-                db=self.db,
-                data_service=self.data_service,
-                analytics_engine=self.analytics_engine,
+            (
+                "liquidity",
+                cached_or_fetch(
+                    "liquidity",
+                    "liquidity",
+                    lambda: analytics_api.get_liquidity_metrics(
+                        db=self.db,
+                        data_service=self.data_service,
+                        analytics_engine=self.analytics_engine,
+                    ),
+                ),
             ),
-        )
-        components["risk_score"] = await cached_or_fetch(
-            "risk_score",
-            None,
-            lambda: analytics_api.get_risk_score(
-                db=self.db,
-                data_service=self.data_service,
-                analytics_engine=self.analytics_engine,
-                benchmark_service=self.benchmark_service,
+            (
+                "risk_score",
+                cached_or_fetch(
+                    "risk_score",
+                    None,
+                    lambda: analytics_api.get_risk_score(
+                        db=self.db,
+                        data_service=self.data_service,
+                        analytics_engine=self.analytics_engine,
+                        benchmark_service=self.benchmark_service,
+                    ),
+                ),
             ),
-        )
-        components["regime"] = await cached_or_fetch(
-            "regime",
-            "regime",
-            lambda: analytics_api.get_regime(
-                lookback_days=1100,
-                with_portfolio=bool(context.tickers),
-                db=self.db,
-                data_service=self.data_service,
-                benchmark=self.benchmark_service,
+            (
+                "regime",
+                cached_or_fetch(
+                    "regime",
+                    "regime",
+                    lambda: analytics_api.get_regime(
+                        lookback_days=1100,
+                        with_portfolio=bool(context.tickers),
+                        db=self.db,
+                        data_service=self.data_service,
+                        benchmark=self.benchmark_service,
+                    ),
+                ),
             ),
-        )
-        components["risk_contribution"] = await cached_or_fetch(
-            "risk_contribution",
-            "risk_contribution",
-            lambda: analytics_api.get_risk_contribution(
-                tickers=context.ticker_csv,
-                db=self.db,
-                data_service=self.data_service,
+            (
+                "risk_contribution",
+                cached_or_fetch(
+                    "risk_contribution",
+                    "risk_contribution",
+                    lambda: analytics_api.get_risk_contribution(
+                        tickers=context.ticker_csv,
+                        db=self.db,
+                        data_service=self.data_service,
+                    ),
+                ),
             ),
+        ]
+        gathered = await asyncio.gather(
+            *(coro for _, coro in dashboard_specs),
+            return_exceptions=True,
         )
+        for (comp_name, _), comp_result in zip(dashboard_specs, gathered):
+            if isinstance(comp_result, BaseException):
+                await self._rollback_quietly()
+                logger.error("AI context component %s failed: %s", comp_name, type(comp_result).__name__)
+                components[comp_name] = {
+                    "status": "unavailable",
+                    "data": None,
+                    "error": _safe_error(comp_result),
+                }
+            else:
+                components[comp_name] = comp_result
         data = {"components": components}
         # Summary linkage and the risk-score delta both need every component to
         # be collected first, because they read canonical sibling results.
@@ -2389,17 +2604,25 @@ class PortfolioContextService:
     async def _collect_stress_testing(self, context: _BuildContext) -> _Collected:
         results: Dict[str, Any] = {}
         failures: Dict[str, str] = {}
-        for scenario in _STRESS_SCENARIOS:
-            try:
-                results[scenario] = await analytics_api.run_stress_test(
-                    StressTestRequest(scenario=scenario, tickers=context.tickers or None),
-                    db=self.db,
-                    data_service=self.data_service,
-                    analytics_engine=self.analytics_engine,
-                )
-            except Exception as exc:
+
+        async def _run_one(scenario_name: str) -> Any:
+            return await analytics_api.run_stress_test(
+                StressTestRequest(scenario=scenario_name, tickers=context.tickers or None),
+                db=self.db,
+                data_service=self.data_service,
+                analytics_engine=self.analytics_engine,
+            )
+
+        gathered = await asyncio.gather(
+            *(_run_one(scenario) for scenario in _STRESS_SCENARIOS),
+            return_exceptions=True,
+        )
+        for scenario, outcome in zip(_STRESS_SCENARIOS, gathered):
+            if isinstance(outcome, BaseException):
                 await self._rollback_quietly()
-                failures[scenario] = _safe_error(exc)
+                failures[scenario] = _safe_error(outcome)
+            else:
+                results[scenario] = outcome
         data = {"scenarios": results, "failures": failures}
         scenario_universes = []
         for scenario in results.values():
@@ -2496,6 +2719,7 @@ class PortfolioContextService:
 
     async def _collect_risk_studio(self, context: _BuildContext) -> _Collected:
         components: Dict[str, Any] = {}
+        studio_tasks: List[Tuple[str, Awaitable[Dict[str, Any]]]] = []
         if "risk_contribution" in context.cached:
             cached = _jsonable(context.cached["risk_contribution"])
             cached_status = _component_status(cached)
@@ -2510,45 +2734,74 @@ class PortfolioContextService:
                 "data": cached,
             }
         else:
-            components["risk_contribution"] = await self._component(
+            studio_tasks.append((
                 "risk_contribution",
-                lambda: analytics_api.get_risk_contribution(
-                    tickers=context.ticker_csv,
-                    db=self.db,
-                    data_service=self.data_service,
+                self._component(
+                    "risk_contribution",
+                    lambda: analytics_api.get_risk_contribution(
+                        tickers=context.ticker_csv,
+                        db=self.db,
+                        data_service=self.data_service,
+                    ),
                 ),
-            )
+            ))
+        studio_tasks.extend([
+            (
+                "tail_dependence",
+                self._component(
+                    "tail_dependence",
+                    lambda: analytics_api.get_tail_risk_and_copula(
+                        tickers=context.ticker_csv,
+                        lookback_days=756,
+                        confidence_level=0.99,
+                        threshold_quantile=0.95,
+                        db=self.db,
+                        data_service=self.data_service,
+                    ),
+                ),
+            ),
+            (
+                "volatility_cone",
+                self._component(
+                    "volatility_cone",
+                    lambda: analytics_api.get_volatility_cone(
+                        tickers=context.ticker_csv,
+                        lookback_days=756,
+                        db=self.db,
+                        data_service=self.data_service,
+                    ),
+                ),
+            ),
+            (
+                "correlation_stability",
+                self._component(
+                    "correlation_stability",
+                    lambda: analytics_api.get_correlation_stability(
+                        tickers=context.ticker_csv,
+                        lookback_days=756,
+                        window_days=60,
+                        db=self.db,
+                        data_service=self.data_service,
+                    ),
+                ),
+            ),
+        ])
+        gathered = await asyncio.gather(
+            *(coro for _, coro in studio_tasks),
+            return_exceptions=True,
+        )
+        for (comp_name, _), outcome in zip(studio_tasks, gathered):
+            if isinstance(outcome, BaseException):
+                await self._rollback_quietly()
+                components[comp_name] = {
+                    "status": "unavailable",
+                    "data": None,
+                    "error": _safe_error(outcome),
+                }
+            else:
+                components[comp_name] = outcome
+        if "risk_contribution" not in context.cached and "risk_contribution" in components:
             context.cached["risk_contribution"] = components["risk_contribution"].get("data")
-        components["tail_dependence"] = await self._component(
-            "tail_dependence",
-            lambda: analytics_api.get_tail_risk_and_copula(
-                tickers=context.ticker_csv,
-                lookback_days=756,
-                confidence_level=0.99,
-                threshold_quantile=0.95,
-                db=self.db,
-                data_service=self.data_service,
-            ),
-        )
-        components["volatility_cone"] = await self._component(
-            "volatility_cone",
-            lambda: analytics_api.get_volatility_cone(
-                tickers=context.ticker_csv,
-                lookback_days=756,
-                db=self.db,
-                data_service=self.data_service,
-            ),
-        )
-        components["correlation_stability"] = await self._component(
-            "correlation_stability",
-            lambda: analytics_api.get_correlation_stability(
-                tickers=context.ticker_csv,
-                lookback_days=756,
-                window_days=60,
-                db=self.db,
-                data_service=self.data_service,
-            ),
-        )
         data = {"components": components}
         coverage_candidates = []
         for component in components.values():
@@ -2694,32 +2947,56 @@ class PortfolioContextService:
         )
 
     async def _collect_india_flows(self, context: _BuildContext) -> _Collected:
-        components = {
-            "institutional_flows": await self._component(
+        india_specs: List[Tuple[str, Awaitable[Dict[str, Any]]]] = [
+            (
                 "institutional_flows",
-                lambda: analytics_api.get_india_institutional_flows(
-                    lookback_days=30,
-                    db=self.db,
+                self._component(
+                    "institutional_flows",
+                    lambda: analytics_api.get_india_institutional_flows(
+                        lookback_days=30,
+                        db=self.db,
+                    ),
                 ),
             ),
-            "delivery_anomalies": await self._component(
+            (
                 "delivery_anomalies",
-                lambda: analytics_api.get_delivery_anomalies(
-                    tickers=context.ticker_csv,
-                    lookback_days=20,
-                    sigma_threshold=2.0,
-                    db=self.db,
+                self._component(
+                    "delivery_anomalies",
+                    lambda: analytics_api.get_delivery_anomalies(
+                        tickers=context.ticker_csv,
+                        lookback_days=20,
+                        sigma_threshold=2.0,
+                        db=self.db,
+                    ),
                 ),
             ),
-            "liquidity_limits": await self._component(
+            (
                 "liquidity_limits",
-                lambda: analytics_api.get_liquidity_limits(
-                    tickers=None,
-                    db=self.db,
-                    data_service=self.data_service,
+                self._component(
+                    "liquidity_limits",
+                    lambda: analytics_api.get_liquidity_limits(
+                        tickers=None,
+                        db=self.db,
+                        data_service=self.data_service,
+                    ),
                 ),
             ),
-        }
+        ]
+        gathered = await asyncio.gather(
+            *(coro for _, coro in india_specs),
+            return_exceptions=True,
+        )
+        components: Dict[str, Any] = {}
+        for (comp_name, _), outcome in zip(india_specs, gathered):
+            if isinstance(outcome, BaseException):
+                await self._rollback_quietly()
+                components[comp_name] = {
+                    "status": "unavailable",
+                    "data": None,
+                    "error": _safe_error(outcome),
+                }
+            else:
+                components[comp_name] = outcome
         composite = compose_india_composite(
             tickers=context.tickers,
             flows=components["institutional_flows"].get("data"),
@@ -2787,7 +3064,7 @@ def _drop_unmeasured_coverage_ratios(payload: Any) -> None:
     """
     for _path, node in _iter_mappings(payload, "payload"):
         ratio = node.get("coverage_ratio")
-        if not (isinstance(ratio, (int, float)) and math.isfinite(ratio)):
+        if isinstance(ratio, bool) or not (isinstance(ratio, (int, float)) and math.isfinite(ratio)):
             continue
         nulls = [key for key in COVERAGE_COUNT_KEYS if key in node and node[key] is None]
         if not nulls:

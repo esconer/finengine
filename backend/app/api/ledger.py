@@ -53,14 +53,14 @@ class TransactionCreate(BaseModel):
         "OPENING_BALANCE",
     ]
     trade_date: Union[datetime, date, str]
-    trade_sequence: int = 0
-    quantity: float = Field(default=0.0, ge=0.0)
-    price: float = Field(default=0.0, ge=0.0)
-    fees: float = Field(default=0.0, ge=0.0)
-    taxes: float = Field(default=0.0, ge=0.0)
+    trade_sequence: int = Field(default=0, ge=0, le=1_000_000)
+    quantity: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    price: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    fees: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    taxes: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
     currency: Optional[Literal["INR", "USD"]] = None
-    fx_rate_to_base: Optional[float] = Field(default=None, gt=0.0)
-    split_ratio: Optional[float] = Field(default=None, gt=0.0)
+    fx_rate_to_base: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False)
+    split_ratio: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False)
     source: str = Field(default="manual", max_length=32)
     idempotency_key: Optional[str] = Field(default=None, max_length=64)
     notes: Optional[str] = Field(default=None, max_length=250)
@@ -68,7 +68,7 @@ class TransactionCreate(BaseModel):
 
 @router.get("/transactions")
 async def list_transactions(
-    ticker: Optional[str] = Query(default=None, description="Optional ticker filter"),
+    ticker: Optional[str] = Query(default=None, max_length=20, description="Optional ticker filter"),
     limit: int = Query(default=200, ge=1, le=2000),
     db: AsyncSession = Depends(get_db_session),
 ) -> Dict[str, Any]:
@@ -109,7 +109,7 @@ async def remove_transaction(
 
 @router.get("/tax-lots")
 async def list_tax_lots(
-    ticker: Optional[str] = Query(default=None, description="Optional ticker filter"),
+    ticker: Optional[str] = Query(default=None, max_length=20, description="Optional ticker filter"),
     include_closed: bool = Query(default=False, description="Include closed tax lots"),
     db: AsyncSession = Depends(get_db_session),
 ) -> Dict[str, Any]:
@@ -122,9 +122,10 @@ async def list_tax_lots(
 
 @router.get("/realized-gains")
 async def list_realized_gains(
-    ticker: Optional[str] = Query(default=None, description="Optional ticker filter"),
+    ticker: Optional[str] = Query(default=None, max_length=20, description="Optional ticker filter"),
     fy: Optional[str] = Query(
         default=None,
+        max_length=16,
         description="Optional Indian Financial Year (April 1 - March 31), e.g. FY2024-25",
     ),
     db: AsyncSession = Depends(get_db_session),
@@ -155,10 +156,15 @@ async def get_portfolio_xirr(
     ),
     as_of: Optional[str] = Query(
         default=None,
+        max_length=32,
         description="Optional valuation date (ISO YYYY-MM-DD); defaults to today UTC",
     ),
     db: AsyncSession = Depends(get_db_session),
 ) -> Dict[str, Any]:
+    if current_market_value is not None and (
+        not math.isfinite(current_market_value) or current_market_value < 0
+    ):
+        raise HTTPException(status_code=400, detail="current_market_value must be finite and non-negative")
     try:
         cmv = (
             current_market_value

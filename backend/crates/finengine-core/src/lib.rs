@@ -784,10 +784,100 @@ fn compute_xirr(amounts: Vec<f64>, day_offsets: Vec<f64>) -> PyResult<Option<f64
 // PyO3 module registration
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// Zero-boxing byte-buffer fast paths (avoids Python list[float] boxing)
+// ---------------------------------------------------------------------------
+
+#[inline]
+fn decode_f64_ne(bytes: &[u8]) -> PyResult<Vec<f64>> {
+    if bytes.len() % 8 != 0 {
+        return Err(PyValueError::new_err("f64 byte buffer length must be a multiple of 8"));
+    }
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|c| f64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+        .collect())
+}
+
+#[inline]
+fn decode_u64_as_usize_ne(bytes: &[u8]) -> PyResult<Vec<usize>> {
+    if bytes.len() % 8 != 0 {
+        return Err(PyValueError::new_err("u64 byte buffer length must be a multiple of 8"));
+    }
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|c| u64::from_ne_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as usize)
+        .collect())
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn simulate_gbm_checkpoints_bytes<'py>(
+    py: Python<'py>,
+    mu_annual: f64,
+    sigma_annual: f64,
+    initial_value: f64,
+    dt: f64,
+    steps: usize,
+    shocks_bytes: &[u8],
+    num_paths: usize,
+    checkpoint_steps: Vec<usize>,
+) -> PyResult<(pyo3::Bound<'py, pyo3::types::PyBytes>, pyo3::Bound<'py, pyo3::types::PyBytes>)> {
+    let shocks_flat = decode_f64_ne(shocks_bytes)?;
+    let (terminals, matrix) = simulate_gbm_checkpoints(
+        py,
+        mu_annual,
+        sigma_annual,
+        initial_value,
+        dt,
+        steps,
+        shocks_flat,
+        num_paths,
+        checkpoint_steps,
+    )?;
+    let mut term_bytes = Vec::with_capacity(terminals.len() * 8);
+    for v in terminals {
+        term_bytes.extend_from_slice(&v.to_ne_bytes());
+    }
+    let n_cp = matrix.first().map_or(0, |r| r.len());
+    let mut mat_bytes = Vec::with_capacity(num_paths * n_cp * 8);
+    for row in matrix {
+        for v in row {
+            mat_bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+    }
+    Ok((
+        pyo3::types::PyBytes::new(py, &term_bytes),
+        pyo3::types::PyBytes::new(py, &mat_bytes),
+    ))
+}
+
+#[pyfunction]
+fn pairwise_avg_corr_bootstrap_bytes<'py>(
+    py: Python<'py>,
+    values_bytes: &[u8],
+    n_rows: usize,
+    n_cols: usize,
+    indices_bytes: &[u8],
+    n_draws: usize,
+) -> PyResult<pyo3::Bound<'py, pyo3::types::PyBytes>> {
+    let values_flat = decode_f64_ne(values_bytes)?;
+    let indices_flat = decode_u64_as_usize_ne(indices_bytes)?;
+    let res = pairwise_avg_corr_bootstrap(py, values_flat, n_rows, n_cols, indices_flat, n_draws)?;
+    let mut out_bytes = Vec::with_capacity(res.len() * 8);
+    for v in res {
+        out_bytes.extend_from_slice(&v.to_ne_bytes());
+    }
+    Ok(pyo3::types::PyBytes::new(py, &out_bytes))
+}
+
 #[pymodule]
 fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(simulate_gbm_checkpoints, m)?)?;
+    m.add_function(wrap_pyfunction!(simulate_gbm_checkpoints_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(pairwise_avg_corr_bootstrap, m)?)?;
+    m.add_function(wrap_pyfunction!(pairwise_avg_corr_bootstrap_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(bivariate_tail_dependence_matrix, m)?)?;
     m.add_function(wrap_pyfunction!(compute_xirr, m)?)?;
     Ok(())

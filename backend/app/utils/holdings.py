@@ -21,9 +21,10 @@ exchange-history measurements that do not lengthen a holding window.
 """
 
 from datetime import date
+import logging
+import math
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-import logging
 import numpy as np
 import pandas as pd
 
@@ -47,6 +48,14 @@ ANALYTICS_START_SOURCES = (
     ANALYTICS_START_SOURCE_INFERRED,
     ANALYTICS_START_SOURCE_UNKNOWN,
 )
+
+
+def _naive_date_timestamp(value: Any) -> pd.Timestamp:
+    """Parse a date-like value into a tz-naive midnight pd.Timestamp."""
+    ts = pd.Timestamp(value)
+    if ts.tzinfo is not None:
+        ts = ts.tz_localize(None)
+    return ts.normalize()
 
 
 def effective_start(active_from: Optional[Dict[str, Optional[str]]]) -> Optional[str]:
@@ -80,7 +89,7 @@ def implied_start_from_price(
         target = float(buy_price)
     except (TypeError, ValueError):
         return None
-    if not target or target <= 0 or price_series is None or len(price_series) == 0:
+    if not math.isfinite(target) or target <= 0 or price_series is None or len(price_series) == 0:
         return None
     try:
         frame = pd.DataFrame({"close": pd.to_numeric(price_series, errors="coerce")})
@@ -90,7 +99,7 @@ def implied_start_from_price(
             frame.index = frame.index.tz_localize(None)
         frame.index = frame.index.normalize()
         if added_on is not None:
-            cutoff = pd.Timestamp(added_on).normalize()
+            cutoff = _naive_date_timestamp(added_on)
             frame = frame[frame.index < cutoff]
         rel = (frame["close"] - target).abs() / target
         hits = frame[rel <= tolerance]
@@ -183,7 +192,7 @@ def holding_window_detail(
     if eff is None:
         return dict(price_data_dict), effectives, detail
     try:
-        cutoff = pd.Timestamp(eff).normalize()
+        cutoff = _naive_date_timestamp(eff)
     except Exception:
         return dict(price_data_dict), effectives, detail
     masked: Dict[str, pd.Series] = {}
@@ -425,7 +434,7 @@ def position_history_note(
     parts = [f"{head} — {analytics_start_claim(analytics_start, analytics_start_source, stored_added_on)}"]
     if coverage_reason:
         parts.append(f"Exchange coverage: {coverage_reason}")
-    if declared_limited is not None:
+    if declared_limited:
         parts.append("Feed reports limited exchange history for this ticker")
     if buy_price_inferred and buy_price_inferred != analytics_start:
         parts.append(f"A later buy-price match on {buy_price_inferred} was not used")
@@ -445,25 +454,32 @@ def portfolio_regime_summary(sub: pd.Series) -> Dict[str, Any]:
     reported, so a week-old book can never display a triple-digit
     "annualized" artefact.
     """
-    sub = sub.dropna()
+    sub = pd.to_numeric(sub, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
     n = len(sub)
     total = float(np.prod(1.0 + sub.values) - 1.0) if n else 0.0
+    if not math.isfinite(total):
+        total = 0.0
+    raw_std = float(sub.std()) if n > 1 else float("nan")
     ann_v = (
-        float(sub.std() * np.sqrt(252))
-        if n >= MIN_ANNUALIZE_DAYS and n > 1 and not np.isnan(sub.std())
+        float(raw_std * np.sqrt(252))
+        if n >= MIN_ANNUALIZE_DAYS and n > 1 and math.isfinite(raw_std)
         else None
     )
     out: Dict[str, Any] = {
         "days": int(n),
         "ann_ret": None,
-        "ann_vol": round(ann_v, 4) if ann_v is not None else None,
+        "ann_vol": round(ann_v, 4) if ann_v is not None and math.isfinite(ann_v) else None,
         "total_ret": round(total, 4),
         "annualized": False,
     }
     if n >= MIN_ANNUALIZE_DAYS:
         cum_p = float(np.prod(1.0 + sub.values))
-        port_cagr = float((cum_p ** (252.0 / n)) - 1.0) if cum_p > 0 else float(sub.mean() * 252)
-        out["ann_ret"] = round(port_cagr, 4)
+        port_cagr = (
+            float((cum_p ** (252.0 / n)) - 1.0)
+            if math.isfinite(cum_p) and cum_p > 0
+            else float(sub.mean() * 252)
+        )
+        out["ann_ret"] = round(port_cagr, 4) if math.isfinite(port_cagr) else None
         out["annualized"] = True
     return out
 

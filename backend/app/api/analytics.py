@@ -3,9 +3,11 @@ Analytics API endpoints for risk calculations and portfolio analytics
 """
 
 import asyncio
+import copy
 import inspect
 import math
 import time
+import weakref
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -222,7 +224,7 @@ class MonteCarloRequest(BaseModel):
 
 # One semaphore per event loop keeps CPU offload bounded without sharing a
 # loop-affine primitive across TestClient/application loops.
-_cpu_semaphores: Dict[Any, asyncio.Semaphore] = {}
+_cpu_semaphores: "weakref.WeakKeyDictionary[Any, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
 
 
 def _cpu_semaphore() -> asyncio.Semaphore:
@@ -8525,12 +8527,18 @@ async def get_risk_score(
         
         price_data_dict = {}
         calculation_tickers = _active_weight_tickers(weights)
-        for ticker in calculation_tickers:
-            try:
-                df = await data_service.fetch_historical_data(ticker, start, end)
-            except Exception:
-                logger.warning("Risk-score history unavailable for %s", ticker)
-                continue
+        rs_sem = asyncio.Semaphore(5)
+
+        async def _fetch_risk_score_leg(ticker: str):
+            async with rs_sem:
+                try:
+                    df = await data_service.fetch_historical_data(ticker, start, end)
+                    return ticker, df
+                except Exception:
+                    logger.warning("Risk-score history unavailable for %s", ticker)
+                    return ticker, None
+
+        for ticker, df in await asyncio.gather(*(_fetch_risk_score_leg(t) for t in calculation_tickers)):
             if df is not None and not df.empty:
                 _assign_price(price_data_dict, ticker, df)
         
@@ -10518,7 +10526,8 @@ async def get_risk_contribution(
             "portfolio_volatility_annualized": round(sigma_p, 4),
             "portfolio_var_95_daily": published_tail["portfolio_var_95_daily"],
             "portfolio_cvar_95_daily": published_tail["portfolio_cvar_95_daily"],
-            "estimate_uncertainty": _risk_contribution_tail_uncertainty(
+            "estimate_uncertainty": await _run_cpu(
+                _risk_contribution_tail_uncertainty,
                 port_ret,
                 var_95=var_95,
                 tail_mask=tail,
@@ -10538,6 +10547,8 @@ async def get_risk_contribution(
         # verdict stays in `full_history` and is never overwritten by it.
         result["full_history"] = full_history
         return result
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
     except HTTPException:
         raise
     except Exception:
@@ -10614,7 +10625,8 @@ async def run_optimization(
                 # mean and standard deviation, so the block is built when one
                 # exists and declared absent - never omitted - when it does not.
                 "estimate_uncertainty": (
-                    optimizer_estimate_uncertainty(
+                    await _run_cpu(
+                        optimizer_estimate_uncertainty,
                         measured_returns.to_frame("A"),
                         np.array([1.0]),
                         {
@@ -11119,6 +11131,8 @@ async def get_regime(
             result["portfolio_data_status"] = "unavailable"
             result["data_status"] = "unavailable"
         return result
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
     except ValueError:
         raise HTTPException(status_code=409, detail="Analytics request could not be completed")
     except HTTPException:
@@ -12685,15 +12699,22 @@ async def get_liquidity_limits(
 
         price_dfs = {}
         fetch_failures: Dict[str, str] = {}
-        for p in positions:
-            try:
-                df = await data_service.fetch_historical_data(p.ticker, start, end)
-            except Exception as exc:
-                fetch_failures[p.ticker] = type(exc).__name__
-                logger.warning("Liquidity history unavailable for %s: %s", p.ticker, type(exc).__name__)
-                continue
-            if df is not None and not df.empty:
-                price_dfs[p.ticker] = df
+        ll_sem = asyncio.Semaphore(5)
+
+        async def _fetch_liq_limit_leg(ticker: str):
+            async with ll_sem:
+                try:
+                    df = await data_service.fetch_historical_data(ticker, start, end)
+                    return ticker, df, None
+                except Exception as exc:
+                    logger.warning("Liquidity history unavailable for %s: %s", ticker, type(exc).__name__)
+                    return ticker, None, type(exc).__name__
+
+        for ticker, df, err_name in await asyncio.gather(*(_fetch_liq_limit_leg(p.ticker) for p in positions)):
+            if err_name is not None:
+                fetch_failures[ticker] = err_name
+            elif df is not None and not df.empty:
+                price_dfs[ticker] = df
 
         from app.services.india_data_service import IndiaDataService
         india_svc = IndiaDataService(db=db)
@@ -12970,7 +12991,7 @@ async def get_tail_risk_and_copula(
         cache_generation = _TAILS_CACHE_GENERATION
         cached = _TAILS_RESPONSE_CACHE.get(cache_key)
         if cached is not None and (time.monotonic() - cached[0]) < _TAILS_CACHE_TTL_SECONDS:
-            return cached[1]
+            return copy.deepcopy(cached[1])
         wide_ret, port_ret, _ = await _build_wide_returns(ticker_list, weights, start, end, data_service)
 
         if len(port_ret) < 30:
@@ -13007,11 +13028,13 @@ async def get_tail_risk_and_copula(
             **_gpd_shape_usage_disclosure(evt_stats),
         }
         if cache_generation == _TAILS_CACHE_GENERATION:
-            _TAILS_RESPONSE_CACHE[cache_key] = (time.monotonic(), response)
+            _TAILS_RESPONSE_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(response))
             # Evict oldest entries beyond the cap (insertion order == age order).
             while len(_TAILS_RESPONSE_CACHE) > _TAILS_CACHE_MAX_ENTRIES:
                 _TAILS_RESPONSE_CACHE.pop(next(iter(_TAILS_RESPONSE_CACHE)))
         return response
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
     except HTTPException:
         raise
     except ValueError:
@@ -13769,7 +13792,10 @@ async def post_marginal_trade_impact(
     # assigns 1/N to any ticker absent from the positions table, which would
     # turn "buy X at 5%" into a different portfolio rather than a perturbation
     # of this one.
-    raw_weights = await _load_portfolio_allocation(db)
+    try:
+        raw_weights = await _load_portfolio_allocation(db)
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
     current = {
         str(ticker).upper(): float(weight)
         for ticker, weight in (raw_weights or {}).items()

@@ -29,6 +29,8 @@ import pandas as pd
 from arch.bootstrap import StationaryBootstrap
 from scipy.stats import t as student_t
 
+from app.services import rust_accel
+
 TRADING_DAYS = 252
 BLOCK_LENGTH = 21
 DEFAULT_PATHS = 2000
@@ -123,6 +125,9 @@ def _simulate_gbm(
     log_paths = np.cumsum(log_increments, axis=1)
     paths = initial_value * np.exp(log_paths)
     return np.hstack([np.full((num_paths, 1), initial_value), paths])
+
+
+_DEFAULT_SIMULATE_GBM = _simulate_gbm
 
 
 def _fit_student_t(
@@ -269,6 +274,30 @@ def _simulate_bounded_checkpoints(
 
     for start in range(0, num_paths, chunk_paths):
         count = min(chunk_paths, num_paths - start)
+        if (
+            method == "gbm"
+            and _simulate_gbm is _DEFAULT_SIMULATE_GBM
+            and rust_accel.is_rust_available()
+        ):
+            _assert_bounded_low_level_chunk(count, steps)
+            shocks = rng.standard_normal((count, steps))
+            chunk_terminal, chunk_cp = rust_accel.simulate_gbm_checkpoints(
+                mu_annual,
+                sigma_annual,
+                initial_value,
+                1.0 / TRADING_DAYS,
+                steps,
+                shocks,
+                count,
+                checkpoint_steps,
+            )
+            if not (np.isfinite(chunk_terminal).all() and np.isfinite(chunk_cp).all()):
+                raise ValueError("gbm simulation returned non-finite path values")
+            stop = start + count
+            terminal[start:stop] = chunk_terminal
+            checkpoint_values[start:stop, :] = chunk_cp
+            del shocks, chunk_terminal, chunk_cp
+            continue
         if method == "gbm":
             paths = _simulate_gbm(
                 mu_annual, sigma_annual, initial_value, horizon_years, count, rng

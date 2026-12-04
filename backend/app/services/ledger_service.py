@@ -695,6 +695,13 @@ def _solve_xirr_rate(dated_flows: Sequence[Tuple[date, float]]) -> Optional[floa
     if len(dated_flows) < 2:
         return None
     d0 = min(d for d, _ in dated_flows)
+    from app.services import rust_accel
+
+    if rust_accel.is_rust_available():
+        amounts = [float(cf) for _, cf in dated_flows]
+        day_offsets = [float((d - d0).days) for d, _ in dated_flows]
+        return rust_accel.compute_xirr(amounts, day_offsets)
+
     flows = [((d - d0).days / 365.0, cf) for d, cf in dated_flows]
     scale = max(1.0, sum(abs(cf) for _, cf in flows))
 

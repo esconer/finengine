@@ -226,7 +226,8 @@ def normalization_block(
     """
     cleaned = _clean_weights(weights)
     gross = float(sum(abs(value) for value in cleaned.values()))
-    tol = max(0.0, float(tolerance))
+    raw_tol = float(tolerance)
+    tol = max(0.0, raw_tol) if math.isfinite(raw_tol) else GROSS_EXPOSURE_TOLERANCE
 
     if gross <= tol:
         mode = _MODE_EMPTY
@@ -299,8 +300,9 @@ def normalize_rebalance_weights(
     """
     submitted = _clean_weights(new_weights)
     gross = gross_exposure(submitted)
-    tol = max(0.0, float(tolerance))
-    block = normalization_block(submitted)
+    raw_tol = float(tolerance)
+    tol = max(0.0, raw_tol) if math.isfinite(raw_tol) else GROSS_EXPOSURE_TOLERANCE
+    block = normalization_block(submitted, tolerance=tol)
 
     if gross > 1.0 + tol:
         return {
@@ -461,7 +463,7 @@ def build_sizing_basis(
     all. When no such row exists the basis is `unavailable` and the caller
     reports no executable amounts.
     """
-    requested = [str(t) for t in (tickers or [])]
+    requested = list(dict.fromkeys(str(t) for t in (tickers or [])))
     empty = {
         "sizing_price": {},
         "sizing_price_as_of": None,
@@ -538,6 +540,8 @@ def resolve_notional_floor(
         try:
             candidate = abs(float(override))
         except (TypeError, ValueError):
+            candidate = 0.0
+        if not math.isfinite(candidate):
             candidate = 0.0
         return candidate
     floor = MIN_MATERIAL_NOTIONAL
@@ -624,6 +628,12 @@ def build_trade_instructions(
 
         amount = half_up_to(delta * budget, AMOUNT_DECIMALS)
         entry["amount"] = amount
+        if amount is None:
+            entry["status"] = "unavailable"
+            entry["reason"] = "notional_non_finite"
+            unavailable.append(ticker)
+            trades[ticker] = entry
+            continue
         if price is None:
             # The notional is knowable; the whole-share instruction is not.
             entry["status"] = "unavailable"
@@ -711,7 +721,10 @@ def build_trade_instructions(
             "tolerance_breach_tickers": sorted(
                 ticker
                 for ticker, residual in residuals_by_ticker.items()
-                if abs(residual) > tolerances_by_ticker.get(ticker, float("inf")) + 1e-9
+                if abs(residual)
+                > tolerances_by_ticker.get(ticker, float("inf"))
+                + AMOUNT_ROUNDING_QUANTUM
+                + 1e-9
             ),
             "below_minimum_notional_tickers": below_minimum,
             "immaterial_no_op_tickers": immaterial,

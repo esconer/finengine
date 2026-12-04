@@ -68,15 +68,19 @@ async def set_primary_source(db: AsyncSession, source: str) -> str:
     """Persist the primary source and invalidate data fetched under the old cascade."""
     global _ACTIVE_SOURCE_ORDER
     validated = validate_source(source)
-    _ACTIVE_SOURCE_ORDER = source_order_for(validated)
     previous = await get_setting(db, PREFERENCE_KEY)
     stmt = sqlite_insert(AppSetting.__table__).values(key=PREFERENCE_KEY, value=validated)
     stmt = stmt.on_conflict_do_update(
         index_elements=[AppSetting.key],
         set_={"value": stmt.excluded.value, "updated_on": stmt.excluded.updated_on},
     )
-    await db.execute(stmt)
-    await db.commit()
+    try:
+        await db.execute(stmt)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    _ACTIVE_SOURCE_ORDER = source_order_for(validated)
     # Sessions built with expire_on_commit=False would otherwise serve the
     # pre-update identity-map row on subsequent entity selects.
     db.expire_all()

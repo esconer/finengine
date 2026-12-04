@@ -13,6 +13,8 @@ from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager, suppress
 import asyncio
+import json
+import math
 import time
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import Receive, Scope, Send
@@ -44,26 +46,63 @@ class _HealthExemptHTTPSRedirectMiddleware(HTTPSRedirectMiddleware):
         await super().__call__(scope, receive, send)
 
 
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively replace non-finite floats (NaN/Inf/-Inf) with None."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json_value(v) for v in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json_value(v) for v in value]
+    return value
+
+
+class SafeJSONResponse(JSONResponse):
+    """RFC 8259 compliant JSONResponse that degrades NaN/Inf to null instead of 500."""
+
+    def render(self, content: Any) -> bytes:
+        try:
+            serialized = json.dumps(
+                content,
+                ensure_ascii=False,
+                allow_nan=False,
+                indent=None,
+                separators=(",", ":"),
+            )
+        except ValueError:
+            serialized = json.dumps(
+                _sanitize_json_value(content),
+                ensure_ascii=False,
+                allow_nan=False,
+                indent=None,
+                separators=(",", ":"),
+            )
+        return serialized.encode("utf-8")
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Add security headers to all responses"""
-    
+
     async def dispatch(self, request: Request, call_next: Callable) -> Any:
-        start_time = time.time()
-        
+        start_time = time.perf_counter()
+
         response = await call_next(request)
-        
+
         # Add security headers
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        if settings.environment == "production" or request.url.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-        
+
         # Add custom headers
         response.headers["X-API-Version"] = "v1"
-        response.headers["X-Response-Time"] = f"{time.time() - start_time:.3f}s"
-        
+        response.headers["X-Response-Time"] = f"{time.perf_counter() - start_time:.3f}s"
+
         return response
 
 
@@ -78,14 +117,16 @@ async def lifespan(app: FastAPI):
     
     yield
     
-    # Cleanup on shutdown
+    # Cleanup on shutdown — always dispose DB connections even if task cleanup fails
     logger.info("Shutting down Daisy Risk Engine Backend")
-    task = websocket.update_task
-    if task and not task.done():
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
-    await close_db_connections()
+    try:
+        task = websocket.update_task
+        if task and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+    finally:
+        await close_db_connections()
 
 
 # Create FastAPI application
@@ -95,23 +136,15 @@ app = FastAPI(
     version="0.1.0",
     docs_url="/docs",
     redoc_url="/redoc",
+    default_response_class=SafeJSONResponse,
     lifespan=lifespan,
 )
 
-# Add production middleware
-if settings.environment == "production":
-    # Security middleware for production
-    app.add_middleware(_HealthExemptHTTPSRedirectMiddleware)
-    # Hosts come from Settings (env ALLOWED_HOSTS), the same source as the CORS
-    # origins below. This list used to be a literal here, which made the host
-    # gate the one security control no env var could reach -- setting
-    # ALLOWED_ORIGINS to add a domain did not add it here.
-    app.add_middleware(
-        TrustedHostMiddleware,
-        allowed_hosts=settings.allowed_hosts
-    )
+# Middleware stack (Starlette executes in LIFO order: last added = outermost):
+# Request flow:
+#   [prod: _HealthExemptHTTPSRedirect -> TrustedHost] -> SecurityHeaders -> CORS -> GZip -> App
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
-# CORS middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -120,19 +153,32 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Compression middleware
-app.add_middleware(GZipMiddleware, minimum_size=1000)
-
-# Security headers middleware
 app.add_middleware(SecurityHeadersMiddleware)
+
+if settings.environment == "production":
+    # Hosts come from Settings (env ALLOWED_HOSTS), the same source as the CORS
+    # origins above.
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=settings.allowed_hosts,
+    )
+    app.add_middleware(_HealthExemptHTTPSRedirectMiddleware)
 
 # Global exception handler
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """Global exception handler. Must return a Response (never a plain dict),
     otherwise Starlette raises a secondary failure while handling the error."""
-    logger.error("Unhandled application error")
-    return JSONResponse(
+    method = getattr(request, "method", "UNKNOWN")
+    url = getattr(request, "url", None)
+    path = getattr(url, "path", "UNKNOWN") if url is not None else "UNKNOWN"
+    logger.error(
+        "Unhandled application error (%s) on %s %s",
+        type(exc).__name__,
+        method,
+        path,
+    )
+    return SafeJSONResponse(
         status_code=500,
         content={
             "error": "Internal server error",

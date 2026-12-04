@@ -19,7 +19,9 @@ Licensed under the Apache License, Version 2.0.
 """
 
 import asyncio
+import math
 import time
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -33,6 +35,7 @@ from app.services.cache_service import (
     get_cache_generation,
     get_runtime_cache_snapshot,
 )
+from app.config import settings
 from app.services.data_service import canonical_ticker, DataService
 from app.utils.logger import setup_logger
 
@@ -46,8 +49,6 @@ def _normalize(ticker: str) -> str:
 
 def _yf_retry(func, max_retries: int = 3, base_delay: float = 2.0):
     """Exponential backoff around yfinance rate limits (TradingAgents)."""
-    import time
-
     from yfinance.exceptions import YFRateLimitError
 
     for attempt in range(max_retries + 1):
@@ -62,22 +63,26 @@ def _yf_retry(func, max_retries: int = 3, base_delay: float = 2.0):
                 raise
 
 
-async def _to_thread(func, *args):
+async def _to_thread(func, *args, timeout: Optional[float] = None):
+    effective_timeout = settings.yfinance_timeout if timeout is None else timeout
+    if effective_timeout is not None and effective_timeout > 0:
+        return await asyncio.wait_for(asyncio.to_thread(func, *args), timeout=effective_timeout)
     return await asyncio.to_thread(func, *args)
 
 
 # Mirror bfinance's 24h SQLite cache (bfinance/ticker.py) for the yfinance
 # fundamentals tier so fallback requests don't re-hit Yahoo every call (O-01).
 YF_FUNDAMENTALS_TTL_SECONDS = 24 * 60 * 60
+_YF_FUNDAMENTALS_MAX_ENTRIES = 512
 
 
 class CompanyDataService:
     """Fundamentals / statements / insider feed on top of yfinance."""
 
     def __init__(self, db_session=None, cache_service=None):
-        # norm_ticker -> (generation, fetched_at_epoch, payload); local to the
-        # instance (process-wide singleton in prod, fresh per test).
-        self._yf_fundamentals_cache: Dict[str, tuple] = {}
+        # Bounded LRU: norm_ticker -> (generation, fetched_at_epoch, payload);
+        # local to the instance (process-wide singleton in prod, fresh per test).
+        self._yf_fundamentals_cache: "OrderedDict[str, tuple]" = OrderedDict()
         self.cache_service = cache_service
         if self.cache_service is None and db_session is not None:
             from app.services.cache_service import CacheService
@@ -237,6 +242,8 @@ class CompanyDataService:
                     and time.time() - cached_ts < YF_FUNDAMENTALS_TTL_SECONDS
                     and cache_generation_is_current(generation)
                 ):
+                    if isinstance(self._yf_fundamentals_cache, OrderedDict):
+                        self._yf_fundamentals_cache.move_to_end(norm_ticker)
                     return cached_payload
 
             def _fetch() -> Dict[str, Any]:
@@ -279,7 +286,14 @@ class CompanyDataService:
             if len(out) <= 2:  # only ticker/source -> stub info dict
                 raise UnknownTickerError("No fundamental fields returned", provider="yfinance")
             if cache_enabled and cache_generation_is_current(generation):
+                if isinstance(self._yf_fundamentals_cache, OrderedDict) and norm_ticker in self._yf_fundamentals_cache:
+                    self._yf_fundamentals_cache.move_to_end(norm_ticker)
                 self._yf_fundamentals_cache[norm_ticker] = (generation, time.time(), out)
+                while len(self._yf_fundamentals_cache) > _YF_FUNDAMENTALS_MAX_ENTRIES:
+                    if isinstance(self._yf_fundamentals_cache, OrderedDict):
+                        self._yf_fundamentals_cache.popitem(last=False)
+                    else:
+                        self._yf_fundamentals_cache.pop(next(iter(self._yf_fundamentals_cache)))
             return out
 
         # Cascade per the user's preferred vendor order.  Preserve the deepest
@@ -289,7 +303,12 @@ class CompanyDataService:
             if vendor == "bfinance":
                 if is_yf_mocked and not is_bf_mocked:
                     continue
-                bf_res = await _to_thread(_fetch_bf)
+                try:
+                    bf_res = await _to_thread(_fetch_bf)
+                except asyncio.TimeoutError:
+                    had_outage = True
+                    logger.warning("bfinance fundamentals timed out for %s", norm_ticker)
+                    bf_res = None
                 if bf_res is not None:
                     return bf_res
             elif vendor == "yfinance":
@@ -390,12 +409,19 @@ class CompanyDataService:
             frame = frame[keep]
         periods = [str(column)[:10] for column in frame.columns]
         metrics: Dict[str, Dict[str, Any]] = {}
-        for label in frame.index:
-            row = frame.loc[label]
-            metrics[str(label)] = {
-                period: (None if pd.isna(row[column]) else float(row[column]))
-                for period, column in zip(periods, frame.columns)
-            }
+        for label, row in frame.iterrows():
+            metric_row: Dict[str, Any] = {}
+            for period, column in zip(periods, frame.columns):
+                val = row[column]
+                if pd.isna(val):
+                    metric_row[period] = None
+                else:
+                    try:
+                        num = float(val)
+                        metric_row[period] = num if math.isfinite(num) else None
+                    except (TypeError, ValueError):
+                        metric_row[period] = None
+            metrics[str(label)] = metric_row
         return {
             "ticker": av_symbol.upper(),
             "source": source_used,
@@ -416,7 +442,12 @@ class CompanyDataService:
             t = yf.Ticker(_normalize(ticker))
             return _yf_retry(lambda: t.insider_transactions)
 
-        raw = await _to_thread(_fetch)
+        try:
+            raw = await _to_thread(_fetch)
+        except asyncio.TimeoutError as exc:
+            raise ProviderUnavailableError("Insider transactions upstream timed out", provider="yfinance") from exc
+        except Exception as exc:
+            raise ProviderUnavailableError("Insider transactions upstream unavailable", provider="yfinance") from exc
         if raw is None or raw.empty:
             return []
 
@@ -428,7 +459,9 @@ class CompanyDataService:
                     clean[str(key)] = None
                 elif isinstance(val, (pd.Timestamp,)):
                     clean[str(key)] = val.isoformat()
-                elif isinstance(val, (int, float, str)):
+                elif isinstance(val, float):
+                    clean[str(key)] = val if math.isfinite(val) else None
+                elif isinstance(val, (int, str)):
                     clean[str(key)] = val
             records.append(clean)
         return records
@@ -441,7 +474,7 @@ def get_company_data_service(db_session=None) -> CompanyDataService:
     global _service
     if _service is None:
         _service = CompanyDataService(db_session=db_session)
-    elif db_session is not None and _service.cache_service is None:
+    elif db_session is not None:
         from app.services.cache_service import CacheService
         _service.cache_service = CacheService(db_session)
     return _service

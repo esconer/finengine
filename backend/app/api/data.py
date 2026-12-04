@@ -3,6 +3,8 @@ from pydantic import BaseModel
 Data API endpoints for market data fetching and management
 """
 
+import asyncio
+import math
 from datetime import date, datetime, timedelta
 from typing import Any, List, Optional
 import pandas as pd
@@ -45,6 +47,60 @@ router = APIRouter()
 _MAX_COLLECTION_SIZE = 50
 _MAX_INDICATORS = 20
 _MAX_DATE_RANGE_DAYS = 3650
+
+
+def _format_row_date(value: Any) -> str:
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y-%m-%d")
+    return str(value)[:10]
+
+
+def _df_to_stock_responses(df: pd.DataFrame, ticker: str) -> List[StockDataResponse]:
+    """Fast, NaN-safe OHLCV DataFrame -> StockDataResponse list without df.iterrows()."""
+    if df is None or df.empty:
+        return []
+    dates = df["date"].tolist()
+    opens = df["open"].tolist()
+    highs = df["high"].tolist()
+    lows = df["low"].tolist()
+    closes = df["close"].tolist()
+    adj_closes = df["adj_close"].tolist() if "adj_close" in df.columns else closes
+    volumes = df["volume"].tolist() if "volume" in df.columns else [0] * len(dates)
+
+    responses: List[StockDataResponse] = []
+    for dt_val, o_val, h_val, l_val, c_val, ac_val, v_val in zip(
+        dates, opens, highs, lows, closes, adj_closes, volumes
+    ):
+        try:
+            o = float(o_val)
+            h = float(h_val)
+            lo = float(l_val)
+            c = float(c_val)
+            ac = float(ac_val) if ac_val is not None else c
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(o) and math.isfinite(h) and math.isfinite(lo) and math.isfinite(c)):
+            continue
+        if not math.isfinite(ac):
+            ac = c
+        try:
+            v_float = float(v_val)
+            vol = int(v_float) if math.isfinite(v_float) and v_float >= 0 else 0
+        except (TypeError, ValueError):
+            vol = 0
+        responses.append(
+            StockDataResponse(
+                ticker=ticker,
+                date=_format_row_date(dt_val),
+                open=o,
+                high=h,
+                low=lo,
+                close=c,
+                adj_close=ac,
+                volume=vol,
+            )
+        )
+    return responses
 
 
 def _coerce_date(value: Any, field_name: str) -> Optional[date]:
@@ -126,7 +182,7 @@ async def _frame_source_for_window(df: Any, canonical: str, db: AsyncSession) ->
             if len(sources) > 1:
                 return "mixed"
     except Exception:
-        pass
+        logger.debug("Frame source column inspection failed")
 
     # A normalized vendor frame may not carry source_used.  Restrict the
     # fallback lookup to the returned date span, never the latest row globally.
@@ -309,6 +365,10 @@ async def get_insider_transactions(ticker: str):
     try:
         records = await get_company_data_service().get_insider_transactions(ticker)
         return {"ticker": ticker.upper(), "count": len(records), "transactions": records}
+    except ProviderError as exc:
+        _raise_provider_http_error(exc)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Resource not found")
     except HTTPException:
         raise
     except Exception:
@@ -585,19 +645,8 @@ async def get_stock_data(
                 if meta_val:
                     metadata[meta_key] = meta_val
         
-        # Convert DataFrame to list of stock data points
-        stock_data = []
-        for _, row in df.iterrows():
-            stock_data.append(StockDataResponse(
-                ticker=canonical,
-                date=row['date'].strftime('%Y-%m-%d'),
-                open=float(row['open']),
-                high=float(row['high']),
-                low=float(row['low']),
-                close=float(row['close']),
-                adj_close=float(row['adj_close']),
-                volume=int(row['volume'])
-            ))
+        # Convert DataFrame to list of stock data points (vectorized column zip, NaN-safe)
+        stock_data = _df_to_stock_responses(df, canonical)
         
         return StockTimeseriesResponse(
             ticker=canonical,
@@ -665,23 +714,13 @@ async def get_batch_stock_data(
             force_refresh=request.force_refresh
         )
         
-        # Convert DataFrames to response format
+        # Convert DataFrames to response format (vectorized column zip, NaN-safe)
         data_dict = {}
         for ticker, df in results["data"].items():
-            if not df.empty:
-                stock_responses = []
-                for _, row in df.iterrows():
-                    stock_responses.append(StockDataResponse(
-                        ticker=ticker,
-                        date=row['date'],
-                        open=float(row['open']),
-                        high=float(row['high']),
-                        low=float(row['low']),
-                        close=float(row['close']),
-                        adj_close=float(row['adj_close']),
-                        volume=int(row['volume'])
-                    ))
-                data_dict[ticker] = stock_responses
+            if df is not None and not df.empty:
+                stock_responses = _df_to_stock_responses(df, ticker)
+                if stock_responses:
+                    data_dict[ticker] = stock_responses
         
         return BatchStockDataResponse(
             data=data_dict,
@@ -739,16 +778,20 @@ async def refresh_ticker_data(
         end = datetime.now().strftime('%Y-%m-%d')
         start = (datetime.now() - timedelta(days=252)).strftime('%Y-%m-%d')
         
-        for ticker in tickers:
-            try:
-                df = await data_service.fetch_historical_data(ticker, start, end, force_refresh=True)
-                if df is not None and not getattr(df, "empty", False):
-                    refreshed_count += 1
-                else:
-                    failed_count += 1
-            except Exception:
-                logger.error("Ticker refresh failed")
-                failed_count += 1
+        sem = asyncio.Semaphore(5)
+
+        async def _refresh_one(ticker: str) -> bool:
+            async with sem:
+                try:
+                    df = await data_service.fetch_historical_data(ticker, start, end, force_refresh=True)
+                    return df is not None and not getattr(df, "empty", False)
+                except Exception:
+                    logger.error("Ticker refresh failed")
+                    return False
+
+        outcomes = await asyncio.gather(*(_refresh_one(t) for t in tickers))
+        refreshed_count = sum(1 for ok in outcomes if ok)
+        failed_count = len(outcomes) - refreshed_count
         
         return {
             "refreshed": refreshed_count,

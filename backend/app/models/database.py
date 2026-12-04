@@ -92,8 +92,8 @@ class StockTimeseries(Base):
     fetch_status = Column(String(20), default="fresh")
     fetched_on = Column(DateTime(timezone=True), server_default=func.now())
 
-    # Foreign key relationship
-    position_id = Column(Integer, ForeignKey("portfolio_positions.id"), nullable=True)
+    # Foreign key relationship (indexed for FK cascade/check & joins)
+    position_id = Column(Integer, ForeignKey("portfolio_positions.id"), nullable=True, index=True)
     position = relationship("PortfolioPosition", back_populates="stock_data")
 
     # Persistence invariants reject invalid vendor rows even if an upstream
@@ -147,7 +147,7 @@ class AnalyticsCache(Base):
     metric_value = Column(Float, nullable=False)
     calculation_date = Column(DateTime, nullable=False)
     calculated_at = Column(DateTime(timezone=True), server_default=func.now())
-    expires_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
     model_params = Column(JSON, default=dict)
 
     # Composite unique key + index for efficient lookups and atomic upserts
@@ -231,6 +231,7 @@ class NSEInstitutionalFlow(Base):
     # on a race without this.
     __table_args__ = (
         UniqueConstraint("date", "category", name="uq_flow_date_cat"),
+        Index("ix_flow_category_date", "category", "date"),
     )
 
     def __repr__(self):
@@ -312,4 +313,4 @@ class AppSetting(Base):
     updated_on = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     def __repr__(self):
-        return f"<AppSetting(key='{self.key}', value='{self.value}')>"
+        return f"<AppSetting(key='{self.key}', value='{self.value}')>"

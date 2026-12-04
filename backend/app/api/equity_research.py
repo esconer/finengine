@@ -87,6 +87,8 @@ async def get_company_concalls(ticker: str):
         service = get_equity_research_service()
         concalls = await service.get_concalls(ticker)
         return {"ticker": ticker.upper(), "count": len(concalls), "concalls": concalls}
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Resource not found")
     except RuntimeError:
         raise HTTPException(status_code=503, detail="Upstream data service unavailable")
     except Exception:
@@ -142,7 +144,7 @@ async def export_company_excel_model(ticker: str):
 @router.get("/company/{ticker}/ai-memo-prompt")
 async def get_ai_investment_memo_prompt(
     ticker: str,
-    custom_instructions: Optional[str] = Query(default="", description="Custom instructions for investment memo"),
+    custom_instructions: Optional[str] = Query(default="", max_length=2000, description="Custom instructions for investment memo"),
 ):
     """
     Generate an initiation coverage investment memo prompt for LLMs.
@@ -207,8 +209,14 @@ async def list_screener_strategies():
     """
     List all pre-built quantitative screening strategies.
     """
-    service = get_screener_service()
-    return await service.get_available_strategies()
+    try:
+        service = get_screener_service()
+        return await service.get_available_strategies()
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="Upstream data service unavailable")
+    except Exception:
+        logger.error("Equity research request failed")
+        raise HTTPException(status_code=500, detail="Internal server error")
 
 
 @router.get("/screens/{strategy}", response_model=ScreenerResponse)
@@ -258,6 +266,8 @@ async def run_custom_screen(request: CustomScreenRequest):
             min_div_yield=request.min_div_yield,
             max_stocks=request.max_stocks or 50,
         )
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid screener request")
     except RuntimeError:
         raise HTTPException(status_code=503, detail="Upstream data service unavailable")
     except Exception:

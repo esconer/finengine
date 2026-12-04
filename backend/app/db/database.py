@@ -17,12 +17,15 @@ from app.config import settings
 # Base class for SQLAlchemy models
 Base = declarative_base()
 
+_is_sqlite = make_url(settings.database_url).get_backend_name() == "sqlite"
+
 # Async database engine. SQL echo only in a development environment AND with
 # debug on: debug alone must not stream every statement to stdout (audit B7/O1).
 engine = create_async_engine(
     settings.database_url,
     echo=bool(settings.debug and settings.environment == "development"),
     pool_pre_ping=True,
+    connect_args={"timeout": 30} if _is_sqlite else {},
 )
 
 # Session factory
@@ -83,9 +86,9 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     async with SessionLocal() as session:
         try:
             yield session
-        except Exception as e:
+        except BaseException:
             await session.rollback()
-            raise e
+            raise
         finally:
             await session.close()
 
@@ -100,20 +103,26 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
     The previous isinstance(dbapi_connection, sqlite3.Connection) guard never
     matched, so this whole block silently never ran (journal_mode stayed
     'delete', busy_timeout stayed at the 5s sqlite default). The adapter's
-    synchronous execute() applies pragmas correctly — do not restore the
-    isinstance check.
+    synchronous cursor().execute() applies pragmas correctly — do not restore
+    the isinstance check.
     """
-    dbapi_connection.execute("PRAGMA foreign_keys=ON")
-    dbapi_connection.execute("PRAGMA journal_mode=WAL")
-    dbapi_connection.execute("PRAGMA synchronous=NORMAL")
-    dbapi_connection.execute("PRAGMA temp_store=memory")
-    dbapi_connection.execute("PRAGMA mmap_size=268435456")  # 256MB
-    # WAL permits one writer + many readers, but the dashboard fires many
-    # parallel requests that all write (price upserts, fetch logs, analytics
-    # cache). Writers still queue on the single write lock; without a busy
-    # timeout they fail with "database is locked" after sqlite's 5s default
-    # (15 dropped stores in one 20s burst on 2026-09-06). Wait up to 30s.
-    dbapi_connection.execute("PRAGMA busy_timeout=30000")
+    if engine.dialect.name != "sqlite":
+        return
+    cursor = dbapi_connection.cursor()
+    try:
+        # Set busy_timeout FIRST so journal_mode=WAL itself waits up to 30s on
+        # a busy database instead of failing after SQLite's 5s default.
+        # WAL permits one writer + many readers, but the dashboard fires many
+        # parallel requests that all write (price upserts, fetch logs, analytics
+        # cache). Writers still queue on the single write lock.
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA mmap_size=268435456")  # 256MB
+    finally:
+        cursor.close()
 
 
 # For manual database operations

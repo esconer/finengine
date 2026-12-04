@@ -5,52 +5,57 @@ Pydantic schemas for Daisy Risk Engine
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 import math
-from pydantic import BaseModel, Field, model_serializer, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 
 # Portfolio Schemas
 class PortfolioPositionBase(BaseModel):
     """Base portfolio position schema with comprehensive validation"""
     ticker: str = Field(..., min_length=1, max_length=20, pattern=r"^[A-Z0-9\-\&\.]{1,20}$", description="Stock ticker symbol")
-    weight: float = Field(..., gt=0, le=1, description="Portfolio weight (0-1)")
-    quantity: float = Field(..., gt=0, description="Number of shares/units held - must be > 0")
-    buy_price: float = Field(..., gt=0, description="Price per share at time of purchase - must be > 0")
+    weight: float = Field(..., gt=0, le=1, allow_inf_nan=False, description="Portfolio weight (0-1)")
+    quantity: float = Field(..., gt=0, allow_inf_nan=False, description="Number of shares/units held - must be > 0")
+    buy_price: float = Field(..., gt=0, allow_inf_nan=False, description="Price per share at time of purchase - must be > 0")
     region: Optional[str] = Field(default=None, description="Region code; inferred from ticker when omitted")
     custom_name: Optional[str] = Field(default=None, max_length=100, description="Custom position name")
     added_on: Optional[date] = Field(default=None, description="Purchase date (YYYY-MM-DD); defaults to today. Must not be in the future.")
 
-    # pre=True so uppercasing happens BEFORE the pattern check (lowercase
+    # mode="before" so uppercasing happens BEFORE the pattern check (lowercase
     # input like "infy.ns" stays legal; "BAD TICKER!" is rejected at schema level)
-    @validator('ticker', pre=True)
+    @field_validator("ticker", mode="before")
+    @classmethod
     def ticker_must_be_uppercase(cls, v):
         if not isinstance(v, str):
             return v
         if not v.strip():
-            raise ValueError('Ticker cannot be empty')
+            raise ValueError("Ticker cannot be empty")
         return v.upper().strip()
 
-    @validator('weight')
+    @field_validator("weight")
+    @classmethod
     def weight_must_be_valid(cls, v):
-        if not (0 < v <= 1):
-            raise ValueError('Weight must be between 0 and 1 (exclusive of 0, inclusive of 1)')
+        if not math.isfinite(float(v)) or not (0 < v <= 1):
+            raise ValueError("Weight must be finite and between 0 and 1 (exclusive of 0, inclusive of 1)")
         return v
 
-    @validator('quantity')
+    @field_validator("quantity")
+    @classmethod
     def quantity_must_be_positive(cls, v):
         if not math.isfinite(float(v)) or v <= 0:
-            raise ValueError('Quantity must be finite and greater than 0')
+            raise ValueError("Quantity must be finite and greater than 0")
         return v
 
-    @validator('buy_price')
+    @field_validator("buy_price")
+    @classmethod
     def buy_price_must_be_positive(cls, v):
         if not math.isfinite(float(v)) or v <= 0:
-            raise ValueError('Buy price must be finite and greater than 0')
+            raise ValueError("Buy price must be finite and greater than 0")
         return v
 
-    @validator('added_on')
+    @field_validator("added_on")
+    @classmethod
     def added_on_not_in_future(cls, v):
         if v is not None and v > date.today():
-            raise ValueError('added_on cannot be in the future')
+            raise ValueError("added_on cannot be in the future")
         return v
 
 
@@ -61,22 +66,24 @@ class PortfolioPositionCreate(PortfolioPositionBase):
 
 class PortfolioPositionUpdate(BaseModel):
     """Schema for updating portfolio position"""
-    weight: Optional[float] = Field(None, gt=0, le=1)
-    quantity: Optional[float] = Field(None, gt=0)
-    buy_price: Optional[float] = Field(None, gt=0)
+    weight: Optional[float] = Field(None, gt=0, le=1, allow_inf_nan=False)
+    quantity: Optional[float] = Field(None, gt=0, allow_inf_nan=False)
+    buy_price: Optional[float] = Field(None, gt=0, allow_inf_nan=False)
     custom_name: Optional[str] = Field(None, max_length=100)
     added_on: Optional[date] = Field(None, description="Purchase date (YYYY-MM-DD). Must not be in the future.")
 
-    @validator('added_on')
+    @field_validator("added_on")
+    @classmethod
     def added_on_not_in_future(cls, v):
         if v is not None and v > date.today():
-            raise ValueError('added_on cannot be in the future')
+            raise ValueError("added_on cannot be in the future")
         return v
 
-    @validator('weight', 'quantity', 'buy_price')
+    @field_validator("weight", "quantity", "buy_price")
+    @classmethod
     def finite_positive_values(cls, v):
         if v is not None and not math.isfinite(float(v)):
-            raise ValueError('numeric portfolio values must be finite')
+            raise ValueError("numeric portfolio values must be finite")
         return v
 
 
@@ -201,8 +208,7 @@ class PortfolioPositionResponse(BaseModel):
         default_factory=_position_quote_provenance
     )
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PortfolioSummaryResponse(BaseModel):
@@ -286,8 +292,7 @@ class StockTimeseriesResponse(BaseModel):
     from_cache: bool
     metadata: Dict[str, str] = {}
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class StockQuoteResponse(BaseModel):
@@ -329,7 +334,8 @@ class ValidateTickerRequest(BaseModel):
     """Schema for ticker validation request"""
     ticker: str = Field(..., min_length=1, max_length=20, pattern=r"^[A-Z0-9\-\&\.]{1,20}$")
 
-    @validator('ticker', pre=True)
+    @field_validator("ticker", mode="before")
+    @classmethod
     def ticker_uppercase(cls, v):
         # Mirror portfolio._TICKER_PATTERN semantics: match against uppercased input
         return v.upper().strip() if isinstance(v, str) else v
@@ -426,7 +432,7 @@ class StressTestResponse(BaseModel):
 class VolatilitySizingRequest(BaseModel):
     """Schema for volatility sizing request"""
     model: Optional[str] = "EWMA"
-    target_volatility: Optional[float] = 0.15
+    target_volatility: Optional[float] = Field(default=0.15, gt=0, allow_inf_nan=False)
 
 
 class VolatilitySizingResponse(BaseModel):
@@ -1071,11 +1077,11 @@ class CustomScreenRequest(BaseModel):
     Bounds mirror the prebuilt route's Query(ge=5, le=100) on max_stocks;
     ratios are percentages (0-100), P/E and market cap are non-negative.
     """
-    min_roce: Optional[float] = Field(default=None, ge=0, le=100)
-    min_roe: Optional[float] = Field(default=None, ge=0, le=100)
-    max_pe: Optional[float] = Field(default=None, ge=0, le=1000)
-    min_mcap_cr: Optional[float] = Field(default=None, ge=0)
-    min_div_yield: Optional[float] = Field(default=None, ge=0, le=100)
+    min_roce: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    min_roe: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    max_pe: Optional[float] = Field(default=None, ge=0, le=1000, allow_inf_nan=False)
+    min_mcap_cr: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    min_div_yield: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     max_stocks: Optional[int] = Field(default=50, ge=5, le=100)
 
 
@@ -1134,7 +1140,8 @@ class ProposedLegRequest(BaseModel):
     ticker: str = Field(..., min_length=1, max_length=20)
     target_weight: float = Field(..., ge=0.0, le=1.0, allow_inf_nan=False)
 
-    @validator("ticker", pre=True)
+    @field_validator("ticker", mode="before")
+    @classmethod
     def normalize_ticker(cls, value):
         return str(value or "").strip().upper()
 
@@ -1154,7 +1161,8 @@ class MarginalTradeImpactRequest(BaseModel):
     funding: str = Field(default=MARGINAL_FUNDING_SELL_AND_REBALANCE)
     history_days: int = Field(default=365, ge=30, le=3650)
 
-    @validator("funding", pre=True)
+    @field_validator("funding", mode="before")
+    @classmethod
     def normalize_funding(cls, value):
         normalized = str(value or "").strip().lower()
         if normalized not in MARGINAL_FUNDING_RULES:
@@ -1163,7 +1171,8 @@ class MarginalTradeImpactRequest(BaseModel):
             )
         return normalized
 
-    @validator("legs")
+    @field_validator("legs")
+    @classmethod
     def unique_leg_tickers(cls, legs):
         tickers = [leg.ticker for leg in legs]
         duplicates = sorted({t for t in tickers if tickers.count(t) > 1})

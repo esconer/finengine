@@ -122,6 +122,11 @@ class PortfolioTransaction(Base):
             "trade_date",
             "trade_sequence",
         ),
+        Index(
+            "ix_portfolio_transactions_position_date",
+            "position_id",
+            "trade_date",
+        ),
     )
 
     def __repr__(self) -> str:
@@ -250,6 +255,11 @@ class RealizedLotDisposal(Base):
         Index(
             "ix_realized_lot_disposals_ticker_date",
             "ticker",
+            "disposal_date",
+        ),
+        Index(
+            "ix_realized_lot_disposals_term_date",
+            "term_class",
             "disposal_date",
         ),
     )

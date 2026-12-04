@@ -103,6 +103,21 @@ def simulate_gbm_checkpoints(
             raise ValueError(f"checkpoint step {cp} out of range [0, {steps}]")
 
     if _rust_core is not None and not force_python:
+        if hasattr(_rust_core, "simulate_gbm_checkpoints_bytes"):
+            term_b, cp_b = _rust_core.simulate_gbm_checkpoints_bytes(
+                float(mu_annual),
+                float(sigma_annual),
+                float(initial_value),
+                float(dt),
+                int(steps),
+                shocks_flat_arr.tobytes(),
+                int(num_paths),
+                cp_list,
+            )
+            return (
+                np.frombuffer(term_b, dtype=np.float64).copy(),
+                np.frombuffer(cp_b, dtype=np.float64).copy().reshape((num_paths, len(cp_list))),
+            )
         term, cp_mat = _rust_core.simulate_gbm_checkpoints(
             float(mu_annual),
             float(sigma_annual),
@@ -197,6 +212,15 @@ def pairwise_avg_corr_bootstrap(
         raise ValueError(f"indices out of bounds for n_rows={n_rows}")
 
     if _rust_core is not None and not force_python:
+        if hasattr(_rust_core, "pairwise_avg_corr_bootstrap_bytes"):
+            res_b = _rust_core.pairwise_avg_corr_bootstrap_bytes(
+                vals_2d.tobytes(),
+                int(n_rows),
+                int(n_cols),
+                np.ascontiguousarray(idx_2d, dtype=np.uint64).tobytes(),
+                int(n_draws),
+            )
+            return np.frombuffer(res_b, dtype=np.float64).copy()
         res = _rust_core.pairwise_avg_corr_bootstrap(
             vals_2d.ravel().tolist(),
             int(n_rows),

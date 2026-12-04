@@ -1,5 +1,7 @@
 """AI-ready portfolio context export endpoints."""
 
+import asyncio
+import math
 from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -50,19 +52,23 @@ class AIContextExport(AIContextResponse):
 async def get_portfolio_context(
     format: Literal["json", "markdown"] = Query(default="json"),
     detail: Literal["summary", "full"] = Query(default="summary"),
-    include: Optional[str] = Query(default=None, description="Comma-separated page section keys"),
-    base_currency: str = Query(default="INR", description="Target currency: INR or USD"),
-    forecast_model: str = Query(default="GARCH", description="GARCH, EGARCH, or EWMA"),
+    include: Optional[str] = Query(default=None, max_length=500, description="Comma-separated page section keys"),
+    base_currency: str = Query(default="INR", max_length=16, description="Target currency: INR or USD"),
+    forecast_model: str = Query(default="GARCH", max_length=32, description="GARCH, EGARCH, or EWMA"),
     forecast_horizon: int = Query(default=1, ge=1, le=30),
     factor_lookback_days: int = Query(default=252, ge=30, le=756),
-    optimization_strategy: str = Query(default="hrp"),
-    monte_carlo_method: str = Query(default="student_t"),
+    optimization_strategy: str = Query(default="hrp", max_length=32),
+    monte_carlo_method: str = Query(default="student_t", max_length=32),
     monte_carlo_horizon_years: float = Query(default=5.0, ge=1.0, le=40.0),
     monte_carlo_target_value: Optional[float] = Query(default=None, gt=0.0),
     monte_carlo_seed: int = Query(default=42, ge=0, le=4294967295),
     db: AsyncSession = Depends(get_db_session),
 ):
     """Return one canonical snapshot; Markdown is rendered from that JSON."""
+    if isinstance(monte_carlo_target_value, (int, float)) and not math.isfinite(monte_carlo_target_value):
+        raise HTTPException(status_code=400, detail="monte_carlo_target_value must be finite")
+    if isinstance(monte_carlo_horizon_years, (int, float)) and not math.isfinite(monte_carlo_horizon_years):
+        raise HTTPException(status_code=400, detail="monte_carlo_horizon_years must be finite")
     try:
         options = ContextOptions(
             detail=detail,
@@ -82,8 +88,9 @@ async def get_portfolio_context(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if format == "markdown":
+        markdown = await asyncio.to_thread(render_markdown, payload)
         return Response(
-            content=render_markdown(payload),
+            content=markdown,
             media_type="text/markdown; charset=utf-8",
         )
     return payload

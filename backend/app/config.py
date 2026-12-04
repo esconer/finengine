@@ -10,7 +10,7 @@ their env override.
 
 import json
 from typing import Annotated, Optional
-from pydantic_settings import BaseSettings, NoDecode
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 from pydantic import Field, field_validator
 from sqlalchemy.engine import make_url
 
@@ -43,14 +43,14 @@ class Settings(BaseSettings):
     
     # API Settings
     api_host: str = Field(default="127.0.0.1")
-    api_port: int = Field(default=8000)
-    
+    api_port: int = Field(default=8000, ge=1, le=65535)
+
     # Data Fetching
-    yfinance_timeout: int = Field(default=30)
-    cache_ttl_minutes: int = Field(default=60)
+    yfinance_timeout: int = Field(default=30, gt=0)
+    cache_ttl_minutes: int = Field(default=60, ge=0)
 
     # Analytics
-    risk_free_rate: float = Field(default=0.02)  # 2% annual risk-free rate
+    risk_free_rate: float = Field(default=0.02, allow_inf_nan=False)  # 2% annual risk-free rate
 
     # Alpha Vantage fallback (free tier per key: 25 req/day, 5 req/min).
     # Provide ONE key via ALPHA_VANTAGE_API_KEY or several via
@@ -58,9 +58,9 @@ class Settings(BaseSettings):
     # they are rotated automatically when one hits a rate limit.
     alpha_vantage_api_key: Optional[str] = Field(default=None)
     alpha_vantage_api_keys: str = Field(default="")
-    alpha_vantage_daily_limit: int = Field(default=25)
-    alpha_vantage_minute_limit: int = Field(default=5)
-    alpha_vantage_timeout: int = Field(default=30)
+    alpha_vantage_daily_limit: int = Field(default=25, gt=0)
+    alpha_vantage_minute_limit: int = Field(default=5, gt=0)
+    alpha_vantage_timeout: int = Field(default=30, gt=0)
     
     # Application (SQL echo additionally requires environment == "development",
     # see app/db/database.py — debug alone must not spam stdout with queries)
@@ -122,10 +122,17 @@ class Settings(BaseSettings):
     
     # Environment
     environment: str = Field(default="development")
-    
-    class Config:
-        env_file = ".env"
-        case_sensitive = False
+
+    @field_validator("environment")
+    @classmethod
+    def normalize_environment(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        return normalized or "development"
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        case_sensitive=False,
+    )
 
 
 # Global settings instance

@@ -8,7 +8,7 @@ import re
 from threading import Lock
 from typing import Any, Dict, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from app.models.database import AnalyticsCache, AppSetting, FetchLog
 from app.utils.logger import setup_logger
@@ -215,17 +215,22 @@ def clear_service_memos() -> list[str]:
 def _note_runtime_config(fingerprint: str) -> None:
     """Invalidate memos when persisted cache controls change."""
     global _RUNTIME_CONFIG_FINGERPRINT, _RUNTIME_CONFIG_SNAPSHOT
-    if _RUNTIME_CONFIG_FINGERPRINT is not None and _RUNTIME_CONFIG_FINGERPRINT != fingerprint:
-        advance_cache_generation("runtime cache settings changed")
-        clear_service_memos()
-    _RUNTIME_CONFIG_FINGERPRINT = fingerprint
+    changed = False
     try:
         ttl_text, enabled_text = fingerprint.split(":", 1)
-        _RUNTIME_CONFIG_SNAPSHOT = RuntimeCacheConfig(
+        snapshot: Optional[RuntimeCacheConfig] = RuntimeCacheConfig(
             ttl_minutes=int(ttl_text), enabled=enabled_text == "true", fingerprint=fingerprint
         )
     except (TypeError, ValueError):
-        _RUNTIME_CONFIG_SNAPSHOT = None
+        snapshot = None
+    with _GENERATION_LOCK:
+        if _RUNTIME_CONFIG_FINGERPRINT is not None and _RUNTIME_CONFIG_FINGERPRINT != fingerprint:
+            changed = True
+        _RUNTIME_CONFIG_FINGERPRINT = fingerprint
+        _RUNTIME_CONFIG_SNAPSHOT = snapshot
+    if changed:
+        advance_cache_generation("runtime cache settings changed")
+        clear_service_memos()
 
 
 class CacheService:
@@ -269,6 +274,10 @@ class CacheService:
             # Preserve the last known/effective default and continue without
             # exposing raw database text.
             logger.warning("Could not read runtime cache settings: %s", type(exc).__name__)
+            snapshot = get_runtime_cache_snapshot()
+            if snapshot is not None:
+                ttl = snapshot.ttl_minutes
+                enabled = snapshot.enabled
             fingerprint = f"{ttl}:{str(enabled).lower()}"
             self._runtime_fingerprint = fingerprint
         return RuntimeCacheConfig(ttl_minutes=ttl, enabled=enabled, fingerprint=fingerprint)
@@ -420,40 +429,40 @@ class CacheService:
         """Get cache statistics (COUNT aggregates; never materializes rows)."""
         try:
             config = await self.get_runtime_config()
-            total_entries = (
-                await self.db.execute(select(func.count()).select_from(AnalyticsCache))
-            ).scalar() or 0
-            active_entries = (
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            cache_row = (
                 await self.db.execute(
-                    select(func.count()).select_from(AnalyticsCache).where(
-                AnalyticsCache.expires_at > datetime.now(timezone.utc).replace(tzinfo=None)
-                    )
+                    select(
+                        func.count().label("total"),
+                        func.coalesce(
+                            func.sum(case((AnalyticsCache.expires_at > now_utc, 1), else_=0)),
+                            0,
+                        ).label("active"),
+                        func.coalesce(
+                            func.sum(case((AnalyticsCache.expires_at <= now_utc, 1), else_=0)),
+                            0,
+                        ).label("expired"),
+                    ).select_from(AnalyticsCache)
                 )
-            ).scalar() or 0
-            expired_entries = (
+            ).one()
+            total_entries = int(cache_row[0] or 0)
+            active_entries = int(cache_row[1] or 0)
+            expired_entries = int(cache_row[2] or 0)
+
+            recent_cutoff = now_utc - timedelta(hours=24)
+            fetch_row = (
                 await self.db.execute(
-                    select(func.count()).select_from(AnalyticsCache).where(
-                    AnalyticsCache.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None)
-                    )
+                    select(
+                        func.count().label("recent_total"),
+                        func.coalesce(
+                            func.sum(case((FetchLog.status == "success", 1), else_=0)),
+                            0,
+                        ).label("recent_success"),
+                    ).select_from(FetchLog).where(FetchLog.timestamp > recent_cutoff)
                 )
-            ).scalar() or 0
-            
-            recent_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
-            recent_total = (
-                await self.db.execute(
-                    select(func.count()).select_from(FetchLog).where(
-                        FetchLog.timestamp > recent_cutoff
-                    )
-                )
-            ).scalar() or 0
-            recent_success = (
-                await self.db.execute(
-                    select(func.count()).select_from(FetchLog).where(
-                        FetchLog.timestamp > recent_cutoff,
-                        FetchLog.status == "success",
-                    )
-                )
-            ).scalar() or 0
+            ).one()
+            recent_total = int(fetch_row[0] or 0)
+            recent_success = int(fetch_row[1] or 0)
             success_rate = (recent_success / recent_total * 100) if recent_total else 0
             
             return {

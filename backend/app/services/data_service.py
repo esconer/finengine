@@ -283,12 +283,13 @@ def session_db_lock(db_session: Any) -> SessionDbLock:
     each other, which is why the invariant recorded in ``DataService`` cannot be
     enforced by an instance attribute alone.
     """
+    target = db_session._session if getattr(type(db_session), "_is_session_db_proxy", False) else db_session
     try:
-        lock = _SESSION_DB_LOCKS.get(db_session)
+        lock = _SESSION_DB_LOCKS.get(target)
         if lock is not None:
             return lock
         lock = SessionDbLock()
-        _SESSION_DB_LOCKS[db_session] = lock
+        _SESSION_DB_LOCKS[target] = lock
         return lock
     except TypeError:
         # `None` and other non-weak-referenceable stand-ins (`DataService(None)`
@@ -395,8 +396,11 @@ class DataService:
     # recency eviction without touching the key, the TTL, or what a read returns.
     _in_memory_df_cache: "OrderedDict[str, Any]" = OrderedDict()
 
-    # Short-TTL quote memo (canonical ticker -> (ts, payload)); cleared by clear_market_data_cache
-    _quote_memo: Dict[str, Any] = {}
+    # Bounded LRU short-TTL quote memo (canonical ticker -> (ts, payload));
+    # cleared by clear_market_data_cache.
+    _QUOTE_MEMO_MAX_ENTRIES = 512
+    _SQLITE_UPSERT_BATCH_SIZE = 500
+    _quote_memo: "OrderedDict[str, Any]" = OrderedDict()
     _quote_sources: Dict[str, str] = {}
     _l1_sources: Dict[str, str] = {}
     _l1_preferences: Dict[str, str] = {}
@@ -500,7 +504,25 @@ class DataService:
             cache.move_to_end(ticker)
         cache[ticker] = entry
         while len(cache) > cls._L1_MAX_ENTRIES:
-            cache.popitem(last=False)
+            evicted_ticker, _ = cache.popitem(last=False)
+            cls._l1_sources.pop(evicted_ticker, None)
+            cls._l1_preferences.pop(evicted_ticker, None)
+
+    @classmethod
+    def _quote_memo_store(cls, ticker: str, entry: Any, source_key: str) -> None:
+        """Store one quote memo entry with bounded LRU eviction."""
+        memo = cls._quote_memo
+        if isinstance(memo, OrderedDict) and ticker in memo:
+            memo.move_to_end(ticker)
+        memo[ticker] = entry
+        cls._quote_sources[ticker] = source_key
+        while len(memo) > cls._QUOTE_MEMO_MAX_ENTRIES:
+            if isinstance(memo, OrderedDict):
+                evicted_ticker, _ = memo.popitem(last=False)
+            else:
+                evicted_ticker = next(iter(memo))
+                memo.pop(evicted_ticker, None)
+            cls._quote_sources.pop(evicted_ticker, None)
 
     def _l1_slice(
         self,
@@ -554,18 +576,19 @@ class DataService:
         """
         normalized = self._normalize_indian_ticker(ticker)
         try:
-            config = await self.cache.get_runtime_config()
-            if not config.enabled:
-                return {
-                    "ticker": normalized.upper(), "cached_start": None,
-                    "cached_end": None, "trading_days": 0,
-                }
-            query = select(
-                func.min(StockTimeseries.date),
-                func.max(StockTimeseries.date),
-                func.count(StockTimeseries.id),
-            ).where(StockTimeseries.ticker == normalized.upper())
-            lo, hi, n = (await self.db.execute(query)).one()
+            async with self._db_lock:
+                config = await self.cache.get_runtime_config()
+                if not config.enabled:
+                    return {
+                        "ticker": normalized.upper(), "cached_start": None,
+                        "cached_end": None, "trading_days": 0,
+                    }
+                query = select(
+                    func.min(StockTimeseries.date),
+                    func.max(StockTimeseries.date),
+                    func.count(StockTimeseries.id),
+                ).where(StockTimeseries.ticker == normalized.upper())
+                lo, hi, n = (await self.db.execute(query)).one()
 
             def _iso(v):
                 if v is None:
@@ -1092,18 +1115,23 @@ class DataService:
                 if current_price is None or float(current_price) <= 0:
                     hist = stock.history(period="2d")
                     if not hist.empty:
-                        current_price = float(hist["Close"].iloc[-1])
-                        volume = int(hist["Volume"].iloc[-1]) if "Volume" in hist else volume
+                        current_price = _safe_numeric(hist["Close"].iloc[-1]) if "Close" in hist else None
+                        if "Volume" in hist:
+                            vol_val = _safe_numeric(hist["Volume"].iloc[-1])
+                            if vol_val is not None and vol_val >= 0:
+                                volume = int(vol_val)
                 elif not volume:
                     # Some yfinance fast_info surfaces omit volume while the
                     # already-fetched two-day history still contains it.
                     try:
                         hist = stock.history(period="2d")
                         if not hist.empty and "Volume" in hist:
-                            volume = int(hist["Volume"].iloc[-1])
+                            vol_val = _safe_numeric(hist["Volume"].iloc[-1])
+                            if vol_val is not None and vol_val >= 0:
+                                volume = int(vol_val)
                     except Exception:
                         pass
-                if current_price is None or float(current_price) <= 0:
+                if current_price is None or not math.isfinite(float(current_price)) or float(current_price) <= 0:
                     return None
                 info = getattr(stock, "info", {}) or {}
                 if not isinstance(info, dict):
@@ -1149,7 +1177,13 @@ class DataService:
                     return quote, local_errors
             return None, local_errors
 
-        quote_data, sync_errors = await asyncio.to_thread(_sync_fetch)
+        try:
+            quote_data, sync_errors = await asyncio.wait_for(
+                asyncio.to_thread(_sync_fetch), timeout=self.yfinance_timeout
+            )
+        except asyncio.TimeoutError:
+            quote_data = None
+            sync_errors = [ProviderUnavailableError("Quote provider request timed out", provider="market data")]
         errors.extend(sync_errors)
         if quote_data is None:
             self._last_fallback_error = None
@@ -1175,8 +1209,7 @@ class DataService:
             raise UnknownTickerError("Provider returned no valid quote price", provider="market data")
         normalized_quote["current_price"] = price
         if config.enabled and cache_generation_is_current(generation):
-            self._quote_memo[normalized_ticker] = (now_ts, normalized_quote)
-            self._quote_sources[normalized_ticker] = source_key
+            self._quote_memo_store(normalized_ticker, (now_ts, normalized_quote), source_key)
         return normalized_quote
     
     async def fetch_ohlcv_batch(
@@ -1217,8 +1250,9 @@ class DataService:
         # Process tickers with controlled concurrency (max 5 simultaneous requests)
         sem = asyncio.Semaphore(5)
 
-        async def fetch_one(ticker: str):
-            canonical = self._normalize_indian_ticker(ticker)
+        unique_canonicals = list(dict.fromkeys(self._normalize_indian_ticker(t) for t in tickers))
+
+        async def fetch_one(canonical: str):
             async with sem:
                 try:
                     df = await self.fetch_historical_data(
@@ -1232,8 +1266,8 @@ class DataService:
                 except Exception as exc:
                     logger.error("Batch fetch failed for %s: %s", canonical, type(exc).__name__)
                     return canonical, None
-        
-        fetch_results = await asyncio.gather(*[fetch_one(t) for t in tickers])
+
+        fetch_results = await asyncio.gather(*[fetch_one(t) for t in unique_canonicals])
         
         for ticker, df in fetch_results:
             if df is not None and not df.empty:
@@ -1269,12 +1303,16 @@ class DataService:
                         fast = getattr(bt, "fast_info", None)
                         price = getattr(fast, "last_price", None) or getattr(fast, "regular_market_price", None)
                         return bool(price and float(price) > 0)
-                    valid = await asyncio.to_thread(_bf_validate)
+                    valid = await asyncio.wait_for(
+                        asyncio.to_thread(_bf_validate), timeout=self.yfinance_timeout
+                    )
                 elif source == "yfinance":
                     def _yf_validate() -> bool:
                         stock = yf.Ticker(normalized_ticker)
                         return not stock.history(period="5d").empty
-                    valid = await asyncio.to_thread(_yf_validate)
+                    valid = await asyncio.wait_for(
+                        asyncio.to_thread(_yf_validate), timeout=self.yfinance_timeout
+                    )
                 else:
                     raise ProviderInvalidInputError("Unknown source in validation cascade", provider=source)
                 if valid:
@@ -1298,7 +1336,9 @@ class DataService:
             stock = yf.Ticker(normalized_ticker)
             def _fetch_actions():
                 return stock.splits, stock.dividends
-            splits, dividends = await asyncio.to_thread(_fetch_actions)
+            splits, dividends = await asyncio.wait_for(
+                asyncio.to_thread(_fetch_actions), timeout=self.yfinance_timeout
+            )
             return {
                 "ticker": normalized_ticker.upper(),
                 "source": "yfinance",
@@ -1350,7 +1390,7 @@ class DataService:
         coverage_start = _ACTIVE_REQUEST_START.get() or start
         errors: List[ProviderError] = []
         saw_vendor_call = False
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
 
         def download() -> Optional[pd.DataFrame]:
             nonlocal saw_vendor_call
@@ -1536,6 +1576,7 @@ class DataService:
         For single ticker, we need to flatten the column names
         """
         try:
+            df = df.copy()
             # Handle multi-index columns (new yfinance behavior)
             if isinstance(df.columns, pd.MultiIndex):
                 # For single ticker, flatten to single level
@@ -1806,21 +1847,26 @@ class DataService:
                 }
                 for row in valid.to_dict("records")
             ]
+            batch_size = self._SQLITE_UPSERT_BATCH_SIZE
             if source_used.lower() == "alphavantage" and records:
                 # Alpha's daily endpoint is unadjusted.  Never replace an
                 # existing adjusted Yahoo/bfinance row with that fallback;
                 # retain the prior row and let genuinely new dates be stored
                 # with their explicit Alpha provenance.
-                existing_result = await self.db.execute(
-                    select(StockTimeseries.date, StockTimeseries.source_used).where(
-                        StockTimeseries.ticker == canonical_ticker(ticker).upper(),
-                        StockTimeseries.date.in_([record["date"] for record in records]),
+                canonical_upper = canonical_ticker(ticker).upper()
+                existing_sources: Dict[pd.Timestamp, str] = {}
+                dates_list = [record["date"] for record in records]
+                for idx in range(0, len(dates_list), batch_size):
+                    existing_result = await self.db.execute(
+                        select(StockTimeseries.date, StockTimeseries.source_used).where(
+                            StockTimeseries.ticker == canonical_upper,
+                            StockTimeseries.date.in_(dates_list[idx: idx + batch_size]),
+                        )
                     )
-                )
-                existing_sources = {
-                    pd.Timestamp(row.date).normalize(): str(row.source_used or "").lower()
-                    for row in existing_result.all()
-                }
+                    for row in existing_result.all():
+                        existing_sources[pd.Timestamp(row.date).normalize()] = str(
+                            row.source_used or ""
+                        ).lower()
                 records = [
                     record
                     for record in records
@@ -1832,22 +1878,24 @@ class DataService:
                     return True
             if not cache_generation_is_current(write_generation):
                 return False
-            stmt = sqlite_insert(StockTimeseries.__table__).values(records)
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["ticker", "date"],
-                set_={
-                    "open": stmt.excluded.open,
-                    "high": stmt.excluded.high,
-                    "low": stmt.excluded.low,
-                    "close": stmt.excluded.close,
-                    "adj_close": stmt.excluded.adj_close,
-                    "volume": stmt.excluded.volume,
-                    "source_used": stmt.excluded.source_used,
-                    "fetch_status": stmt.excluded.fetch_status,
-                    "fetched_on": stmt.excluded.fetched_on,
-                },
-            )
-            await self.db.execute(stmt)
+            for idx in range(0, len(records), batch_size):
+                chunk = records[idx: idx + batch_size]
+                stmt = sqlite_insert(StockTimeseries.__table__).values(chunk)
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=["ticker", "date"],
+                    set_={
+                        "open": stmt.excluded.open,
+                        "high": stmt.excluded.high,
+                        "low": stmt.excluded.low,
+                        "close": stmt.excluded.close,
+                        "adj_close": stmt.excluded.adj_close,
+                        "volume": stmt.excluded.volume,
+                        "source_used": stmt.excluded.source_used,
+                        "fetch_status": stmt.excluded.fetch_status,
+                        "fetched_on": stmt.excluded.fetched_on,
+                    },
+                )
+                await self.db.execute(stmt)
             if not cache_generation_is_current(write_generation):
                 await self.db.rollback()
                 return False

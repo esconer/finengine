@@ -32,6 +32,7 @@ database, and fabricates nothing - a component that measured nothing stays
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from app.services.india_data_service import LIQUIDITY_ADV_LOOKBACK_SESSIONS
@@ -286,7 +287,12 @@ def _coverage_counts_prose(coverage: Mapping[str, Any]) -> str:
     """Measured coverage counts, when the component reported a universe."""
     requested = coverage.get("requested_count")
     covered = coverage.get("covered_count")
-    if not isinstance(requested, int) or not isinstance(covered, int):
+    if (
+        isinstance(requested, bool)
+        or isinstance(covered, bool)
+        or not isinstance(requested, int)
+        or not isinstance(covered, int)
+    ):
         return ""
     return f" ({covered} of {requested} in its universe were covered)"
 
@@ -511,7 +517,11 @@ def liquidity_component_coverage(
         "covered_count": len(covered) or None,
         "coverage_ratio": (
             coverage.get("coverage_ratio")
-            if isinstance(coverage.get("coverage_ratio"), (int, float))
+            if (
+                not isinstance(coverage.get("coverage_ratio"), bool)
+                and isinstance(coverage.get("coverage_ratio"), (int, float))
+                and math.isfinite(coverage.get("coverage_ratio"))
+            )
             else (round(len(covered) / len(requested), 6) if requested and measured else None)
         ),
         "portfolio_position_count": len(_liquidity_positions(liquidity)) or None,
@@ -660,7 +670,7 @@ def compose_india_composite(
         bare_symbol_list(roster) if delivery_payload else []
     )
     liquidity_universe = _string_list(liquidity_coverage.get("requested_tickers")) or (
-        _string_list(position.get("ticker") for position in _liquidity_positions(liquidity_payload))
+        _string_list([position.get("ticker") for position in _liquidity_positions(liquidity_payload)])
     )
 
     def _provenance(status: str) -> str:

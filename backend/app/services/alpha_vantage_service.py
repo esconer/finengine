@@ -292,8 +292,12 @@ class AlphaVantageService:
                     last_error = ProviderServerError("Alpha Vantage server unavailable", provider="alphavantage")
                 elif status == 400:
                     last_error = AlphaVantageInvalidInputError("Alpha Vantage rejected the request")
+                    logger.warning("AV HTTP error on %s: status=%s", function_name, status)
+                    break
                 elif status == 404:
                     last_error = AlphaVantageUnknownTickerError("Alpha Vantage symbol is unknown")
+                    logger.warning("AV HTTP error on %s: status=%s", function_name, status)
+                    break
                 else:
                     last_error = ProviderUnavailableError("Alpha Vantage HTTP failure", provider="alphavantage")
                 # Never interpolate HTTPError: requests embeds the query URL/key.
@@ -325,8 +329,12 @@ class AlphaVantageService:
                 last_error = AlphaVantageNotConfiguredError("Alpha Vantage key rejected")
             elif kind == "unknown_ticker":
                 last_error = AlphaVantageUnknownTickerError("Alpha Vantage symbol is unknown")
+                logger.warning("AV notice on %s: %s", function_name, safe_notice)
+                break
             else:
                 last_error = AlphaVantageInvalidInputError("Alpha Vantage notice: request rejected")
+                logger.warning("AV notice on %s: %s", function_name, safe_notice)
+                break
             logger.warning("AV notice on %s: %s", function_name, safe_notice)
 
         raise last_error
@@ -364,7 +372,13 @@ class AlphaVantageService:
                 close = float(values["4. close"])
                 volume = float(values.get("5. volume", 0))
                 valid = all(math.isfinite(v) and v > 0 for v in (open_price, high, low, close))
-                valid = valid and high >= max(open_price, close, low) and low <= min(open_price, close, high) and volume >= 0
+                valid = (
+                    valid
+                    and math.isfinite(volume)
+                    and high >= max(open_price, close, low)
+                    and low <= min(open_price, close, high)
+                    and volume >= 0
+                )
                 if not valid:
                     continue
                 rows.append({
@@ -401,10 +415,19 @@ class AlphaVantageService:
         try:
             change = quote.get("10. change percent")
             previous = quote.get("08. previous close")
+            vol_num = float(quote.get("06. volume") or 0)
+            if not math.isfinite(vol_num) or vol_num < 0:
+                raise ValueError("non-finite volume")
+            prev_val = float(previous) if previous not in (None, "") else None
+            if prev_val is not None and not math.isfinite(prev_val):
+                prev_val = None
+            change_val = float(str(change).rstrip("%")) if change not in (None, "") else None
+            if change_val is not None and not math.isfinite(change_val):
+                change_val = None
             return {
                 "ticker": requested_ticker,
                 "current_price": float(price_raw),
-                "volume": int(float(quote.get("06. volume") or 0)),
+                "volume": int(vol_num),
                 "market_cap": None,
                 "sector": None,
                 "industry": None,
@@ -414,15 +437,15 @@ class AlphaVantageService:
                 "week_52_low": None,
                 "pe_ratio": None,
                 "dividend_yield": None,
-                "previous_close": float(previous) if previous else None,
-                "change_percent": float(str(change).rstrip("%")) if change else None,
+                "previous_close": prev_val,
+                "change_percent": change_val,
                 "currency": "INR" if _is_indian(requested_ticker) else "USD",
                 "exchange": "BSE" if av_symbol.endswith(".BSE") else "Other",
                 "source": "alphavantage",
                 "is_indian": _is_indian(requested_ticker),
                 "timestamp": datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
             }
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             raise AlphaVantageInvalidInputError("Alpha Vantage returned a malformed quote")
 
 

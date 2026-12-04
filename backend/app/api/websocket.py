@@ -4,6 +4,7 @@ WebSocket API for real-time updates
 
 import asyncio
 import json
+import math
 from contextlib import suppress
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,35 @@ from app.utils.logger import setup_logger
 logger = setup_logger(__name__)
 
 _WEBSOCKET_SEND_TIMEOUT_SECONDS = 5.0
+_MAX_SUBSCRIPTIONS_PER_CLIENT = 32
+_MAX_TOPIC_LENGTH = 64
+
+
+def _sanitize_json_payload(value):
+    """Replace non-finite floats with None so strict JSON serialization never emits NaN/Infinity."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json_payload(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_payload(v) for v in value]
+    return value
+
+
+def _finite_float(value, default: float = 0.0) -> float:
+    try:
+        numeric = float(value)
+        return numeric if math.isfinite(numeric) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(value, default: int = 0) -> int:
+    try:
+        numeric = float(value)
+        return int(numeric) if math.isfinite(numeric) else default
+    except (TypeError, ValueError):
+        return default
 
 # Create router
 router = APIRouter()
@@ -54,7 +84,10 @@ class ConnectionManager:
         logger.info(f"Client {client_id} connected. Total connections: {len(self.active_connections)}")
         return True
 
-    def disconnect(self, client_id: str):
+    def disconnect(self, client_id: str, websocket: WebSocket | None = None):
+        current = self.active_connections.get(client_id)
+        if websocket is not None and current is not websocket:
+            return
         if client_id in self.active_connections:
             del self.active_connections[client_id]
         if client_id in self.subscriptions:
@@ -62,15 +95,17 @@ class ConnectionManager:
         logger.info(f"Client {client_id} disconnected. Total connections: {len(self.active_connections)}")
 
     async def send_personal_message(self, message: dict, client_id: str):
-        if client_id in self.active_connections:
+        ws = self.active_connections.get(client_id)
+        if ws is not None:
             try:
+                payload = json.dumps(_sanitize_json_payload(message), allow_nan=False)
                 await asyncio.wait_for(
-                    self.active_connections[client_id].send_text(json.dumps(message)),
+                    ws.send_text(payload),
                     timeout=_WEBSOCKET_SEND_TIMEOUT_SECONDS,
                 )
             except Exception:
                 logger.error("WebSocket message send failed")
-                self.disconnect(client_id)
+                self.disconnect(client_id, ws)
 
     async def broadcast(self, message: dict, topic: str = None):
         # Snapshot: send_personal_message may disconnect (mutating subscriptions)
@@ -88,15 +123,29 @@ class ConnectionManager:
                 return_exceptions=True,
             )
 
-    def subscribe(self, client_id: str, topic: str):
-        if client_id in self.subscriptions:
-            self.subscriptions[client_id].add(topic)
-            logger.info(f"Client {client_id} subscribed to topic: {topic}")
+    def subscribe(self, client_id: str, topic: str) -> bool:
+        if not isinstance(topic, str):
+            return False
+        cleaned = topic.strip()
+        if not cleaned or len(cleaned) > _MAX_TOPIC_LENGTH:
+            return False
+        subs = self.subscriptions.get(client_id)
+        if subs is None:
+            return False
+        if cleaned not in subs and len(subs) >= _MAX_SUBSCRIPTIONS_PER_CLIENT:
+            logger.warning(f"Client {client_id} reached max topic subscriptions ({_MAX_SUBSCRIPTIONS_PER_CLIENT})")
+            return False
+        subs.add(cleaned)
+        logger.info(f"Client {client_id} subscribed to topic: {cleaned}")
+        return True
 
     def unsubscribe(self, client_id: str, topic: str):
-        if client_id in self.subscriptions and topic in self.subscriptions[client_id]:
-            self.subscriptions[client_id].remove(topic)
-            logger.info(f"Client {client_id} unsubscribed from topic: {topic}")
+        if not isinstance(topic, str):
+            return
+        cleaned = topic.strip()
+        if client_id in self.subscriptions and cleaned in self.subscriptions[client_id]:
+            self.subscriptions[client_id].remove(cleaned)
+            logger.info(f"Client {client_id} unsubscribed from topic: {cleaned}")
 
 # Global connection manager
 manager = ConnectionManager()
@@ -292,6 +341,8 @@ async def background_updates():
         except Exception:
             logger.error("Background update cycle failed")
             await asyncio.sleep(5)  # Wait before retry
+            if not manager.active_connections:
+                break
 
 async def send_portfolio_update():
     """Send portfolio data update from database"""
@@ -402,8 +453,9 @@ async def send_analytics_update():
                 # Keep missing/pre-listing observations missing.  The analytics
                 # engine's active positive-weight mask uses the longer history
                 # without manufacturing flat pre-listing returns.
-                price_df = pd.DataFrame(data_dict).sort_index()
-                price_df = price_df.replace([float("inf"), float("-inf")], float("nan"))
+                price_df = await asyncio.to_thread(
+                    lambda: pd.DataFrame(data_dict).sort_index().replace([float("inf"), float("-inf")], float("nan"))
+                )
                 if not price_df.empty and len(price_df) > 5:
                     covered = {t: w for t, w in weights.items() if t in price_df.columns}
                     w_sum = sum(covered.values())
@@ -443,7 +495,10 @@ async def send_analytics_update():
                             analytics_status = "partial"
 
             def _rounded_or_none(value):
-                return None if value is None else round(float(value), 4)
+                if value is None:
+                    return None
+                numeric = float(value)
+                return round(numeric, 4) if math.isfinite(numeric) else None
 
             update_data = {
                 "type": "analytics_update",
@@ -488,19 +543,22 @@ async def send_market_data_update():
             market_dict = {}
             for p in positions:
                 ts_rows = ts_by_ticker.get(p.ticker, [])
-                price = p.last_price or 0.0
+                price = _finite_float(p.last_price, 0.0)
                 change = 0.0
                 volume = 0
                 if ts_rows:
-                    price = ts_rows[0].close
-                    volume = ts_rows[0].volume
-                    if len(ts_rows) > 1 and ts_rows[1].close:
-                        change = (ts_rows[0].close - ts_rows[1].close) / ts_rows[1].close * 100.0
+                    latest_close = _finite_float(ts_rows[0].close, price)
+                    price = latest_close
+                    volume = _safe_int(ts_rows[0].volume, 0)
+                    if len(ts_rows) > 1:
+                        prev_close = _finite_float(ts_rows[1].close, 0.0)
+                        if prev_close > 0:
+                            change = _finite_float((latest_close - prev_close) / prev_close * 100.0, 0.0)
 
                 market_dict[p.ticker] = {
-                    "price": round(float(price), 2),
-                    "change": round(float(change), 2),
-                    "volume": int(volume)
+                    "price": round(price, 2),
+                    "change": round(change, 2),
+                    "volume": volume
                 }
 
             update_data = {
@@ -533,44 +591,46 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
             # Receive messages from client
             data = await websocket.receive_text()
             message = json.loads(data)
-            
+            if not isinstance(message, dict):
+                continue
+
+            msg_type = message.get("type")
             # Handle subscription messages
-            if message.get("type") == "subscribe":
+            if msg_type == "subscribe":
                 topic = message.get("topic")
-                if topic:
-                    manager.subscribe(client_id, topic)
-                    await manager.send_personal_message({
-                        "type": "subscription_confirmed",
-                        "topic": topic,
-                        "timestamp": datetime.now(timezone.utc).isoformat()
-                    }, client_id)
-            
-            elif message.get("type") == "unsubscribe":
+                if isinstance(topic, str) and topic.strip():
+                    cleaned_topic = topic.strip()
+                    if manager.subscribe(client_id, cleaned_topic):
+                        await manager.send_personal_message({
+                            "type": "subscription_confirmed",
+                            "topic": cleaned_topic,
+                            "timestamp": datetime.now(timezone.utc).isoformat()
+                        }, client_id)
+
+            elif msg_type == "unsubscribe":
                 topic = message.get("topic")
-                if topic:
-                    manager.unsubscribe(client_id, topic)
+                if isinstance(topic, str) and topic.strip():
+                    cleaned_topic = topic.strip()
+                    manager.unsubscribe(client_id, cleaned_topic)
                     await manager.send_personal_message({
                         "type": "unsubscription_confirmed",
-                        "topic": topic,
+                        "topic": cleaned_topic,
                         "timestamp": datetime.now(timezone.utc).isoformat()
                     }, client_id)
-            
-            elif message.get("type") == "ping":
+
+            elif msg_type == "ping":
                 # Respond to ping with pong
                 await manager.send_personal_message({
                     "type": "pong",
                     "timestamp": datetime.now(timezone.utc).isoformat()
                 }, client_id)
-            
+
     except WebSocketDisconnect:
-        manager.disconnect(client_id)
-        if not manager.active_connections and update_task and not update_task.done():
-            update_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await update_task
+        pass
     except Exception:
         logger.error("WebSocket connection error")
-        manager.disconnect(client_id)
+    finally:
+        manager.disconnect(client_id, websocket)
         if not manager.active_connections and update_task and not update_task.done():
             update_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -599,11 +659,14 @@ async def broadcast_message(
     """
     if not _trusted_http_request(request):
         raise HTTPException(status_code=403, detail="WebSocket origin is not allowed")
-    message["type"] = "broadcast"
-    message["topic"] = topic
-    message["timestamp"] = datetime.now(timezone.utc).isoformat()
-    
-    await manager.broadcast(message, topic)
+    payload = {
+        **message,
+        "type": "broadcast",
+        "topic": topic,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+    await manager.broadcast(payload, topic)
     
     return {
         "status": "broadcast_sent",

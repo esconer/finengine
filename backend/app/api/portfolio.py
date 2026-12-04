@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import math
 import re
+import weakref
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional, Dict, Any, Tuple
 from pydantic import BaseModel, Field
@@ -947,7 +948,7 @@ def _safe_csv_cell(value: Any) -> Any:
 # asyncio locks are loop-affine when contended.  Keep one small lock per active
 # loop so concurrent same-process API calls serialize the check/commit window;
 # the database constraint remains the cross-process authority (D-owned).
-_portfolio_locks: Dict[Any, asyncio.Lock] = {}
+_portfolio_locks: "weakref.WeakKeyDictionary[Any, asyncio.Lock]" = weakref.WeakKeyDictionary()
 
 
 def _portfolio_lock() -> asyncio.Lock:
@@ -1174,13 +1175,8 @@ async def get_portfolio(
                 position_currencies, target_currency, currency_service
             ),
         }
-        # ONE grouped query now serves both the book-wide `as_of` and the
-        # per-position `price_as_of`, so the two can never disagree: a second
-        # independent lookup is exactly how a spread becomes invisible.
-        price_as_of_by_ticker = await _delivered_close_dates(db, list(position_currencies))
-        # One grouped query now serves both the book-wide `as_of` and the
-        # per-position `price_as_of`, so the two can never disagree: a second
-        # independent lookup is exactly how a spread becomes invisible.
+        # Reuse the single grouped query from above so book-wide `as_of` and
+        # per-position `price_as_of` are guaranteed to come from one snapshot.
         observation_date = max(price_as_of_by_ticker.values(), default=None)
         refreshed_at = _quote_refresh_instant(positions)
         snapshot_consistency = _price_snapshot_consistency(
@@ -1433,10 +1429,14 @@ async def bulk_add_positions(
                 detail=f"Business rule validation failed: {'; '.join(validation_errors)}",
             )
 
-        invalid_tickers = [
-            pos_data.ticker for pos_data in validated_positions
-            if not await data_service.validate_ticker(pos_data.ticker, strict_errors=True)
-        ]
+        val_sem = asyncio.Semaphore(5)
+
+        async def _validate_one(t: str) -> Tuple[str, bool]:
+            async with val_sem:
+                return t, bool(await data_service.validate_ticker(t, strict_errors=True))
+
+        val_results = await asyncio.gather(*(_validate_one(p.ticker) for p in validated_positions))
+        invalid_tickers = [t for t, is_valid in val_results if not is_valid]
         if invalid_tickers:
             raise HTTPException(
                 status_code=400,
@@ -1607,7 +1607,7 @@ async def bulk_add_positions(
                 market_value=position.market_value,
                 sector=position.sector,
                 industry=position.industry,
-                region=_expected_position_region(ticker),
+                region=_expected_position_region(position.ticker),
                 custom_name=position.custom_name,
                 added_on=position.added_on,
                 updated_on=position.updated_on,
@@ -1703,19 +1703,25 @@ async def get_portfolio_position(
         
         # Update price; market_value always derives from quantity x last_price.
         quote_data = await data_service.fetch_quote(ticker)
-        if quote_data:
-            position.last_price = quote_data["current_price"]
-            position.market_value = (position.quantity or 0) * position.last_price
-            position.updated_on = datetime.now(timezone.utc).replace(tzinfo=None)
-            await db.commit()
-            _clear_portfolio_dependent_memos()
+        if isinstance(quote_data, dict) and quote_data.get("current_price") is not None:
+            try:
+                live_price = float(quote_data["current_price"])
+            except (TypeError, ValueError):
+                live_price = math.nan
+            if math.isfinite(live_price) and live_price > 0:
+                position.last_price = live_price
+                position.market_value = float(position.quantity or 0.0) * live_price
+                position.updated_on = datetime.now(timezone.utc).replace(tzinfo=None)
+                await db.commit()
+                _clear_portfolio_dependent_memos()
 
         # Reload eagerly: on-update server columns (updated_on) are otherwise
         # unfetched on fresh rows and lazy-load with sync IO outside greenlet.
         await db.refresh(position)
 
-        total_cost = position.quantity * position.buy_price
-        current_value = position.quantity * position.last_price
+        qty = float(position.quantity or 0.0)
+        total_cost = qty * float(position.buy_price or 0.0)
+        current_value = qty * float(position.last_price or 0.0)
         unrealized_gain_loss = current_value - total_cost
         unrealized_gain_loss_pct = (unrealized_gain_loss / total_cost * 100) if total_cost > 0 else 0.0
 
@@ -1862,10 +1868,14 @@ async def delete_portfolio_position(
         remaining_positions = remaining_result.scalars().all()
         
         if remaining_positions:
-            total_current_weight = sum(p.weight for p in remaining_positions if p.weight and p.weight > 0)
+            total_current_weight = sum(
+                float(p.weight) for p in remaining_positions
+                if p.weight is not None and math.isfinite(float(p.weight)) and float(p.weight) > 0
+            )
             if total_current_weight > 0:
                 for p in remaining_positions:
-                    p.weight = round(p.weight / total_current_weight, 6)
+                    w_val = float(p.weight or 0.0)
+                    p.weight = round((w_val if math.isfinite(w_val) and w_val > 0 else 0.0) / total_current_weight, 6)
             else:
                 equal_w = round(1.0 / len(remaining_positions), 6)
                 for p in remaining_positions:
@@ -1967,15 +1977,19 @@ async def normalize_portfolio_weights(
         if not positions:
             raise HTTPException(status_code=404, detail="No positions to normalize")
         
-        total_weight = sum(pos.weight for pos in positions)
-        
+        total_weight = sum(
+            float(pos.weight) for pos in positions
+            if pos.weight is not None and math.isfinite(float(pos.weight)) and float(pos.weight) > 0
+        )
+
         if total_weight <= 0:
             raise HTTPException(status_code=400, detail="Total weight must be positive")
-        
+
         # Normalize weights only — market values are quantity x price and are
         # owned by the price-refresh path, not by weight bookkeeping.
         for position in positions:
-            position.weight = position.weight / total_weight
+            w_val = float(position.weight or 0.0)
+            position.weight = (w_val if math.isfinite(w_val) and w_val > 0 else 0.0) / total_weight
             position.updated_on = datetime.now(timezone.utc).replace(tzinfo=None)
         
         await db.commit()
@@ -2396,9 +2410,12 @@ async def _update_portfolio_prices(
     # One serial pass: no worker is in flight, so nothing can be mid-flush.
     for position, quote_data, updated_on in fetched:
         try:
-            if quote_data and quote_data.get("current_price"):
-                position.last_price = quote_data["current_price"]
-                position.market_value = (position.quantity or 0) * position.last_price
+            if isinstance(quote_data, dict) and quote_data.get("current_price") is not None:
+                live_price = float(quote_data["current_price"])
+                if not math.isfinite(live_price) or live_price <= 0:
+                    continue
+                position.last_price = live_price
+                position.market_value = float(position.quantity or 0.0) * live_price
                 if quote_data.get("sector") and not position.sector:
                     position.sector = quote_data["sector"]
                 if quote_data.get("industry") and not position.industry:
