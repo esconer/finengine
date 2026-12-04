@@ -132,10 +132,19 @@ _DEFAULT_SIMULATE_GBM = _simulate_gbm
 
 def _fit_student_t(
     daily_returns: np.ndarray,
-) -> tuple[float, float, float]:
-    """Fit one Student-t innovation law for all simulation chunks."""
+) -> Optional[tuple[float, float, float]]:
+    """Fit one Student-t innovation law for all simulation chunks.
+
+    Returns ``None`` when the return series has zero dispersion (constant
+    returns), where a Student-t MLE fit is degenerate.
+    """
+    if daily_returns.size == 0 or float(np.ptp(daily_returns)) <= 0.0:
+        return None
     df_, loc_, scale_ = student_t.fit(daily_returns)
-    return float(df_), float(loc_), float(scale_)
+    df_f, loc_f, scale_f = float(df_), float(loc_), float(scale_)
+    if not (np.isfinite(df_f) and np.isfinite(loc_f) and np.isfinite(scale_f) and scale_f > 0.0):
+        return None
+    return df_f, loc_f, scale_f
 
 
 def _simulate_student_t(
@@ -147,7 +156,7 @@ def _simulate_student_t(
     num_paths: int,
     rng: np.random.Generator,
     fit_params: Optional[tuple[float, float, float]] = None,
-) -> tuple[np.ndarray, float]:
+) -> tuple[np.ndarray, Optional[float]]:
     """GBM with Student-t innovations fitted to history, moment-matched back.
 
     Moments use the ANALYTIC t formulas (not sample stats of the draws —
@@ -157,7 +166,26 @@ def _simulate_student_t(
     """
     steps = _steps(horizon_years)
     _assert_bounded_low_level_chunk(num_paths, steps)
-    df_, loc_, scale_ = fit_params or _fit_student_t(daily_returns)
+    if float(np.ptp(daily_returns)) <= 0.0:
+        const_ret = float(np.clip(daily_returns[0], -0.95, None))
+        log_step = float(np.log1p(const_ret))
+        step_idx = np.arange(1, steps + 1, dtype=float)
+        row = initial_value * np.exp(log_step * step_idx)
+        paths = np.empty((num_paths, steps + 1), dtype=float)
+        paths[:, 0] = initial_value
+        paths[:, 1:] = row
+        return paths, None
+    fitted = fit_params if fit_params is not None else _fit_student_t(daily_returns)
+    if fitted is None:
+        const_ret = float(np.clip(daily_returns.mean(), -0.95, None))
+        log_step = float(np.log1p(const_ret))
+        step_idx = np.arange(1, steps + 1, dtype=float)
+        row = initial_value * np.exp(log_step * step_idx)
+        paths = np.empty((num_paths, steps + 1), dtype=float)
+        paths[:, 0] = initial_value
+        paths[:, 1:] = row
+        return paths, None
+    df_, loc_, scale_ = fitted
     df_fit = float(max(df_, 2.1))  # variance undefined at df <= 2
     innov = student_t.rvs(df_fit, loc=loc_, scale=scale_,
                           size=(num_paths, steps), random_state=rng)
@@ -263,6 +291,7 @@ def _simulate_bounded_checkpoints(
     num_paths: int,
     method: str,
     rng: np.random.Generator,
+    student_fit: Optional[tuple[float, float, float]] = None,
 ) -> tuple[np.ndarray, np.ndarray, list[int], int]:
     """Run a method in bounded chunks and retain only fan/terminal columns."""
     steps = _steps(horizon_years)
@@ -270,7 +299,8 @@ def _simulate_bounded_checkpoints(
     chunk_paths = _chunk_path_count(num_paths, steps)
     terminal = np.empty(num_paths, dtype=float)
     checkpoint_values = np.empty((num_paths, len(checkpoint_steps)), dtype=float)
-    student_fit = _fit_student_t(daily) if method == "student_t" else None
+    if method == "student_t" and student_fit is None:
+        student_fit = _fit_student_t(daily)
 
     for start in range(0, num_paths, chunk_paths):
         count = min(chunk_paths, num_paths - start)
@@ -405,6 +435,7 @@ def simulate_goal(
 
     mu_annual, sigma_annual, daily = _calibrate(portfolio_returns)
     rng = np.random.default_rng(seed)
+    student_fit = _fit_student_t(daily) if method == "student_t" else None
     terminal, checkpoint_values, checkpoint_steps, chunk_paths = _simulate_bounded_checkpoints(
         mu_annual,
         sigma_annual,
@@ -414,8 +445,9 @@ def simulate_goal(
         num_paths,
         method,
         rng,
+        student_fit=student_fit,
     )
-    student_t_df = _fit_student_t(daily)[0] if method == "student_t" else None
+    student_t_df = student_fit[0] if student_fit is not None else None
 
     prob_success = float(np.mean(terminal >= target_value))
     failing = terminal[terminal < target_value]

@@ -131,9 +131,22 @@ export default function PairsScannerPage() {
             />
 
             {error && (
-                <div className="p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-300 flex items-center gap-2">
-                    <AlertCircle className="w-5 h-5 flex-shrink-0" />
-                    <span>{error}</span>
+                <div
+                    data-testid="pairs-error"
+                    className="p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-300 flex flex-wrap items-center justify-between gap-3"
+                >
+                    <div className="flex items-center gap-2">
+                        <AlertCircle className="w-5 h-5 flex-shrink-0" />
+                        <span>{error}</span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={fetchPairs}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white transition-colors"
+                    >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Retry
+                    </button>
                 </div>
             )}
 
@@ -143,13 +156,17 @@ export default function PairsScannerPage() {
                 </h3>
                 {loading ? (
                     <div className="py-12 text-center text-gray-500">Scanning pairs across your universe...</div>
+                ) : error ? (
+                    <div className="py-12 text-center text-gray-500">
+                        Pair scan could not be completed. Use Retry above to try again.
+                    </div>
                 ) : pairs.length === 0 ? (
                     <div className="py-12 text-center text-gray-500">
                         No cointegrated pairs found at p &lt; {P_VALUE_THRESHOLD}. Add more holdings to expand scanning universe.
                     </div>
                 ) : (
                     <div className="overflow-x-auto">
-                        <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400">
+                        <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400 tabular-nums">
                             <thead className="bg-gray-50 dark:bg-gray-700/50 text-xs uppercase text-gray-700 dark:text-gray-300">
                                 <tr>
                                     <th className="px-4 py-3">Pair</th>

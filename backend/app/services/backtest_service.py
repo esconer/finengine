@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 
 from app.services.optimization_service import STRATEGIES, optimize
+
+_DEFAULT_OPTIMIZE = optimize
 from app.utils.holdings import MIN_ANNUALIZE_DAYS
 from app.utils.logger import setup_logger
 
@@ -162,7 +164,17 @@ def run_walk_forward_backtest(
             new_weights = np.ones(len(assets)) / len(assets)
         else:
             try:
-                opt_res = optimize(train_window, strategy=strategy, risk_free_rate=risk_free_rate)
+                if optimize is _DEFAULT_OPTIMIZE:
+                    opt_res = optimize(
+                        train_window,
+                        strategy=strategy,
+                        risk_free_rate=risk_free_rate,
+                        include_uncertainty=False,
+                    )
+                else:
+                    opt_res = optimize(
+                        train_window, strategy=strategy, risk_free_rate=risk_free_rate
+                    )
                 new_weights = np.array([opt_res["weights"].get(a, 0.0) for a in assets], dtype=float)
                 new_weights = np.clip(new_weights, 0.0, None)
                 if new_weights.sum() > 0 and np.isfinite(new_weights).all():

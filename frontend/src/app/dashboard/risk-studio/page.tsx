@@ -691,9 +691,22 @@ export default function RiskStudioPage() {
       />
 
       {error && (
-        <div className="p-4 bg-rose-950/40 border border-rose-800/60 rounded-xl flex items-center space-x-3 text-rose-300 text-sm">
-          <AlertTriangle className="h-5 w-5 text-rose-400 shrink-0" />
-          <span>{error}</span>
+        <div
+          data-testid="risk-studio-error"
+          className="p-4 bg-rose-950/40 border border-rose-800/60 rounded-xl flex flex-wrap items-center justify-between gap-3 text-rose-300 text-sm"
+        >
+          <div className="flex items-center space-x-3">
+            <AlertTriangle className="h-5 w-5 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-rose-700 hover:bg-rose-600 text-white transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
         </div>
       )}
 
@@ -844,7 +857,7 @@ export default function RiskStudioPage() {
                   <tbody>
                     {copulaTickers.map((rowTicker, rowIdx) => (
                       <tr key={rowTicker} className="border-t border-slate-800/60">
-                        <td className="p-2 text-left font-mono font-medium text-slate-300 sticky left-0 bg-slate-950/90">{rowTicker.replace('.NS', '')}</td>
+                        <td className="p-2 text-left font-mono font-medium text-slate-300 sticky left-0 bg-slate-950/90">{rowTicker.replace('.NS', '').replace('.BO', '')}</td>
                         {copulaTickers.map((colTicker, colIdx) => {
                           const isSelf = rowIdx === colIdx;
                           const measured = copulaMatrix[rowIdx]?.[colIdx] ?? null;

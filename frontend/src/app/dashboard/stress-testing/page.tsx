@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
 import {
@@ -932,7 +933,7 @@ export default function StressTestingPage() {
           <div className="flex items-center gap-2">
             <button
               onClick={runAllScenarios}
-              disabled={runningAll || loading}
+              disabled={runningAll || loading || positions.length === 0}
               className="flex items-center px-4 py-2 text-xs font-semibold bg-white text-orange-700 hover:bg-orange-50 rounded-xl transition-all shadow-sm disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${runningAll ? 'animate-spin' : ''}`} />
@@ -959,6 +960,28 @@ export default function StressTestingPage() {
         coverage={sectionCoverage(activeResult?.universe_coverage)}
         warnings={activeResult?.warnings ?? null}
       />
+
+      {!loading && positions.length === 0 && (
+        <div
+          data-testid="stress-testing-empty-portfolio"
+          className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div>
+            <h3 className="text-sm font-semibold text-blue-950 dark:text-blue-100">
+              Add holdings before running stress scenarios
+            </h3>
+            <p className="text-xs text-blue-800/80 dark:text-blue-300 mt-1">
+              Stress testing applies factor shocks across your current portfolio positions.
+            </p>
+          </div>
+          <Link
+            href="/portfolio/manage"
+            className="inline-flex items-center px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors shrink-0"
+          >
+            Add Holdings
+          </Link>
+        </div>
+      )}
 
       {/* Basis disclosure for the ACTIVE scenario. The engine already names how
           every figure on this page was produced — `impact_basis:

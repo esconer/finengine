@@ -958,6 +958,8 @@ class DataService:
             except ProviderError as exc:
                 errors.append(exc)
                 logger.warning("Attempt %s failed for %s: %s", attempt + 1, normalized_ticker, exc.safe_message)
+                if isinstance(exc, (UnknownTickerError, ProviderInvalidInputError)):
+                    break
             except Exception as exc:
                 mapped = _provider_error(exc, "market data")
                 errors.append(mapped)
@@ -1143,9 +1145,14 @@ class DataService:
         errors: List[ProviderError] = []
 
         def _read(obj: Any, key: str, default=None):
+            if obj is None:
+                return default
             if isinstance(obj, dict):
                 return obj.get(key, default)
-            return getattr(obj, key, default)
+            try:
+                return getattr(obj, key, default)
+            except (KeyError, AttributeError, TypeError):
+                return default
 
         def _fetch_bf_quote() -> Optional[Dict[str, Any]]:
             try:

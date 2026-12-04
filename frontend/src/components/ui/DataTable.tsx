@@ -211,7 +211,7 @@ export function DataTable<T extends RowData>({
             {table.getRowModel().rows.map((row, rowIndex) => (
               <tr key={`row-${row.id}-${rowIndex}`} className="hover:bg-gray-50 dark:hover:bg-gray-700">
                 {row.getAllCells().map((cell, cellIndex) => (
-                  <td key={`cell-${cell.id}-${rowIndex}-${cellIndex}`} className="px-6 py-4 whitespace-nowrap text-sm">
+                  <td key={`cell-${cell.id}-${rowIndex}-${cellIndex}`} className="px-6 py-4 whitespace-nowrap text-sm tabular-nums">
                     <span className="text-gray-900 dark:text-white">
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </span>

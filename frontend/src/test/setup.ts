@@ -3,9 +3,13 @@ import { afterEach, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 
-// runs a cleanup after each test case
-afterEach(() => {
+// runs a cleanup after each test case and drains pending React scheduler work
+// before jsdom tears down `window`
+afterEach(async () => {
     cleanup()
+    if (!vi.isFakeTimers()) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+    }
 })
 
 // Mock WebSocket

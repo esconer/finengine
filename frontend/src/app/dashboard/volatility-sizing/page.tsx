@@ -13,7 +13,7 @@ import {
   sectionCoverage,
 } from '@/components/provenance/SectionProvenance';
 import { analyticsApi, portfolioApi } from '@/lib/api';
-import { usePortfolioStore } from '@/lib/store';
+import { usePortfolioStore, useAnalyticsStore } from '@/lib/store';
 import { escapeCsvCell, formatCurrency as formatAmount } from '@/lib/utils';
 import type {
   VolatilitySizingResponse,
@@ -682,6 +682,7 @@ export default function VolatilitySizingPage() {
   const [selectedModel, setSelectedModel] = useState('EWMA');
   const [targetVolatility, setTargetVolatility] = useState(0.15);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [activeExplainer, setActiveExplainer] = useState<string | null>(null);
   const [showRebalanceModal, setShowRebalanceModal] = useState(false);
   const [rebalancingInProgress, setRebalancingInProgress] = useState(false);
@@ -702,6 +703,7 @@ export default function VolatilitySizingPage() {
   const fetchSizingData = async () => {
     const seq = ++fetchSeq.current;
     setLoading(true);
+    setFetchError(null);
     try {
       const data = await analyticsApi.getVolatilitySizing({
         model: selectedModel,
@@ -713,6 +715,11 @@ export default function VolatilitySizingPage() {
       if (seq !== fetchSeq.current) return;
       console.error('Failed to fetch volatility sizing data:', error);
       setSizingData(null);
+      setFetchError(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to load volatility sizing data.'
+      );
     } finally {
       if (seq === fetchSeq.current) setLoading(false);
     }
@@ -833,6 +840,7 @@ export default function VolatilitySizingPage() {
     try {
       const result = await portfolioApi.rebalancePortfolio(sizingData.recommended_weights, false);
       setRebalanceSuccessMsg(result.message || 'Portfolio rebalancing executed successfully!');
+      try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
       await fetchPortfolio();
       await fetchSizingData();
       if (rebalanceCloseTimer.current) clearTimeout(rebalanceCloseTimer.current);
@@ -1370,6 +1378,26 @@ export default function VolatilitySizingPage() {
               </span>
             )}
           </div>
+        </div>
+      )}
+
+      {fetchError && (
+        <div
+          data-testid="volatility-sizing-error"
+          className="p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-300 flex flex-wrap items-center justify-between gap-3 text-sm"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-5 h-5 shrink-0" />
+            <span>{fetchError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchSizingData}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
         </div>
       )}
 

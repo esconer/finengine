@@ -265,7 +265,8 @@ export const usePortfolioStore = create<PortfolioStore>()(
                         positions: [...currentPositions, newPosition],
                         isLoading: false,
                     });
-                    // Refresh portfolio to get updated totals
+                    // Invalidate cached analytics and refresh portfolio totals
+                    useAnalyticsStore.getState().clearCache();
                     await waitForPortfolioFetch();
                     await get().fetchPortfolio();
                 } catch (error: any) {
@@ -289,7 +290,8 @@ export const usePortfolioStore = create<PortfolioStore>()(
                         auto_normalize: autoNormalize,
                     });
                     set({ isLoading: false });
-                    // Refresh portfolio to get updated data
+                    // Invalidate cached analytics and refresh portfolio data
+                    useAnalyticsStore.getState().clearCache();
                     await waitForPortfolioFetch();
                     await get().fetchPortfolio();
                     // Surface partial import failures (fetchPortfolio clears error first)
@@ -310,7 +312,8 @@ export const usePortfolioStore = create<PortfolioStore>()(
                 set({ isLoading: true, error: null });
                 try {
                     await portfolioApi.updatePosition(ticker, updates);
-                    // Refresh portfolio to get updated data
+                    // Invalidate cached analytics and refresh portfolio data
+                    useAnalyticsStore.getState().clearCache();
                     await waitForPortfolioFetch();
                     await get().fetchPortfolio();
                 } catch (error: any) {
@@ -330,7 +333,8 @@ export const usePortfolioStore = create<PortfolioStore>()(
                         positions: currentPositions.filter(p => p.ticker !== ticker),
                         isLoading: false,
                     });
-                    // Refresh portfolio to get updated totals
+                    // Invalidate cached analytics and refresh portfolio totals
+                    useAnalyticsStore.getState().clearCache();
                     await waitForPortfolioFetch();
                     await get().fetchPortfolio();
                 } catch (error: any) {
@@ -350,6 +354,7 @@ export const usePortfolioStore = create<PortfolioStore>()(
             },
 
             clearPositions: () => {
+                useAnalyticsStore.getState().clearCache();
                 set({
                     positions: [],
                     selectedTickers: [],

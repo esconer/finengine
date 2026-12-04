@@ -322,6 +322,27 @@ class ScreenerService:
         gate the verdict; an unscreened field is not a question, so its
         absence leaves the row standing and is merely recorded.
         """
+        cache_key = f"custom_{min_roce}_{min_roe}_{max_pe}_{min_mcap_cr}_{min_div_yield}_{max_stocks}"
+        now_ts = time.time()
+        runtime_config = get_runtime_cache_snapshot()
+        if self.cache_service is not None and hasattr(self.cache_service, "get_runtime_config"):
+            try:
+                runtime_config = await self.cache_service.get_runtime_config()
+            except Exception as exc:
+                logger.debug("Screener runtime cache config unavailable: %s", type(exc).__name__)
+        cache_enabled = runtime_config.enabled if runtime_config is not None else True
+        generation = get_cache_generation()
+        if cache_key in self._cache and cache_enabled:
+            entry = self._cache[cache_key]
+            ts, cached_res = entry[0], entry[1]
+            cached_generation = entry[2] if len(entry) > 2 else None
+            if (
+                now_ts - ts < self.CACHE_TTL_SECONDS
+                and cached_generation in (None, generation)
+                and cache_generation_is_current(generation)
+            ):
+                return cached_res
+
         # (provider field, side-channel key) in declaration order.
         scored_fields = (
             ("returnOnCapitalEmployed", "roce"),
@@ -415,7 +436,7 @@ class ScreenerService:
                 # universe, not just the capped slice, so a dropped name is
                 # never hidden by a small max_stocks.
                 dropped = {sym: list(fields) for sym, fields in unscored.items()}
-            return {
+            response_data = {
                 "strategy": "custom",
                 "name": "Custom Filter",
                 "description": f"Custom filter: ROCE>={min_roce}, ROE>={min_roe}, PE<={max_pe}, Mcap>={min_mcap_cr}Cr",
@@ -430,6 +451,9 @@ class ScreenerService:
                 # needs schemas.py to reach the client.
                 "unscored": {"count": len(dropped), "symbols": dropped},
             }
+            if cache_enabled and cache_generation_is_current(generation):
+                self._cache[cache_key] = (now_ts, response_data, generation)
+            return response_data
         except Exception as exc:
             logger.error("Error running custom screener: %s", type(exc).__name__)
             raise ProviderUnavailableError("Custom screen execution failed", provider="bfinance") from exc

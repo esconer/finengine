@@ -105,7 +105,7 @@ def _fat_tail_verdict(
     *,
     xi_raw: Optional[float],
     xi_constrained: Optional[float],
-    excess_kurt: float,
+    excess_kurt: Optional[float],
     var_evt_loss: float,
     hist_var_loss: float,
 ) -> Tuple[Optional[bool], Dict[str, Any]]:
@@ -120,7 +120,8 @@ def _fat_tail_verdict(
     shape_sign = _fat_tail_shape_sign(xi_raw)
     shape_fired = shape_sign == "positive_heavy_tail"
     shape_contradicts = shape_sign == "negative_bounded_tail"
-    kurt_fired = bool(excess_kurt > FAT_TAIL_EXCESS_KURTOSIS_THRESHOLD)
+    kurt_finite = excess_kurt is not None and bool(np.isfinite(excess_kurt))
+    kurt_fired = bool(kurt_finite and float(excess_kurt) > FAT_TAIL_EXCESS_KURTOSIS_THRESHOLD)
     var_fired = bool(var_evt_loss > hist_var_loss)
     shape_clipped = bool(
         xi_raw is not None
@@ -154,6 +155,15 @@ def _fat_tail_verdict(
             f"no verdict is published"
         )
         verdict: Optional[bool] = None
+    elif xi_raw is None and not kurt_finite:
+        # Neither tail shape nor excess kurtosis was measurable (e.g. a
+        # constant/zero-dispersion return series). Withhold rather than
+        # emit a fabricated False verdict or a raw NaN kurtosis.
+        withheld_reason = (
+            "withheld: neither GPD tail shape nor excess kurtosis could be "
+            "measured on this return series (zero dispersion or unfittable tail)"
+        )
+        verdict = None
     elif shape_fired or kurt_fired:
         # Reached only when the shape is fat, or when it is unclassifiable near
         # the exponential / absent entirely, so nothing published beside the
@@ -178,7 +188,7 @@ def _fat_tail_verdict(
         "gpd_shape_xi_was_clipped": shape_clipped,
         "gpd_shape_sign": shape_sign,
         "gpd_shape_xi_threshold": FAT_TAIL_SHAPE_THRESHOLD,
-        "excess_kurtosis": round(float(excess_kurt), 6),
+        "excess_kurtosis": round(float(excess_kurt), 6) if kurt_finite else None,
         "excess_kurtosis_threshold": FAT_TAIL_EXCESS_KURTOSIS_THRESHOLD,
         "evt_var_exceeds_historical_var": var_fired,
         "fired_signals": fired,
@@ -439,7 +449,11 @@ class TailRiskService:
             metrics_valid = False
             constraint_reasons.append("raw_first_moment_undefined")
 
-        excess_kurt = float(stats.kurtosis(r)) if n_total > 4 else 0.0
+        excess_kurt: Optional[float] = None
+        if n_total > 4 and float(np.ptp(r)) > 0.0:
+            raw_kurt = float(stats.kurtosis(r))
+            if np.isfinite(raw_kurt):
+                excess_kurt = raw_kurt
         is_fat_tailed, fat_tail_basis = _fat_tail_verdict(
             xi_raw=xi_raw if model_fitted else None,
             xi_constrained=xi_constrained,

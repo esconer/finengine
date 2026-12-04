@@ -391,12 +391,17 @@ class CompanyDataService:
                     source_used = vendor
                     break
             except Exception as exc:
-                errors.append(ProviderUnavailableError("Statement provider unavailable", provider=vendor))
+                err_text = str(exc).lower()
+                if isinstance(exc, (KeyError, NotImplementedError)) or "404" in err_text or "not found" in err_text or "no data" in err_text:
+                    errors.append(UnknownTickerError(f"No {statement} statement data for {av_symbol}", provider=vendor))
+                else:
+                    errors.append(ProviderUnavailableError("Statement provider unavailable", provider=vendor))
                 logger.debug("Statement fetch failed via %s: %s", vendor, type(exc).__name__)
 
         if raw is None or raw.empty:
-            if errors:
-                raise errors[-1]
+            unavailable = next((e for e in errors if isinstance(e, ProviderUnavailableError)), None)
+            if unavailable is not None:
+                raise unavailable
             raise UnknownTickerError(
                 f"No {statement} statement data for {av_symbol} ({freq})", provider="company_data"
             )

@@ -12,6 +12,7 @@ import {
   sectionCoverage,
 } from '@/components/provenance/SectionProvenance';
 import { analyticsApi, portfolioApi } from '@/lib/api';
+import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
 import {
   SlidersHorizontal,
   AlertTriangle,
@@ -477,6 +478,12 @@ export default function OptimizePage() {
       });
       // The authorisation is single-use: the ticket cannot be applied twice.
       setSimulation(null);
+      try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
+      try {
+        await usePortfolioStore?.getState?.()?.fetchPortfolio?.();
+      } catch {
+        // Non-blocking background refresh
+      }
     } catch (err) {
       setApplyError({ key: resultKey, text: `Rebalancing failed: ${errorText(err, 'Unknown error')}` });
     } finally {

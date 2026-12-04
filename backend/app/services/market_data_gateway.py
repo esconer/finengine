@@ -88,6 +88,7 @@ class MarketDataGateway:
     _RESPONSE_CACHE_TTL_SECONDS = 300.0
     _RESPONSE_CACHE_MAX_ENTRIES = 128
     _response_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, int, Dict[str, Any]]]" = OrderedDict()
+    _profile_cache: "OrderedDict[Tuple[str, str], Tuple[float, int, Any]]" = OrderedDict()
 
     @classmethod
     def _cache_get(cls, key: Tuple[Any, ...], generation: int) -> Optional[Dict[str, Any]]:
@@ -143,7 +144,34 @@ class MarketDataGateway:
         with bf.policy(policy):  # type: ignore[arg-type]
             t = ticker_obj if ticker_obj is not None else bf.Ticker(ticker)
             if type(t).__module__.startswith("bfinance."):
-                return t.get_profile(force_refresh=force_refresh) if force_refresh else t.profile
+                generation = get_cache_generation()
+                runtime_cfg = get_runtime_cache_snapshot()
+                cache_enabled = runtime_cfg.enabled if runtime_cfg is not None else True
+                pkey = (str(ticker or "").strip().upper(), str(policy))
+                if not force_refresh and cache_enabled:
+                    entry = cls._profile_cache.get(pkey)
+                    if entry is not None:
+                        ts, entry_gen, cached_prof = entry
+                        if (
+                            entry_gen == generation
+                            and cache_generation_is_current(generation)
+                            and time.monotonic() - ts <= cls._RESPONSE_CACHE_TTL_SECONDS
+                        ):
+                            cls._profile_cache.move_to_end(pkey)
+                            if ticker_obj is not None:
+                                try:
+                                    ticker_obj._profile = cached_prof
+                                except Exception:
+                                    pass
+                            return cached_prof
+                        cls._profile_cache.pop(pkey, None)
+                prof = t.get_profile(force_refresh=force_refresh) if force_refresh else t.profile
+                if cache_enabled and cache_generation_is_current(generation):
+                    cls._profile_cache[pkey] = (time.monotonic(), generation, prof)
+                    cls._profile_cache.move_to_end(pkey)
+                    while len(cls._profile_cache) > cls._RESPONSE_CACHE_MAX_ENTRIES:
+                        cls._profile_cache.popitem(last=False)
+                return prof
             # Legacy test doubles may only stub `_ensure_profile` or monkeypatch bf.Ticker to a callable
             if hasattr(t, "get_profile") and callable(t.get_profile) and force_refresh:
                 return t.get_profile(force_refresh=True)
@@ -357,6 +385,12 @@ class MarketDataGateway:
                 "history": [],
             }
 
+        generation = get_cache_generation()
+        cache_key = ("mf_detail", id(lake), str(scheme_code), int(days))
+        cached = cls._cache_get(cache_key, generation)
+        if cached is not None:
+            return cached
+
         start_dt = date.today() - timedelta(days=max(int(days), 30))
         try:
             df = await asyncio.to_thread(lake.mutual_fund, scheme_code, start=start_dt)
@@ -400,7 +434,7 @@ class MarketDataGateway:
             dates = pd.DatetimeIndex([])
 
         navs = pd.to_numeric(work[nav_col], errors="coerce")
-        valid = pd.DataFrame({"date": dates, "nav": navs}).dropna().sort_values("date")
+        valid = pd.DataFrame({"date": dates, "nav": navs}).dropna().sort_values("date").reset_index(drop=True)
         if valid.empty:
             return {
                 "data_status": "unavailable",
@@ -463,7 +497,7 @@ class MarketDataGateway:
             {"date": pd.Timestamp(r["date"]).strftime("%Y-%m-%d"), "nav": round(float(r["nav"]), 4)}
             for r in valid.to_dict("records")
         ]
-        return {
+        result = {
             "data_status": "available",
             "scheme_code": str(scheme_code),
             "scheme_name": scheme_name,
@@ -474,6 +508,8 @@ class MarketDataGateway:
             "max_drawdown_pct": max_drawdown_pct,
             "history": history,
         }
+        cls._cache_set(cache_key, generation, result)
+        return result
 
     @classmethod
     async def get_derivatives_summary(cls, symbol: str = "NIFTY") -> Dict[str, Any]:
@@ -602,7 +638,9 @@ class MarketDataGateway:
             if sym_col:
                 fo_ban_list = sorted({str(v).strip().upper() for v in ban_df[sym_col].dropna().tolist() if str(v).strip()})
 
-        has_any = bool(option_chain or futures or participant_oi or fo_ban_list)
+        has_symbol_data = bool(option_chain or futures)
+        has_market_data = bool(participant_oi or fo_ban_list)
+        has_any = has_symbol_data or has_market_data
         pcr_oi = round(total_put_oi / total_call_oi, 4) if (has_oi and total_call_oi > 0) else None
         if option_chain and expiries_set:
             nearest_expiry = min(expiries_set)
@@ -612,7 +650,7 @@ class MarketDataGateway:
             max_pain = _compute_max_pain(option_chain) if option_chain else None
 
         result = {
-            "data_status": "available" if has_any else "unavailable",
+            "data_status": "available" if has_symbol_data else ("partial" if has_market_data else "unavailable"),
             "symbol": clean_sym,
             "as_of": as_of,
             "pcr_oi": pcr_oi,

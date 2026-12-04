@@ -872,6 +872,24 @@ fn pairwise_avg_corr_bootstrap_bytes<'py>(
     Ok(pyo3::types::PyBytes::new(py, &out_bytes))
 }
 
+#[pyfunction]
+fn bivariate_tail_dependence_matrix_bytes<'py>(
+    py: Python<'py>,
+    returns_bytes: &[u8],
+    n_rows: usize,
+    n_cols: usize,
+    marginal_dfs: Vec<Option<f64>>,
+) -> PyResult<(pyo3::Bound<'py, pyo3::types::PyBytes>, Vec<TailPairRecord>)> {
+    let returns_flat = decode_f64_ne(returns_bytes)?;
+    let (mat_flat, records) =
+        bivariate_tail_dependence_matrix(py, returns_flat, n_rows, n_cols, marginal_dfs)?;
+    let mut mat_bytes = Vec::with_capacity(mat_flat.len() * 8);
+    for v in mat_flat {
+        mat_bytes.extend_from_slice(&v.to_ne_bytes());
+    }
+    Ok((pyo3::types::PyBytes::new(py, &mat_bytes), records))
+}
+
 #[pymodule]
 fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(simulate_gbm_checkpoints, m)?)?;
@@ -879,6 +897,7 @@ fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pairwise_avg_corr_bootstrap, m)?)?;
     m.add_function(wrap_pyfunction!(pairwise_avg_corr_bootstrap_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(bivariate_tail_dependence_matrix, m)?)?;
+    m.add_function(wrap_pyfunction!(bivariate_tail_dependence_matrix_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(compute_xirr, m)?)?;
     Ok(())
 }

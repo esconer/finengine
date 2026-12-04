@@ -36,7 +36,7 @@ import { AddPositionModalSimple } from '@/components/portfolio/AddPositionModalS
 import { PortfolioDropzone } from '@/components/portfolio/PortfolioDropzone';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { analyticsApi, portfolioApi } from '@/lib/api';
-import { usePortfolioStore } from '@/lib/store';
+import { usePortfolioStore, useAnalyticsStore } from '@/lib/store';
 import { cn, formatCurrency as sharedFormatCurrency, toDateOnlyString } from '@/lib/utils';
 import {
     forecastRiskLevel,
@@ -306,6 +306,7 @@ export default function PortfolioManagePage() {
     const handleAddPosition = async (positionData: PortfolioCreateRequest) => {
         try {
             await portfolioApi.addPosition(positionData);
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
             // Refresh portfolio data
             await fetchPortfolio();
         } catch (error) {
@@ -321,6 +322,7 @@ export default function PortfolioManagePage() {
             if (!position) throw new Error('Position not found');
 
             await portfolioApi.updatePosition(position.ticker, updates);
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
 
             // Refresh portfolio data
             await fetchPortfolio();
@@ -343,6 +345,7 @@ export default function PortfolioManagePage() {
         setIsDeleting(true);
         try {
             await portfolioApi.deletePosition(ticker);
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
 
             // Refresh portfolio data
             await fetchPortfolio();
@@ -572,11 +575,22 @@ export default function PortfolioManagePage() {
 
                 {/* Error Display */}
                 {error && (
-                    <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
+                    <div
+                        data-testid="manage-portfolio-error"
+                        className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3"
+                    >
                         <div className="flex items-center space-x-2">
-                            <TrendingDown className="w-5 h-5 text-red-600" />
+                            <TrendingDown className="w-5 h-5 text-red-600 shrink-0" />
                             <p className="text-sm font-medium text-red-800 dark:text-red-200">{error}</p>
                         </div>
+                        <button
+                            type="button"
+                            onClick={fetchPortfolio}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white transition-colors"
+                        >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            Retry
+                        </button>
                     </div>
                 )}
 
@@ -600,7 +614,7 @@ export default function PortfolioManagePage() {
                                 </div>
                                 <div className="ml-4">
                                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Value</p>
-                                    <p className="text-2xl font-semibold text-gray-900 dark:text-white">
+                                    <p className="text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
                                         {formatCurrency(summary.total_value)}
                                     </p>
                                 </div>
@@ -709,7 +723,7 @@ export default function PortfolioManagePage() {
                 {positions.length > 0 ? (
                     <div className="bg-white dark:bg-gray-900 rounded-lg shadow overflow-hidden">
                         <div className="overflow-x-auto">
-                            <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
+                            <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700 tabular-nums">
                                 <thead className="bg-gray-50 dark:bg-gray-800">
                                     <tr>
                                         <th
@@ -1004,7 +1018,10 @@ export default function PortfolioManagePage() {
                 <PortfolioDropzone
                     isOpen={showImportModal}
                     onClose={() => setShowImportModal(false)}
-                    onSuccess={fetchPortfolio}
+                    onSuccess={() => {
+                        try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
+                        fetchPortfolio();
+                    }}
                 />
 
                 {/* Delete Confirmation Dialog */}

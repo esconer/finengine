@@ -461,7 +461,7 @@ export function useDashboardPreferences() {
         showRealTimeIndicators: true,
         defaultChartType: 'line',
         decimalPlaces: 2,
-        currency: 'USD',
+        currency: 'INR',
         dateFormat: 'MM/dd/yyyy',
         timeFormat: '12h',
     });
@@ -497,7 +497,7 @@ export function useDashboardPreferences() {
             showRealTimeIndicators: true,
             defaultChartType: 'line',
             decimalPlaces: 2,
-            currency: 'USD',
+            currency: 'INR',
             dateFormat: 'MM/dd/yyyy',
             timeFormat: '12h',
         };

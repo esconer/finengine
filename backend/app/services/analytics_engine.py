@@ -5591,7 +5591,13 @@ class AnalyticsEngine:
                     price_data, benchmark_data=benchmark_data, weights=weights
                 )
                 r_squared = factor_result.get('r_squared')
-                if r_squared is None:
+                if (
+                    r_squared is None
+                    or isinstance(r_squared, bool)
+                    or not isinstance(r_squared, (int, float))
+                    or not np.isfinite(r_squared)
+                ):
+                    r_squared = None
                     factor_score = None
                     excluded.append('factor_risk')
                     excluded_reasons['factor_risk'] = (
@@ -6886,8 +6892,8 @@ class AnalyticsEngine:
                                 model, se_basis, se_robust = self._ols_with_published_se(
                                     y, X
                                 )
-                                alpha = float(model.params.iloc[0]) if len(model.params) > 0 else None
-                                beta = float(model.params.iloc[1]) if len(model.params) > 1 else None
+                                alpha = self._finite_param(model.params, 0)
+                                beta = self._finite_param(model.params, 1)
                                 alpha_se = self._finite_param(model.bse, 0)
                                 beta_se = self._finite_param(model.bse, 1)
                             else:
@@ -6967,11 +6973,12 @@ class AnalyticsEngine:
                                     port_returns.loc[port_active], X_port
                                 )
                             )
-                            port_alpha = float(port_model.params.iloc[0]) if len(port_model.params) > 0 else None
-                            port_beta = float(port_model.params.iloc[1]) if len(port_model.params) > 1 else None
+                            port_alpha = self._finite_param(port_model.params, 0)
+                            port_beta = self._finite_param(port_model.params, 1)
                             port_alpha_se = self._finite_param(port_model.bse, 0)
                             port_beta_se = self._finite_param(port_model.bse, 1)
-                            r_squared = round(float(port_model.rsquared), 4)
+                            raw_r2 = float(port_model.rsquared)
+                            r_squared = round(raw_r2, 4) if np.isfinite(raw_r2) else None
                             # Published UNCLIPPED, negatives included.
                             # `rsquared_adj` is 1-(1-R^2)(n-1)/(n-2), so it is
                             # negative whenever R^2 < 1/(n-1).  The fit is
@@ -6993,7 +7000,8 @@ class AnalyticsEngine:
                             # only holds for the unclipped value.  `r_squared`
                             # itself is never negative, so the pair's own
                             # invariant `adjusted <= raw` is preserved.
-                            adj_r_squared = round(float(port_model.rsquared_adj), 4)
+                            raw_adj_r2 = float(port_model.rsquared_adj)
+                            adj_r_squared = round(raw_adj_r2, 4) if np.isfinite(raw_adj_r2) else None
                             return {
                                 'portfolio': {
                                     'alpha': round(port_alpha, 6) if port_alpha is not None else None,

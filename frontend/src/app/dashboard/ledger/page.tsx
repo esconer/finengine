@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { portfolioApi } from '@/lib/api';
+import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
 import { formatCurrency, formatPercentage, toDateOnlyString } from '@/lib/utils';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
@@ -121,7 +122,13 @@ export default function PortfolioLedgerPage() {
             setTaxes('0');
             setNotes('');
             setActionMessage(`Recorded ${txnType} transaction for ${cleanTicker}.`);
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
             await loadLedger();
+            try {
+                await usePortfolioStore?.getState?.()?.fetchPortfolio?.();
+            } catch {
+                // Non-blocking portfolio refresh
+            }
         } catch (err) {
             setError(
                 err instanceof Error && err.message
@@ -140,7 +147,13 @@ export default function PortfolioLedgerPage() {
         try {
             await portfolioApi.deleteTransaction(id);
             setActionMessage(`Deleted transaction #${id} (${sym}).`);
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
             await loadLedger();
+            try {
+                await usePortfolioStore?.getState?.()?.fetchPortfolio?.();
+            } catch {
+                // Non-blocking portfolio refresh
+            }
         } catch (err) {
             setError(
                 err instanceof Error && err.message
@@ -458,10 +471,20 @@ export default function PortfolioLedgerPage() {
             {error && (
                 <div
                     data-testid="ledger-error"
-                    className="p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-300 flex items-center gap-2 text-sm"
+                    className="p-4 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-300 flex flex-wrap items-center justify-between gap-3 text-sm"
                 >
-                    <AlertCircle className="w-5 h-5 shrink-0" />
-                    <span>{error}</span>
+                    <div className="flex items-center gap-2">
+                        <AlertCircle className="w-5 h-5 shrink-0" />
+                        <span>{error}</span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={loadLedger}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white transition-colors"
+                    >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Retry
+                    </button>
                 </div>
             )}
 

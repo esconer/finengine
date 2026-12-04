@@ -119,14 +119,14 @@ export const MetricCard: React.FC<MetricCardProps> = ({
       </div>
       
       <div className="space-y-2">
-        <p className="text-2xl font-bold text-gray-900 dark:text-white">
+        <p className="text-2xl font-bold tabular-nums text-gray-900 dark:text-white">
           {formatValue(value)}
         </p>
         
         {change !== undefined && Number.isFinite(change) && (
           <div className="flex items-center">
             <span
-              className={`text-sm px-2 py-1 rounded-full font-medium ${getChangeBgColor(
+              className={`text-sm px-2 py-1 rounded-full font-medium tabular-nums ${getChangeBgColor(
                 change > 0 ? 'positive' : change < 0 ? 'negative' : 'neutral'
               )} ${getChangeColor(change > 0 ? 'positive' : change < 0 ? 'negative' : 'neutral')}`}
             >

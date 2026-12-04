@@ -547,12 +547,18 @@ class VolatilityService:
                 + (forecast_rank_basis["percentile_rank_withheld_reason"] or "")
             ).strip()
 
-        if ann_vol_forecast is None or p25_bench is None or p75_bench is None:
-            # Either the benchmark window has no realized distribution, or there
-            # is no forecast to judge against it. No honest valuation either
-            # way; the branches below would otherwise compare None with a
-            # quantile, or publish CHEAP for a book whose volatility could not
-            # be measured.
+        if (
+            ann_vol_forecast is None
+            or p25_bench is None
+            or p75_bench is None
+            or p75_bench <= p25_bench
+        ):
+            # Either the benchmark window has no realized distribution, the
+            # interquartile spread is degenerate (p25 == p75, e.g. constant
+            # zero-volatility returns), or there is no forecast to judge
+            # against it. No honest valuation either way; the branches below
+            # would otherwise compare None with a quantile or publish CHEAP for
+            # a degenerate zero-variance series.
             valuation = "unknown"
         elif ann_vol_forecast <= p25_bench:
             valuation = "cheap"

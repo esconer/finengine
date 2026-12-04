@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { usePortfolioStore } from '@/lib/store';
+import { usePortfolioStore, useAnalyticsStore } from '@/lib/store';
 import { dataApi, lakeApi } from '@/lib/api';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import type { LakeHealthResponse, LakeSyncProfile, LakeSyncResponse } from '@/types';
@@ -200,7 +200,8 @@ export default function SettingsPage() {
                 `Cleared ${result.total_rows_cleared.toLocaleString('en-IN')} cached rows. ` +
                 'Portfolio holdings preserved.'
             );
-            // Refresh live views so stale numbers vanish immediately
+            // Invalidate analytics cache and refresh live views so stale numbers vanish immediately
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
             await fetchPortfolio();
             if (cacheTimerRef.current) clearTimeout(cacheTimerRef.current);
             cacheTimerRef.current = setTimeout(() => {
@@ -225,7 +226,13 @@ export default function SettingsPage() {
         try {
             const res = await lakeApi.sync({ profile: syncProfile });
             setSyncResult(res);
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
             await loadLakeHealth();
+            try {
+                await fetchPortfolio();
+            } catch {
+                // Non-blocking portfolio refresh after Lake sync
+            }
         } catch (err) {
             setSyncError(
                 err instanceof Error && err.message

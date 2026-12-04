@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { MetricCard } from '@/components/ui/MetricCard';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import {
@@ -76,7 +77,7 @@ export default function RealizedRiskPage() {
   const [loading, setLoading] = useState(false);
   const [showCoverageDetail, setShowCoverageDetail] = useState(false);
 
-  const { data: analyticsData, loading: analyticsLoading, refresh } = usePortfolioAnalytics();
+  const { data: analyticsData, loading: analyticsLoading, error: analyticsError, refresh } = usePortfolioAnalytics();
   const { performanceData, loading: perfLoading } = usePerformanceData(252);
   const { positions } = usePortfolioStore();
   const { updateLastUpdated } = useUIStore();
@@ -431,6 +432,48 @@ export default function RealizedRiskPage() {
         asOf={realizedRisk?.latest_observation_date ?? null}
         coverage={sectionCoverage(realizedRisk?.universe_coverage)}
       />
+
+      {analyticsError && (
+        <div
+          data-testid="realized-risk-error"
+          className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-sm text-red-800 dark:text-red-300"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
+            <span>{analyticsError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!analyticsLoading && !analyticsError && positions.length === 0 && (
+        <div
+          data-testid="realized-risk-empty-portfolio"
+          className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div>
+            <h3 className="text-sm font-semibold text-blue-950 dark:text-blue-100">
+              No portfolio holdings to analyze
+            </h3>
+            <p className="text-xs text-blue-800/80 dark:text-blue-300 mt-1">
+              Add holdings in Portfolio Management to compute historical volatility, Sharpe, VaR, and drawdowns.
+            </p>
+          </div>
+          <Link
+            href="/portfolio/manage"
+            className="inline-flex items-center px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors shrink-0"
+          >
+            Add Holdings
+          </Link>
+        </div>
+      )}
 
       {/* Holding-intersection coverage banner (Phase 2 disclosure) */}
       {coverageWarnings.length > 0 && (

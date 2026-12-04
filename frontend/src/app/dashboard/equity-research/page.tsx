@@ -43,9 +43,14 @@ import {
 
 function EquityResearchContent() {
   const searchParams = useSearchParams();
-  const initialTicker = (searchParams.get('ticker') || 'RELIANCE').trim().toUpperCase();
-  const [tickerInput, setTickerInput] = useState(initialTicker);
-  const [activeTicker, setActiveTicker] = useState(initialTicker);
+  const urlTicker = (searchParams.get('ticker') || 'RELIANCE').trim().toUpperCase();
+  const [tickerInput, setTickerInput] = useState(urlTicker);
+  const [activeTicker, setActiveTicker] = useState(urlTicker);
+
+  useEffect(() => {
+    setActiveTicker(urlTicker);
+    setTickerInput(urlTicker);
+  }, [urlTicker]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -171,7 +176,8 @@ function EquityResearchContent() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${profile.symbol}_financial_model.xlsx`;
+      const safeSymbol = (profile.symbol || profile.ticker).replace(/[^A-Za-z0-9._-]/g, '_');
+      a.download = `${safeSymbol}_financial_model.xlsx`;
       document.body.appendChild(a);
       a.click();
       window.URL.revokeObjectURL(url);

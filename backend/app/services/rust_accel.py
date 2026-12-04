@@ -344,13 +344,22 @@ def bivariate_tail_dependence_matrix(
     ]
 
     if _rust_core is not None and not force_python:
-        mat_flat, raw_records = _rust_core.bivariate_tail_dependence_matrix(
-            ret_2d.ravel().tolist(),
-            int(n_rows),
-            int(n_cols),
-            dfs_opt,
-        )
-        matrix = np.asarray(mat_flat, dtype=np.float64).reshape((n_cols, n_cols))
+        if hasattr(_rust_core, "bivariate_tail_dependence_matrix_bytes"):
+            mat_b, raw_records = _rust_core.bivariate_tail_dependence_matrix_bytes(
+                ret_2d.tobytes(),
+                int(n_rows),
+                int(n_cols),
+                dfs_opt,
+            )
+            matrix = np.frombuffer(mat_b, dtype=np.float64).copy().reshape((n_cols, n_cols))
+        else:
+            mat_flat, raw_records = _rust_core.bivariate_tail_dependence_matrix(
+                ret_2d.ravel().tolist(),
+                int(n_rows),
+                int(n_cols),
+                dfs_opt,
+            )
+            matrix = np.asarray(mat_flat, dtype=np.float64).reshape((n_cols, n_cols))
         records = [
             {
                 "i": int(i),

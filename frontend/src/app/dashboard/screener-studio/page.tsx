@@ -28,6 +28,7 @@ import {
 import { dataTableFeatures, type DataTableColumn } from '@/components/ui/DataTable';
 
 import { screenerApi, portfolioApi } from '@/lib/api';
+import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
 import { MarginalImpactPanel } from '@/components/portfolio/MarginalImpactPanel';
 import { ScreenerStock, ScreenerStrategyMeta, ScreenerStrategyResponse } from '@/types';
 
@@ -222,6 +223,12 @@ export default function ScreenerStudioPage() {
         weight,
         region: 'IN',
       });
+      try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
+      try {
+        await usePortfolioStore?.getState?.()?.fetchPortfolio?.();
+      } catch {
+        // Non-blocking portfolio refresh
+      }
       setAddedStocks((prev) => ({ ...prev, [stock.symbol]: true }));
       if (addedTimerRef.current) clearTimeout(addedTimerRef.current);
       addedTimerRef.current = setTimeout(() => {

@@ -11,7 +11,7 @@ import { PerformanceChart } from '@/components/charts/PerformanceChart';
 import { SectorAllocationChart } from '@/components/charts/SectorAllocationChart';
 import { RiskMetricsDisplay } from '@/components/charts/RiskMetricsDisplay';
 import { AddPositionModalSimple } from '@/components/portfolio/AddPositionModalSimple';
-import { usePortfolioStore, useUIStore, type PortfolioPosition } from '@/lib/store';
+import { usePortfolioStore, useUIStore, useAnalyticsStore, type PortfolioPosition } from '@/lib/store';
 import { portfolioApi, analyticsApi } from '@/lib/api';
 import { usePortfolioAnalytics, usePerformanceData, useSectorAllocation } from '@/hooks/useAnalytics';
 import {
@@ -238,10 +238,16 @@ export default function DashboardSummary() {
       accessorKey: 'ticker' as keyof PortfolioPosition,
       cell: ({ row }) => {
         const data = row.original;
+        if (!data.ticker) {
+          return <div className="font-medium text-gray-900 dark:text-white">N/A</div>;
+        }
         return (
-          <div className="font-medium text-gray-900 dark:text-white">
-            {data.ticker || 'N/A'}
-          </div>
+          <Link
+            href={`/dashboard/equity-research?ticker=${encodeURIComponent(data.ticker)}`}
+            className="font-medium text-blue-600 dark:text-blue-400 hover:underline"
+          >
+            {data.ticker}
+          </Link>
         );
       },
     },
@@ -314,8 +320,10 @@ export default function DashboardSummary() {
   const handleAddPosition = async (positionData: any) => {
     try {
       await portfolioApi.addPosition(positionData);
-      // Refresh portfolio data
+      // Invalidate cached analytics and refresh portfolio + analytics
+      try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
       await fetchPortfolio();
+      await refreshAnalytics();
     } catch (error) {
       console.error('Failed to add position:', error);
       throw error;
@@ -353,13 +361,24 @@ export default function DashboardSummary() {
   if (error) {
     return (
       <div className="space-y-6">
-        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
+        <div
+          data-testid="dashboard-error"
+          className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3"
+        >
           <div className="flex items-center">
-            <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2" />
+            <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 mr-2 shrink-0" />
             <span className="text-red-800 dark:text-red-300">
               Error loading portfolio: {error}
             </span>
           </div>
+          <button
+            type="button"
+            onClick={handleRefreshData}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-red-600 hover:bg-red-700 text-white transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Retry
+          </button>
         </div>
       </div>
     );
@@ -391,8 +410,10 @@ export default function DashboardSummary() {
           </div>
           <div className="hidden md:flex items-center space-x-2">
             <button
+              type="button"
               onClick={handleRefreshData}
               disabled={isOverallLoading}
+              aria-label="Refresh portfolio data"
               className="bg-white/20 hover:bg-white/30 rounded-lg p-2 transition-colors"
             >
               <RefreshCw className={`w-5 h-5 ${isOverallLoading ? 'animate-spin' : ''}`} />
@@ -401,6 +422,38 @@ export default function DashboardSummary() {
           </div>
         </div>
       </div>
+
+      {/* Empty Portfolio CTA */}
+      {!isOverallLoading && positions.length === 0 && (
+        <div
+          data-testid="empty-portfolio-cta"
+          className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div>
+            <h2 className="text-base font-semibold text-blue-950 dark:text-blue-100">
+              Your portfolio has no holdings yet
+            </h2>
+            <p className="text-sm text-blue-800/80 dark:text-blue-300 mt-1">
+              Add your first NSE/BSE position or import a broker CSV to unlock live risk, factor, and allocation analytics.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="inline-flex items-center px-4 py-2 text-sm font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              Add Position
+            </button>
+            <Link
+              href="/portfolio/manage"
+              className="inline-flex items-center px-4 py-2 text-sm font-medium rounded-lg border border-blue-300 dark:border-blue-700 text-blue-900 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
+            >
+              Manage Portfolio
+            </Link>
+          </div>
+        </div>
+      )}
 
       {/* Key Portfolio Summary Metrics (Deduplicated) */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">

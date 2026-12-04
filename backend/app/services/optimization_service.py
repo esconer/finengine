@@ -970,6 +970,8 @@ def _hrp_weights(returns: pd.DataFrame) -> pd.Series:
     with its reason.
     """
     kept, _dropped = measurable_clustering_universe(returns)
+    if len(kept) == 1:
+        return pd.Series([1.0], index=kept, dtype=float)
     corr = returns[kept].corr()
     if not np.isfinite(corr.to_numpy(dtype=float)).all():  # pragma: no cover
         # `measurable_clustering_universe` guarantees a fully finite matrix, so
@@ -1095,7 +1097,12 @@ def _min_cvar(
     log: Optional[list[str]] = None,
 ) -> np.ndarray:
     """Rockafellar-Uryasev scenario LP."""
-    scenarios = returns.values          # (T, N)
+    clean = returns.replace([np.inf, -np.inf], np.nan).dropna(how="any")
+    if len(clean) < 2:
+        raise ValueError(
+            "min_cvar requires at least 2 complete finite return rows across all assets"
+        )
+    scenarios = clean.to_numpy(dtype=float)  # (T, N)
     t_len, n = scenarios.shape
     w = cp.Variable(n)
     alpha = cp.Variable()  # VaR of loss is free (can be > 0); neg=True cuts off positive-loss VaR
@@ -1381,6 +1388,8 @@ def optimize(
     relative_views: Optional[list[dict[str, Any]]] = None,
     beta: float = 0.95,
     current_weights: Optional[Mapping[str, float]] = None,
+    *,
+    include_uncertainty: bool = True,
 ) -> Dict[str, Any]:
     """Run one strategy over a wide returns frame.
 
@@ -1509,16 +1518,24 @@ def optimize(
         # not a measurement, so it carries the estimation error on that fit and
         # the sample it was fitted on. 170 rows is the number a reader needs in
         # order to judge an `expected_annual_return` of 0.16.
-        "estimate_uncertainty": optimizer_estimate_uncertainty(
-            returns, w_vec, moments, risk_free_rate,
-            scope=(
-                "optimizer moment triple: mu_annual and cov_annual estimated "
-                "from this record's return observations, re-scored on the "
-                "published weights on every resample"
-            ),
+        "estimate_uncertainty": (
+            optimizer_estimate_uncertainty(
+                returns, w_vec, moments, risk_free_rate,
+                scope=(
+                    "optimizer moment triple: mu_annual and cov_annual estimated "
+                    "from this record's return observations, re-scored on the "
+                    "published weights on every resample"
+                ),
+            )
+            if include_uncertainty
+            else no_estimate_uncertainty("skipped_by_caller")
         ),
-        "current_portfolio": _current_portfolio_block(
-            mu, cov, assets, moments, current_weights, risk_free_rate,
-            returns_frame=returns,
+        "current_portfolio": (
+            _current_portfolio_block(
+                mu, cov, assets, moments, current_weights, risk_free_rate,
+                returns_frame=returns,
+            )
+            if include_uncertainty
+            else {"available": False, "reason": "skipped_by_caller"}
         ),
     }

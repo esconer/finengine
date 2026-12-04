@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
 import {
@@ -661,6 +662,28 @@ export default function FactorExposurePage() {
             {limitedPositions.map((p) => p.ticker).join(', ')}
             ) has fewer than 30 trading days of historical price history on the exchange feed. Univariate Beta and Alpha regression estimates for these newly listed tickers may be constrained.
           </div>
+        </div>
+      )}
+
+      {!loading && !fetchError && positions.length === 0 && (
+        <div
+          data-testid="factor-exposure-empty-portfolio"
+          className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div>
+            <h3 className="text-sm font-semibold text-blue-950 dark:text-blue-100">
+              No holdings for factor regression
+            </h3>
+            <p className="text-xs text-blue-800/80 dark:text-blue-300 mt-1">
+              Add NSE/BSE positions in Portfolio Management to compute market beta, Jensen&apos;s alpha, and R² fit.
+            </p>
+          </div>
+          <Link
+            href="/portfolio/manage"
+            className="inline-flex items-center px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors shrink-0"
+          >
+            Add Holdings
+          </Link>
         </div>
       )}
 
