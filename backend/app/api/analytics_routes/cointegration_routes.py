@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import analytics as _core
+from app.api.analytics import COINT_NO_PAIR_UNIVERSE_AS_OF_SEMANTICS
 from app.api.analytics import (
     CacheService,
     CointScannerResponse,
@@ -489,7 +490,7 @@ async def get_cointegration_pairs(
             response = CointScannerResponse(
                 as_of=_core.datetime.now().strftime("%Y-%m-%d"),
                 latest_observation_date=None,
-                as_of_semantics=_core.COINT_NO_PAIR_UNIVERSE_AS_OF_SEMANTICS,
+                as_of_semantics=COINT_NO_PAIR_UNIVERSE_AS_OF_SEMANTICS,
                 universe_size=len(ticker_list),
                 requested_universe_size=len(ticker_list),
                 requested_tickers=coverage["requested_tickers"],

@@ -126,6 +126,7 @@ async def lifespan(app: FastAPI):
     finally:
         # Cleanup on shutdown — isolate each teardown step and always dispose DB connections
         logger.info("Shutting down Daisy Risk Engine Backend")
+        ws_shutdown_error: Exception | None = None
         try:
             try:
                 await backup_scheduler.stop()
@@ -143,8 +144,11 @@ async def lifespan(app: FastAPI):
                         await task
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Failed to stop websocket update_task cleanly: %s", exc)
+                ws_shutdown_error = exc
         finally:
             await close_db_connections()
+        if ws_shutdown_error is not None:
+            raise ws_shutdown_error
 
 
 # Create FastAPI application
