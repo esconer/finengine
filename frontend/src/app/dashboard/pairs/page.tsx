@@ -173,7 +173,7 @@ export default function PairsScannerPage() {
                                         </td>
                                         <td className="px-4 py-3 font-mono">{p.hedge_ratio_beta.toFixed(4)}</td>
                                         <td className="px-4 py-3">
-                                            {p.ou_half_life_days ? `${p.ou_half_life_days.toFixed(1)} days` : 'N/A'}
+                                            {p.ou_half_life_days != null && Number.isFinite(p.ou_half_life_days) ? `${p.ou_half_life_days.toFixed(1)} days` : 'N/A'}
                                         </td>
                                         {/* `current_spread_zscore` is `Optional[float] =
                                             None`, so `.toFixed(2)` on it THREW and one

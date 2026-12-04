@@ -10,6 +10,7 @@ export function formatRelativeTime(timestamp: string | Date | null | undefined):
   if (!timestamp) return 'Never';
 
   const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return 'Never';
   const diffMs = Date.now() - date.getTime();
   const diffMins = Math.floor(diffMs / 60000);
 

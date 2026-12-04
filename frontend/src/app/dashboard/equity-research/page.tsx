@@ -77,6 +77,13 @@ function EquityResearchContent() {
   // Monotonic sequence: stale fetch resolutions are dropped (rapid ticker switches)
   const fetchSeq = useRef(0);
   const stmtSeq = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const fetchAllData = async (ticker: string) => {
     const seq = ++fetchSeq.current;
@@ -215,18 +222,24 @@ function EquityResearchContent() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedPrompt(true);
-      setTimeout(() => setCopiedPrompt(false), 2500);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedPrompt(false);
+      }, 2500);
     } catch {
       setError('Failed to copy prompt to clipboard');
     }
   };
 
   const formatCr = (num?: number | null) => {
-    if (num === null || num === undefined) return 'N/A';
-    if (num >= 100000) {
-      return `₹${(num / 100000).toFixed(2)} L Cr`;
+    if (num === null || num === undefined || !Number.isFinite(num)) return 'N/A';
+    const sign = num < 0 ? '-' : '';
+    const abs = Math.abs(num);
+    if (abs >= 100000) {
+      return `${sign}₹${(abs / 100000).toFixed(2)} L Cr`;
     }
-    return `₹${Number(num).toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr`;
+    return `${sign}₹${abs.toLocaleString('en-IN', { maximumFractionDigits: 0 })} Cr`;
   };
 
   return (

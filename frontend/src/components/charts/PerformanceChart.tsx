@@ -2,7 +2,7 @@
  * PerformanceChart component for displaying portfolio performance over time
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   LineChart,
   Line,
@@ -36,29 +36,43 @@ interface TooltipProps {
   currency?: string;
 }
 
+const formatShortDate = (dateStr: string | undefined): string => {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+  });
+};
+
 const PerformanceCustomTooltip = ({ active, payload, label, currency = 'INR' }: TooltipProps) => {
-  if (active && payload && payload.length) {
+  const formatter = useMemo(() => {
     const isINR = currency === 'INR';
-    const formattedDate = new Date(label || '').toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
+    return new Intl.NumberFormat(isINR ? 'en-IN' : 'en-US', {
+      style: 'currency',
+      currency: currency || 'INR',
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
     });
+  }, [currency]);
+
+  if (active && payload && payload.length) {
+    const formattedDate = formatShortDate(label);
     return (
       <div className="bg-white dark:bg-gray-800 p-3 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg">
         <p className="text-sm text-gray-600 dark:text-gray-400 mb-2">
           {formattedDate}
         </p>
         {payload.map((entry: any, index: number) => {
-          const formattedVal = new Intl.NumberFormat(isINR ? 'en-IN' : 'en-US', {
-            style: 'currency',
-            currency: currency || 'INR',
-            minimumFractionDigits: 0,
-            maximumFractionDigits: 0,
-          }).format(entry.value);
+          const formattedVal =
+            typeof entry.value === 'number' && Number.isFinite(entry.value)
+              ? formatter.format(entry.value)
+              : 'N/A';
           return (
             <p key={index} className="text-sm font-medium" style={{ color: entry.color }}>
               {entry.name}: {formattedVal}
-              {entry.data && entry.data.return && (
+              {entry.data && typeof entry.data.return === 'number' && Number.isFinite(entry.data.return) && (
                 <span className="text-gray-500 ml-1">
                   ({entry.data.return > 0 ? '+' : ''}{(entry.data.return * 100).toFixed(2)}%)
                 </span>
@@ -79,22 +93,20 @@ const PerformanceChartImpl: React.FC<PerformanceChartProps> = ({
   className = '',
   currency = 'INR',
 }) => {
-  const formatCurrency = (value: number): string => {
+  const currencyFormatter = useMemo(() => {
     const isINR = currency === 'INR';
     return new Intl.NumberFormat(isINR ? 'en-IN' : 'en-US', {
       style: 'currency',
       currency: currency || 'INR',
       minimumFractionDigits: 0,
       maximumFractionDigits: 0,
-    }).format(value);
-  };
-
-  const formatDate = (dateStr: string): string => {
-    return new Date(dateStr).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
     });
-  };
+  }, [currency]);
+
+  const formatCurrency = (value: number): string =>
+    Number.isFinite(value) ? currencyFormatter.format(value) : 'N/A';
+
+  const formatDate = (dateStr: string): string => formatShortDate(dateStr);
 
   if (loading) {
     return (
@@ -204,7 +216,7 @@ const PerformanceChartImpl: React.FC<PerformanceChartProps> = ({
               name="Portfolio"
             />
             
-            {showBenchmark && data[0]?.benchmark_value && (
+            {showBenchmark && data[0]?.benchmark_value != null && (
               <Line
                 type="monotone"
                 dataKey="benchmark_value"

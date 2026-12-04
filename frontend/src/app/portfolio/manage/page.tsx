@@ -37,7 +37,7 @@ import { PortfolioDropzone } from '@/components/portfolio/PortfolioDropzone';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { analyticsApi, portfolioApi } from '@/lib/api';
 import { usePortfolioStore } from '@/lib/store';
-import { cn, formatCurrency as sharedFormatCurrency } from '@/lib/utils';
+import { cn, formatCurrency as sharedFormatCurrency, toDateOnlyString } from '@/lib/utils';
 import {
     forecastRiskLevel,
     formatForecastPercent,
@@ -141,7 +141,7 @@ export default function PortfolioManagePage() {
     const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
 
     // Fetch forecast risk data for all positions
-    const fetchForecastRisk = async (positions: SimplePortfolioPosition[]) => {
+    const fetchForecastRisk = async (positions: SimplePortfolioPosition[], sequence: number) => {
         try {
             setIsLoadingForecast(true);
 
@@ -155,6 +155,7 @@ export default function PortfolioManagePage() {
                 horizon: 1,
                 tickers
             });
+            if (sequence !== fetchSequence.current) return;
 
             const data = (response as any)?.data || response;
             if (data) {
@@ -197,6 +198,7 @@ export default function PortfolioManagePage() {
                 setPositions(updatedPositions);
             }
         } catch (err) {
+            if (sequence !== fetchSequence.current) return;
             console.error('Failed to fetch forecast risk:', err);
             // No forecast data → N/A, never a fabricated risk classification
             setForecastNotice('Forecast risk unavailable — showing N/A.');
@@ -207,7 +209,7 @@ export default function PortfolioManagePage() {
             }));
             setPositions(updatedPositions);
         } finally {
-            setIsLoadingForecast(false);
+            if (sequence === fetchSequence.current) setIsLoadingForecast(false);
         }
     };
 
@@ -280,7 +282,7 @@ export default function PortfolioManagePage() {
 
             // Fire-and-forget: GARCH latency must not block first paint
             // (forecast columns have their own isLoadingForecast skeletons).
-            void fetchForecastRisk(transformedPositions);
+            void fetchForecastRisk(transformedPositions, sequence);
         } catch (err) {
             if (sequence !== fetchSequence.current) return;
             console.error('Failed to fetch portfolio:', err);
@@ -363,7 +365,7 @@ export default function PortfolioManagePage() {
             buy_price: position.buy_price,
             weight: position.weight,
             custom_name: position.custom_name || '',
-            added_on: position.added_on ? position.added_on.slice(0, 10) : new Date().toISOString().split('T')[0]
+            added_on: position.added_on ? position.added_on.slice(0, 10) : toDateOnlyString(new Date())
         });
     };
 
@@ -390,7 +392,7 @@ export default function PortfolioManagePage() {
             return;
         }
 
-        const today = new Date().toISOString().split('T')[0];
+        const today = toDateOnlyString(new Date());
         const positionDate = position.added_on ? position.added_on.slice(0, 10) : '';
         const updates: PortfolioUpdateRequest = {
             quantity: editingValues.quantity,
@@ -433,7 +435,7 @@ export default function PortfolioManagePage() {
                 const matchesSearch = !searchQuery ||
                     pos.ticker.toLowerCase().includes(searchQuery.toLowerCase()) ||
                     (pos.custom_name && pos.custom_name.toLowerCase().includes(searchQuery.toLowerCase())) ||
-                    pos.sector.toLowerCase().includes(searchQuery.toLowerCase());
+                    (pos.sector && pos.sector.toLowerCase().includes(searchQuery.toLowerCase()));
 
                 return matchesSearch;
             })
@@ -456,17 +458,19 @@ export default function PortfolioManagePage() {
     }, [positions, searchQuery, sortBy, sortDirection]);
 
     // Calculate total portfolio metrics in the selected response currency.
-    const totalGainLoss = positions.reduce(
-        (sum, pos) => sum + monetaryValue(
-            pos.unrealized_gain_loss_base,
-            pos.unrealized_gain_loss
+    const { totalGainLoss, totalCost } = useMemo(() => ({
+        totalGainLoss: positions.reduce(
+            (sum, pos) => sum + monetaryValue(
+                pos.unrealized_gain_loss_base,
+                pos.unrealized_gain_loss
+            ),
+            0
         ),
-        0
-    );
-    const totalCost = positions.reduce(
-        (sum, pos) => sum + monetaryValue(pos.total_cost_base, pos.total_cost),
-        0
-    );
+        totalCost: positions.reduce(
+            (sum, pos) => sum + monetaryValue(pos.total_cost_base, pos.total_cost),
+            0
+        ),
+    }), [positions]);
     // The two SUMS above are reductions over the legs that were measured, so an
     // absent leg contributes nothing and they stay numbers. The RATIO is a
     // different kind of quantity: its fallback fires on a zero DENOMINATOR, not
@@ -766,7 +770,7 @@ export default function PortfolioManagePage() {
                                 </thead>
                                 <tbody className="bg-white dark:bg-gray-900 divide-y divide-gray-200 dark:divide-gray-700">
                                     {filteredPositions.map((position) => (
-                                        <tr key={position.id} className="hover:bg-gray-50 dark:hover:bg-gray-800">
+                                        <tr key={position.id ?? position.ticker} className="hover:bg-gray-50 dark:hover:bg-gray-800">
                                             <td className="px-6 py-4 whitespace-nowrap">
                                                 <div>
                                                     <div className="text-sm font-medium text-gray-900 dark:text-white">
@@ -804,7 +808,9 @@ export default function PortfolioManagePage() {
                                                         step="0.01"
                                                     />
                                                 ) : (
-                                                    position.quantity.toLocaleString()
+                                                    typeof position.quantity === 'number' && Number.isFinite(position.quantity)
+                                                        ? position.quantity.toLocaleString(currency === 'INR' ? 'en-IN' : 'en-US')
+                                                        : 'N/A'
                                                 )}
                                             </td>
                                             <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">
@@ -825,7 +831,7 @@ export default function PortfolioManagePage() {
                                                     <input
                                                         type="date"
                                                         value={editingValues.added_on}
-                                                        max={new Date().toISOString().split('T')[0]}
+                                                        max={toDateOnlyString(new Date())}
                                                         onChange={(e) => setEditingValues(prev => ({ ...prev, added_on: e.target.value }))}
                                                         className="w-32 px-2 py-1 border border-gray-300 rounded text-sm"
                                                     />

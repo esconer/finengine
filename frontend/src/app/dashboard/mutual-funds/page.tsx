@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { mutualFundsApi } from '@/lib/api';
 import { formatCurrency } from '@/lib/utils';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
@@ -51,8 +51,11 @@ export default function MutualFundsPage() {
     const [schemeDetail, setSchemeDetail] = useState<MutualFundDetailResponse | null>(null);
     const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
     const [detailError, setDetailError] = useState<string | null>(null);
+    const searchSeqRef = useRef(0);
+    const detailSeqRef = useRef(0);
 
     const runSearch = useCallback(async (qVal: string, catVal: string) => {
+        const seq = ++searchSeqRef.current;
         setLoadingSearch(true);
         setSearchError(null);
         try {
@@ -60,8 +63,10 @@ export default function MutualFundsPage() {
             if (qVal.trim()) params.q = qVal.trim();
             if (catVal.trim()) params.category = catVal.trim();
             const res = await mutualFundsApi.search(params);
+            if (seq !== searchSeqRef.current) return;
             setSearchResult(res);
         } catch (err) {
+            if (seq !== searchSeqRef.current) return;
             setSearchResult(null);
             setSearchError(
                 err instanceof Error && err.message
@@ -69,17 +74,20 @@ export default function MutualFundsPage() {
                     : 'Failed to load mutual fund schemes.'
             );
         } finally {
-            setLoadingSearch(false);
+            if (seq === searchSeqRef.current) setLoadingSearch(false);
         }
     }, []);
 
     const loadSchemeDetail = useCallback(async (code: string, days: number) => {
+        const seq = ++detailSeqRef.current;
         setLoadingDetail(true);
         setDetailError(null);
         try {
             const detail = await mutualFundsApi.getScheme(code, days);
+            if (seq !== detailSeqRef.current) return;
             setSchemeDetail(detail);
         } catch (err) {
+            if (seq !== detailSeqRef.current) return;
             setSchemeDetail(null);
             setDetailError(
                 err instanceof Error && err.message
@@ -87,7 +95,7 @@ export default function MutualFundsPage() {
                     : `Failed to load NAV history for scheme ${code}.`
             );
         } finally {
-            setLoadingDetail(false);
+            if (seq === detailSeqRef.current) setLoadingDetail(false);
         }
     }, []);
 

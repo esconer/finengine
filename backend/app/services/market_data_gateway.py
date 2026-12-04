@@ -14,8 +14,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
+from collections import OrderedDict
 from datetime import date, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+from app.services.cache_service import (
+    cache_generation_is_current,
+    get_cache_generation,
+    get_runtime_cache_snapshot,
+)
 
 import bfinance as bf
 import numpy as np
@@ -77,6 +85,40 @@ def _compute_max_pain(option_chain: List[Dict[str, Any]]) -> Optional[float]:
 
 
 class MarketDataGateway:
+    _RESPONSE_CACHE_TTL_SECONDS = 300.0
+    _RESPONSE_CACHE_MAX_ENTRIES = 128
+    _response_cache: "OrderedDict[Tuple[Any, ...], Tuple[float, int, Dict[str, Any]]]" = OrderedDict()
+
+    @classmethod
+    def _cache_get(cls, key: Tuple[Any, ...], generation: int) -> Optional[Dict[str, Any]]:
+        runtime_cfg = get_runtime_cache_snapshot()
+        if runtime_cfg is not None and not runtime_cfg.enabled:
+            return None
+        entry = cls._response_cache.get(key)
+        if entry is None:
+            return None
+        ts, entry_gen, payload = entry
+        if entry_gen != generation or not cache_generation_is_current(generation):
+            cls._response_cache.pop(key, None)
+            return None
+        if time.monotonic() - ts > cls._RESPONSE_CACHE_TTL_SECONDS:
+            cls._response_cache.pop(key, None)
+            return None
+        cls._response_cache.move_to_end(key)
+        return payload
+
+    @classmethod
+    def _cache_set(cls, key: Tuple[Any, ...], generation: int, payload: Dict[str, Any]) -> None:
+        runtime_cfg = get_runtime_cache_snapshot()
+        if runtime_cfg is not None and not runtime_cfg.enabled:
+            return
+        if not cache_generation_is_current(generation):
+            return
+        cls._response_cache[key] = (time.monotonic(), generation, payload)
+        cls._response_cache.move_to_end(key)
+        while len(cls._response_cache) > cls._RESPONSE_CACHE_MAX_ENTRIES:
+            cls._response_cache.popitem(last=False)
+
     """Thin async gateway delegating Indian market reads to bfinance v3 LakeClient & live APIs."""
 
     @staticmethod
@@ -249,6 +291,11 @@ class MarketDataGateway:
         lake = cls._lake()
         if not lake.has_local and not lake.lake_url:
             return {"data_status": "unavailable", "as_of": None, "count": 0, "schemes": []}
+        generation = get_cache_generation()
+        cache_key = ("mf_search", id(lake), q or "", category or "", amc or "", int(limit))
+        cached = cls._cache_get(cache_key, generation)
+        if cached is not None:
+            return cached
         try:
             df = await asyncio.to_thread(
                 lake.mutual_funds, search=q, category=category, amc=amc, limit=limit
@@ -285,12 +332,14 @@ class MarketDataGateway:
                     "nav_date": nav_dt,
                 }
             )
-        return {
+        result = {
             "data_status": "available",
             "as_of": latest_as_of,
             "count": len(schemes),
             "schemes": schemes,
         }
+        cls._cache_set(cache_key, generation, result)
+        return result
 
     @classmethod
     async def get_mutual_fund_detail(cls, scheme_code: str, *, days: int = 365) -> Dict[str, Any]:
@@ -447,6 +496,12 @@ class MarketDataGateway:
         if not lake.has_local and not lake.lake_url:
             return empty
 
+        generation = get_cache_generation()
+        cache_key = ("derivatives_summary", id(lake), clean_sym)
+        cached = cls._cache_get(cache_key, generation)
+        if cached is not None:
+            return cached
+
         oc_df, fut_df, poi_df, ban_df = await asyncio.gather(
             asyncio.to_thread(lake.option_chain, clean_sym),
             asyncio.to_thread(lake.continuous_futures, clean_sym, contract=1, start=date.today() - timedelta(days=90)),
@@ -556,7 +611,7 @@ class MarketDataGateway:
         else:
             max_pain = _compute_max_pain(option_chain) if option_chain else None
 
-        return {
+        result = {
             "data_status": "available" if has_any else "unavailable",
             "symbol": clean_sym,
             "as_of": as_of,
@@ -570,3 +625,6 @@ class MarketDataGateway:
             "futures": futures,
             "participant_oi": participant_oi,
         }
+        if has_any:
+            cls._cache_set(cache_key, generation, result)
+        return result

@@ -34,7 +34,7 @@ export function formatCurrency(
   value: number | null | undefined,
   currency: string = 'INR'
 ): string {
-  if (value === null || value === undefined || Number.isNaN(value)) {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
     return 'N/A';
   }
   if (currency === 'INR') {
@@ -77,7 +77,7 @@ export function formatPercentage(
   decimals: number = 2,
   unavailableReason?: string | null
 ): string {
-  if (value === null || value === undefined || Number.isNaN(value)) {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
     return unavailableReason ? `N/A — ${unavailableReason}` : 'N/A';
   }
   return `${(value * 100).toFixed(decimals)}%`;
@@ -118,14 +118,16 @@ export const formatPercent = formatPercentage;
  * is delegated to formatCurrency, which owns the N/A guard.
  */
 export function formatIndianRupees(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
     return 'N/A';
   }
-  if (value >= 1e7) {
-    return `₹${(value / 1e7).toFixed(2)} Cr`;
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+  if (abs >= 1e7) {
+    return `${sign}₹${(abs / 1e7).toFixed(2)} Cr`;
   }
-  if (value >= 1e5) {
-    return `₹${(value / 1e5).toFixed(2)} L`;
+  if (abs >= 1e5) {
+    return `${sign}₹${(abs / 1e5).toFixed(2)} L`;
   }
   return formatCurrency(value, 'INR');
 }
@@ -138,17 +140,19 @@ export function formatIndianRupees(value: number | null | undefined): string {
  * absent-value guard is load-bearing here, not cosmetic.
  */
 export function formatLargeNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
     return 'N/A';
   }
-  if (value >= 1e9) {
-    return `${(value / 1e9).toFixed(1)}B`;
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+  if (abs >= 1e9) {
+    return `${sign}${(abs / 1e9).toFixed(1)}B`;
   }
-  if (value >= 1e6) {
-    return `${(value / 1e6).toFixed(1)}M`;
+  if (abs >= 1e6) {
+    return `${sign}${(abs / 1e6).toFixed(1)}M`;
   }
-  if (value >= 1e3) {
-    return `${(value / 1e3).toFixed(1)}K`;
+  if (abs >= 1e3) {
+    return `${sign}${(abs / 1e3).toFixed(1)}K`;
   }
   return value.toFixed(2);
 }

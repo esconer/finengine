@@ -159,10 +159,10 @@ export function DataTable<T extends RowData>({
             {table.getHeaderGroups().map((headerGroup) => (
               <tr key={`header-group-${headerGroup.id}`}>
                 {headerGroup.headers.map((header) => {
-                  const headerLabel =
-                    typeof header.column.columnDef.header === 'string'
-                      ? header.column.columnDef.header
-                      : header.column.id;
+                  const isStringHeader = typeof header.column.columnDef.header === 'string';
+                  const headerLabel = isStringHeader
+                    ? (header.column.columnDef.header as string)
+                    : header.column.id;
                   const sorted = header.column.getIsSorted();
                   return (
                     <th
@@ -171,20 +171,36 @@ export function DataTable<T extends RowData>({
                                dark:text-gray-300 uppercase tracking-wider"
                       aria-sort={sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : undefined}
                     >
-                      <button
-                        type="button"
-                        onClick={header.column.getToggleSortingHandler()}
-                        aria-label={`Sort by ${headerLabel}`}
-                        className="flex items-center space-x-1.5 select-none w-full text-left cursor-pointer
-                                 text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white rounded"
-                      >
-                        <span>
-                          {flexRender(header.column.columnDef.header, header.getContext())}
-                        </span>
-                        <span className="text-xs text-blue-500 font-bold">
-                          {sorted === 'asc' ? ' ↑' : sorted === 'desc' ? ' ↓' : ''}
-                        </span>
-                      </button>
+                      {isStringHeader ? (
+                        <button
+                          type="button"
+                          onClick={header.column.getToggleSortingHandler()}
+                          aria-label={`Sort by ${headerLabel}`}
+                          className="flex items-center space-x-1.5 select-none w-full text-left cursor-pointer
+                                   text-gray-500 dark:text-gray-300 hover:text-gray-700 dark:hover:text-white rounded"
+                        >
+                          <span>
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                          </span>
+                          <span className="text-xs text-blue-500 font-bold">
+                            {sorted === 'asc' ? ' ↑' : sorted === 'desc' ? ' ↓' : ''}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center space-x-1.5 select-none w-full text-left">
+                          <span>
+                            {flexRender(header.column.columnDef.header, header.getContext())}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={header.column.getToggleSortingHandler()}
+                            aria-label={`Sort by ${headerLabel}`}
+                            className="inline-flex items-center px-1 text-xs text-blue-500 font-bold cursor-pointer hover:text-blue-400 rounded"
+                          >
+                            {sorted === 'asc' ? '↑' : sorted === 'desc' ? '↓' : '⇅'}
+                          </button>
+                        </div>
+                      )}
                     </th>
                   );
                 })}

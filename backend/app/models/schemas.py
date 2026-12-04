@@ -1003,7 +1003,9 @@ class CustomRatiosResponse(BaseModel):
     piotroski_score: int
     graham_number: Optional[float] = None
     graham_upside_pct: Optional[float] = None
-    enterprise_value_cr: float = 0.0
+    # Nullable to match EquityResearchProfileResponse / CustomRatiosSummary:
+    # bfinance omits EV when balance-sheet debt/cash inputs are absent.
+    enterprise_value_cr: Optional[float] = None
     ev_to_ebitda: Optional[float] = None
     interest_coverage: Optional[float] = None
     cfo_to_pat_ratio: Optional[float] = None

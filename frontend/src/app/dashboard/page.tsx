@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { formatRelativeTime } from '@/components/ui/LoadingState';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 
 import { PerformanceChart } from '@/components/charts/PerformanceChart';
@@ -34,23 +35,8 @@ const REGIME_CHIP: Record<string, string> = {
   crisis: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300'
 };
 
-// Relative-time formatter matching Header.tsx so every page reads the same.
-function formatLastUpdated(timestamp: string | null) {
-  if (!timestamp) return 'Never';
-
-  const date = new Date(timestamp);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-
-  if (diffMins < 1) return 'Just now';
-  if (diffMins < 60) return `${diffMins}m ago`;
-
-  const diffHours = Math.floor(diffMins / 60);
-  if (diffHours < 24) return `${diffHours}h ago`;
-
-  return date.toLocaleDateString();
-}
+// Reuse shared relative-time formatter (with invalid-date guard).
+const formatLastUpdated = (timestamp: string | null) => formatRelativeTime(timestamp);
 
 export default function DashboardSummary() {
   const router = useRouter();

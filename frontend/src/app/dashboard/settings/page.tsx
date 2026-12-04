@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useUIStore, usePortfolioStore } from '@/lib/store';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePortfolioStore } from '@/lib/store';
 import { dataApi, lakeApi } from '@/lib/api';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import type { LakeHealthResponse, LakeSyncProfile, LakeSyncResponse } from '@/types';
@@ -77,8 +77,16 @@ function formatLakeStatusBadge(status: LakeHealthResponse['data_status']): {
 }
 
 export default function SettingsPage() {
-    useUIStore();
     const { fetchPortfolio } = usePortfolioStore();
+    const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const cacheTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+            if (cacheTimerRef.current) clearTimeout(cacheTimerRef.current);
+        };
+    }, []);
 
     const [primarySource, setPrimarySource] = useState<PrimarySource>('bfinance');
     const [savedSource, setSavedSource] = useState<PrimarySource | null>(null);
@@ -157,7 +165,11 @@ export default function SettingsPage() {
             await dataApi.updateConfig({ primary_source: primarySource });
             setSavedSource(primarySource);
             setSaveSuccess(true);
-            setTimeout(() => setSaveSuccess(false), 3000);
+            if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = setTimeout(() => {
+                saveTimerRef.current = null;
+                setSaveSuccess(false);
+            }, 3000);
         } catch (err) {
             // Keep the error until the next save — validation text must stay readable
             setSaveError(
@@ -190,7 +202,11 @@ export default function SettingsPage() {
             );
             // Refresh live views so stale numbers vanish immediately
             await fetchPortfolio();
-            setTimeout(() => setCacheMessage(null), 6000);
+            if (cacheTimerRef.current) clearTimeout(cacheTimerRef.current);
+            cacheTimerRef.current = setTimeout(() => {
+                cacheTimerRef.current = null;
+                setCacheMessage(null);
+            }, 6000);
         } catch (err) {
             setCacheMessage(
                 err instanceof Error && err.message

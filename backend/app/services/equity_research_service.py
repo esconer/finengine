@@ -28,6 +28,34 @@ async def _to_thread(func, *args, **kwargs):
     return await asyncio.to_thread(func, *args, **kwargs)
 
 
+def _extract_custom_metric(
+    custom: Dict[str, Any],
+    ticker_obj: Any,
+    keys: tuple[str, ...],
+    fallback_attr: Optional[str] = None,
+    default: Any = None,
+) -> Any:
+    """Read a metric from `custom_ratios` without re-triggering bf.Ticker properties.
+
+    When `custom` already contains any of `keys` (even with value None or 0),
+    return that value directly instead of calling `getattr(ticker_obj, ...)`,
+    which on bfinance re-runs the full upstream profile fetch on fallback/omitted fields.
+    """
+    has_any_key = False
+    for k in keys:
+        if k in custom:
+            has_any_key = True
+            val = custom[k]
+            if val is not None:
+                return val
+    if has_any_key:
+        return default
+    if fallback_attr:
+        val = getattr(ticker_obj, fallback_attr, default)
+        return default if val is None else val
+    return default
+
+
 class EquityResearchService:
     """Comprehensive equity research and financial modeling engine."""
 
@@ -52,22 +80,34 @@ class EquityResearchService:
 
             # Piotroski & Graham calculation
             custom_ratios = getattr(t, "custom_ratios", {}) or {}
-            piotroski = custom_ratios.get("piotroski_score") or getattr(t, "piotroski_score", 0)
-            graham_num = custom_ratios.get("graham_number") or getattr(t, "graham_number", None)
-            
+            piotroski = _extract_custom_metric(
+                custom_ratios, t, ("piotroski_score",), "piotroski_score", 0
+            )
+            graham_num = _extract_custom_metric(
+                custom_ratios, t, ("graham_number",), "graham_number", None
+            )
+
             # Stop at None: no price measured is not a price of zero. The
             # trailing `or 0.0` published a fabricated reading the UI would
             # format as Rs 0 (see EquityResearchProfileResponse.current_price,
             # which must be Optional[float] to carry the refusal).
-            cmp = r.current_price or info.get("currentPrice")
+            cmp = r.current_price if r.current_price is not None else info.get("currentPrice")
             graham_upside = None
             if graham_num and cmp and cmp > 0:
                 graham_upside = round(((graham_num - cmp) / cmp) * 100, 2)
 
-            ev_cr = custom_ratios.get("enterprise_value_cr") or getattr(t, "enterprise_value", None)
-            ev_ebitda = custom_ratios.get("ev_to_ebitda") or getattr(t, "ev_to_ebitda", None)
-            interest_cov = custom_ratios.get("interest_coverage") or getattr(t, "interest_coverage", None)
-            cfo_pat = custom_ratios.get("cfo_to_pat_ratio") or custom_ratios.get("cfo_pat_ratio")
+            ev_cr = _extract_custom_metric(
+                custom_ratios, t, ("enterprise_value_cr",), "enterprise_value", None
+            )
+            ev_ebitda = _extract_custom_metric(
+                custom_ratios, t, ("ev_to_ebitda",), "ev_to_ebitda", None
+            )
+            interest_cov = _extract_custom_metric(
+                custom_ratios, t, ("interest_coverage",), "interest_coverage", None
+            )
+            cfo_pat = _extract_custom_metric(
+                custom_ratios, t, ("cfo_to_pat_ratio", "cfo_pat_ratio", "cfo_to_pat"), None, None
+            )
 
             peers_data = []
             if profile.peers:
@@ -249,13 +289,23 @@ class EquityResearchService:
             return {
                 "ticker": norm_ticker.upper(),
                 "source": "bfinance",
-                "piotroski_score": custom.get("piotroski_score") or getattr(t, "piotroski_score", 0),
+                "piotroski_score": _extract_custom_metric(
+                    custom, t, ("piotroski_score",), "piotroski_score", 0
+                ),
                 "graham_number": graham,
                 "graham_upside_pct": graham_upside,
-                "enterprise_value_cr": custom.get("enterprise_value_cr") if custom.get("enterprise_value_cr") is not None else getattr(t, "enterprise_value", None),
-                "ev_to_ebitda": custom.get("ev_to_ebitda") or getattr(t, "ev_to_ebitda", None),
-                "interest_coverage": custom.get("interest_coverage") or getattr(t, "interest_coverage", None),
-                "cfo_to_pat_ratio": custom.get("cfo_to_pat_ratio") or custom.get("cfo_pat_ratio", None),
+                "enterprise_value_cr": _extract_custom_metric(
+                    custom, t, ("enterprise_value_cr",), "enterprise_value", None
+                ),
+                "ev_to_ebitda": _extract_custom_metric(
+                    custom, t, ("ev_to_ebitda",), "ev_to_ebitda", None
+                ),
+                "interest_coverage": _extract_custom_metric(
+                    custom, t, ("interest_coverage",), "interest_coverage", None
+                ),
+                "cfo_to_pat_ratio": _extract_custom_metric(
+                    custom, t, ("cfo_to_pat_ratio", "cfo_pat_ratio", "cfo_to_pat"), None, None
+                ),
                 "current_price": cmp,
                 "ratios_history": {
                     "periods": [str(c)[:10] for c in rh_df.columns] if not rh_df.empty else [],

@@ -29,6 +29,7 @@ export class WebSocketClient {
     private reconnectInterval = 1000;
     private heartbeatInterval: NodeJS.Timeout | null = null;
     private heartbeatTimeout: NodeJS.Timeout | null = null;
+    private reconnectTimeout: NodeJS.Timeout | null = null;
     private isConnecting = false;
     private shouldReconnect = true;
     private options: WebSocketOptions;
@@ -153,6 +154,10 @@ export class WebSocketClient {
 
     disconnect(): void {
         this.shouldReconnect = false;
+        if (this.reconnectTimeout) {
+            clearTimeout(this.reconnectTimeout);
+            this.reconnectTimeout = null;
+        }
         this.stopHeartbeat();
 
         if (this.ws) {
@@ -177,7 +182,11 @@ export class WebSocketClient {
 
         const delay = this.options.reconnectInterval! * Math.pow(2, this.reconnectAttempts);
 
-        setTimeout(() => {
+        if (this.reconnectTimeout) {
+            clearTimeout(this.reconnectTimeout);
+        }
+        this.reconnectTimeout = setTimeout(() => {
+            this.reconnectTimeout = null;
             if (this.shouldReconnect) {
                 this.reconnectAttempts++;
                 console.log(`WebSocket reconnect attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts}`);

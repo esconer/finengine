@@ -67,7 +67,7 @@ export default function PortfolioLedgerPage() {
                 portfolioApi.getXirr(),
             ]);
             setTransactions(txRes.transactions ?? []);
-            setTaxLots(lotsRes.lots ?? []);
+            setTaxLots(lotsRes.tax_lots ?? lotsRes.lots ?? []);
             setRealizedGains(gainsRes);
             setXirrData(xirrRes);
         } catch (err) {
@@ -263,7 +263,7 @@ export default function PortfolioLedgerPage() {
             header: 'Acquired',
             cell: ({ row }) => {
                 const data = row.original;
-                return <span className="font-mono text-xs">{data.acquired_date}</span>;
+                return <span className="font-mono text-xs">{data.acquired_date ?? MISSING}</span>;
             },
         },
         {
@@ -303,7 +303,13 @@ export default function PortfolioLedgerPage() {
             header: 'Holding Days',
             cell: ({ row }) => {
                 const data = row.original;
-                return <span className="font-mono text-xs">{data.holding_days.toLocaleString('en-IN')}</span>;
+                return (
+                    <span className="font-mono text-xs">
+                        {typeof data.holding_days === 'number' && Number.isFinite(data.holding_days)
+                            ? data.holding_days.toLocaleString('en-IN')
+                            : 'N/A'}
+                    </span>
+                );
             },
         },
         {
@@ -311,7 +317,7 @@ export default function PortfolioLedgerPage() {
             header: 'Term',
             cell: ({ row }) => {
                 const data = row.original;
-                return <span className="text-xs font-semibold uppercase">{data.term_class}</span>;
+                return <span className="text-xs font-semibold uppercase">{data.term_class ?? MISSING}</span>;
             },
         },
         {
@@ -387,7 +393,13 @@ export default function PortfolioLedgerPage() {
             header: 'Holding Days',
             cell: ({ row }) => {
                 const data = row.original;
-                return <span className="font-mono text-xs">{data.holding_period_days.toLocaleString('en-IN')}</span>;
+                return (
+                    <span className="font-mono text-xs">
+                        {typeof data.holding_period_days === 'number' && Number.isFinite(data.holding_period_days)
+                            ? data.holding_period_days.toLocaleString('en-IN')
+                            : 'N/A'}
+                    </span>
+                );
             },
         },
         {
@@ -404,6 +416,19 @@ export default function PortfolioLedgerPage() {
         xirrData && xirrData.xirr !== null && Number.isFinite(xirrData.xirr)
             ? formatPercentage(xirrData.xirr)
             : 'N/A';
+
+    const realizedTotalNet = realizedGains
+        ? (realizedGains.summary?.total_realized_pnl_net ?? realizedGains.total_realized_pnl_net ?? null)
+        : null;
+    const realizedStcgNet = realizedGains
+        ? (realizedGains.summary?.stcg_net ?? realizedGains.stcg_total ?? null)
+        : null;
+    const realizedLtcgNet = realizedGains
+        ? (realizedGains.summary?.ltcg_net ?? realizedGains.ltcg_total ?? null)
+        : null;
+    const xirrCashFlowCount = xirrData
+        ? (xirrData.cash_flow_count ?? xirrData.distinct_dates ?? null)
+        : null;
 
     return (
         <div className="space-y-6 pb-12">
@@ -460,19 +485,19 @@ export default function PortfolioLedgerPage() {
                 />
                 <MetricCard
                     title="Total Realized P&L (Net)"
-                    value={realizedGains ? formatCurrency(realizedGains.total_realized_pnl_net, 'INR') : 'N/A'}
+                    value={formatCurrency(realizedTotalNet, 'INR')}
                     icon={IndianRupee}
                     loading={loading}
                 />
                 <MetricCard
                     title="STCG Total"
-                    value={realizedGains ? formatCurrency(realizedGains.stcg_total, 'INR') : 'N/A'}
+                    value={formatCurrency(realizedStcgNet, 'INR')}
                     icon={Clock}
                     loading={loading}
                 />
                 <MetricCard
                     title="LTCG Total"
-                    value={realizedGains ? formatCurrency(realizedGains.ltcg_total, 'INR') : 'N/A'}
+                    value={formatCurrency(realizedLtcgNet, 'INR')}
                     icon={Receipt}
                     loading={loading}
                 />
@@ -484,7 +509,9 @@ export default function PortfolioLedgerPage() {
                     className="text-xs text-gray-500 dark:text-gray-400"
                 >
                     XIRR status: <span className="font-mono">{xirrData.status}</span>
-                    {' · '}Cash flows: {xirrData.cash_flow_count.toLocaleString('en-IN')}
+                    {' · '}Cash flows: {typeof xirrCashFlowCount === 'number' && Number.isFinite(xirrCashFlowCount)
+                        ? xirrCashFlowCount.toLocaleString('en-IN')
+                        : 'N/A'}
                     {xirrData.reason ? ` · ${xirrData.reason}` : ''}
                 </p>
             )}

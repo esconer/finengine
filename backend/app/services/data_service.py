@@ -405,6 +405,22 @@ class DataService:
     _l1_sources: Dict[str, str] = {}
     _l1_preferences: Dict[str, str] = {}
     _quote_memo_ttl = 30.0
+    _inflight_locks: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = (
+        weakref.WeakKeyDictionary()
+    )
+
+    @classmethod
+    def _singleflight_lock(cls, key: str) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        loop_locks = cls._inflight_locks.get(loop)
+        if loop_locks is None:
+            loop_locks = {}
+            cls._inflight_locks[loop] = loop_locks
+        lock = loop_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            loop_locks[key] = lock
+        return lock
 
     # Module-load identities for mock detection (tests patch these attributes)
     _YF_TICKER_REAL = staticmethod(yf.Ticker)
@@ -761,6 +777,65 @@ class DataService:
                 l1_hit.attrs["requested_ticker"] = normalized_ticker
                 return l1_hit
 
+            # Singleflight coalesce concurrent cold-cache fetches for the same ticker
+            # (e.g. parallel AI context sections requesting ^NSEI simultaneously).
+            async with self._singleflight_lock(f"{normalized_ticker}|{source_key}"):
+                now_ts = time.time()
+                l1_hit = self._l1_slice(
+                    normalized_ticker, start, end, now_ts,
+                    source_key=source_key, generation=generation, config=config,
+                )
+                if l1_hit is not None and not l1_hit.empty:
+                    if not cache_generation_is_current(generation):
+                        return None
+                    self.last_fetch_metadata.update({"from_cache": True, "source": self._l1_sources.get(normalized_ticker)})
+                    l1_hit.attrs["source"] = self._l1_sources.get(normalized_ticker)
+                    l1_hit.attrs["requested_ticker"] = normalized_ticker
+                    return l1_hit
+                return await self._fetch_historical_after_l1(
+                    ticker=ticker,
+                    normalized_ticker=normalized_ticker,
+                    start=start,
+                    end=end,
+                    bounds=bounds,
+                    force_refresh=force_refresh,
+                    source_order=source_order,
+                    source_key=source_key,
+                    generation=generation,
+                    config=config,
+                    now_ts=now_ts,
+                )
+
+        return await self._fetch_historical_after_l1(
+            ticker=ticker,
+            normalized_ticker=normalized_ticker,
+            start=start,
+            end=end,
+            bounds=bounds,
+            force_refresh=force_refresh,
+            source_order=source_order,
+            source_key=source_key,
+            generation=generation,
+            config=config,
+            now_ts=now_ts,
+        )
+
+    async def _fetch_historical_after_l1(
+        self,
+        *,
+        ticker: str,
+        normalized_ticker: str,
+        start: str,
+        end: str,
+        bounds: Any,
+        force_refresh: bool,
+        source_order: List[str],
+        source_key: str,
+        generation: int,
+        config: Any,
+        now_ts: float,
+    ) -> Optional[pd.DataFrame]:
+        if not force_refresh and config.enabled:
             async with self._db_lock:
                 cached_data = await self._get_cached_data(normalized_ticker, start, end)
                 l1_live = (
@@ -1400,6 +1475,8 @@ class DataService:
                 try:
                     if source == "bfinance":
                         if is_yf_mocked and not is_bf_mocked:
+                            continue
+                        if not is_bf_mocked and not self._is_indian_ticker(ticker):
                             continue
                         saw_vendor_call = True
                         vendor_end = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")

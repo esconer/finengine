@@ -190,7 +190,9 @@ export const LiveUpdateIndicator: React.FC<{ lastUpdate?: string | null }> = ({ 
     };
 
     const formatTime = (dateString: string) => {
-        return new Date(dateString).toLocaleTimeString('en-US', {
+        const d = new Date(dateString);
+        if (Number.isNaN(d.getTime())) return '—';
+        return d.toLocaleTimeString('en-US', {
             hour: '2-digit',
             minute: '2-digit'
         });

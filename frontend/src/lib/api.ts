@@ -476,7 +476,7 @@ export const portfolioApi = {
 
   // Get position
   async getPosition(ticker: string): Promise<PortfolioPosition> {
-    const response = await apiClient.get(`/portfolio/${ticker}`);
+    const response = await apiClient.get(`/portfolio/${encodeURIComponent(ticker)}`);
     return response.data;
   },
 
@@ -488,13 +488,13 @@ export const portfolioApi = {
     custom_name?: string;
     added_on?: string;
   }): Promise<PortfolioPosition> {
-    const response = await apiClient.put(`/portfolio/${ticker}`, data);
+    const response = await apiClient.put(`/portfolio/${encodeURIComponent(ticker)}`, data);
     return response.data;
   },
 
   // Delete position
   async deletePosition(ticker: string): Promise<{ success: boolean; message: string; data?: { weights_renormalized: boolean } }> {
-    const response = await apiClient.delete(`/portfolio/${ticker}`);
+    const response = await apiClient.delete(`/portfolio/${encodeURIComponent(ticker)}`);
     return response.data;
   },
 
@@ -570,7 +570,11 @@ export const portfolioApi = {
     return response.data;
   },
 
-  async createTransaction(data: PortfolioTransactionCreateRequest): Promise<PortfolioTransaction> {
+  async createTransaction(data: PortfolioTransactionCreateRequest): Promise<{
+    transaction: PortfolioTransaction;
+    lots?: unknown[];
+    idempotent_replay?: boolean;
+  } | PortfolioTransaction> {
     const response = await apiClient.post('/portfolio/transactions', data);
     return response.data;
   },
@@ -606,14 +610,28 @@ export const dataApi = {
     start?: string;
     end?: string;
     force_refresh?: boolean;
-  }): Promise<StockData[]> {
-    const response = await apiClient.get(`/data/${ticker}`, { params });
+  }): Promise<{
+    ticker: string;
+    data: StockData[];
+    source: string;
+    from_cache: boolean;
+    metadata?: Record<string, string>;
+  }> {
+    const response = await apiClient.get(`/data/${encodeURIComponent(ticker)}`, { params });
     return response.data;
   },
 
   // Get stock quote
-  async getStockQuote(ticker: string): Promise<{ current_price: number; sector?: string; industry?: string; company_name?: string }> {
-    const response = await apiClient.get(`/data/quote/${ticker}`);
+  async getStockQuote(ticker: string): Promise<{
+    ticker?: string;
+    current_price: number;
+    volume?: number;
+    sector?: string | null;
+    industry?: string | null;
+    company_name?: string;
+    currency?: string | null;
+  }> {
+    const response = await apiClient.get(`/data/quote/${encodeURIComponent(ticker)}`);
     return response.data;
   },
 
@@ -629,7 +647,7 @@ export const dataApi = {
   },
 
   // Validate ticker
-  async validateTicker(ticker: string): Promise<{ valid: boolean; symbol?: string; name?: string }> {
+  async validateTicker(ticker: string): Promise<{ valid: boolean; message: string; symbol?: string; name?: string }> {
     const response = await apiClient.post('/data/validate', { ticker });
     return response.data;
   },

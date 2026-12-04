@@ -943,19 +943,45 @@ export interface TailRiskResponse {
 }
 
 export interface CorrelationStabilityResponse {
-  rolling_60d_avg_corr: number;
-  p90_historical_corr: number;
-  regime_alert: boolean;
-  history: Array<{ date: string; avg_correlation: number }>;
+  as_of: string;
+  as_of_semantics?: string | null;
+  current_avg_correlation: number | null;
+  historical_threshold_90th: number | null;
+  historical_threshold_75th?: number | null;
+  historical_threshold_10th?: number | null;
+  historical_median?: number | null;
+  is_regime_break: boolean;
+  alert_level: string;
+  alert_direction?: string | null;
+  message: string;
+  series: Array<{
+    date: string;
+    avg_correlation: number;
+    threshold_90th?: number | null;
+    threshold_75th?: number | null;
+    pairs_contributing?: number | null;
+    measurement_status?: string | null;
+  }>;
+  data_status?: AIDataStatus;
 }
 
 export interface CointegrationResponse {
+  as_of?: string;
+  as_of_semantics?: string;
+  universe_size?: number;
+  scanned_pairs_count?: number;
+  cointegrated_pairs_count?: number;
   pairs: Array<{
-    pair: [string, string];
-    p_value: number;
-    half_life_days: number;
-    z_score: number;
+    ticker_a: string;
+    ticker_b: string;
+    engle_granger_pvalue: number;
+    engle_granger_tstat?: number;
     is_cointegrated: boolean;
+    hedge_ratio_beta: number;
+    intercept_alpha?: number;
+    ou_half_life_days: number | null;
+    current_spread_zscore: number | null;
+    signal: string;
   }>;
   // Normalized public vocabulary. Requested-vs-measured universe size is
   // reported by the export's `coverage` object, not by this flag.
@@ -1249,20 +1275,24 @@ export interface PortfolioTransactionsResponse {
 export interface PortfolioTaxLot {
   id: number;
   ticker: string;
-  acquired_date: string;
+  buy_transaction_id?: number;
+  acquired_date: string | null;
   original_quantity: number;
   remaining_quantity: number;
   unit_cost: number;
   unit_cost_net: number;
   currency: string;
   status: string;
-  holding_days: number;
-  term_class: string;
+  holding_days?: number | null;
+  term_class?: string | null;
 }
 
 export interface PortfolioTaxLotsResponse {
   count: number;
-  lots: PortfolioTaxLot[];
+  /** Canonical backend key from GET /portfolio/tax-lots (`ledger.py`). */
+  tax_lots?: PortfolioTaxLot[];
+  /** Legacy alias kept optional for backwards compatibility. */
+  lots?: PortfolioTaxLot[];
 }
 
 export interface PortfolioDisposal {
@@ -1278,16 +1308,38 @@ export interface PortfolioDisposal {
   currency: string;
 }
 
-export interface PortfolioRealizedGainsResponse {
+export interface PortfolioRealizedGainsSummary {
+  ticker?: string | null;
+  fy?: string | null;
+  stcg_gross?: number;
+  stcg_net: number;
+  ltcg_gross?: number;
+  ltcg_net: number;
+  total_realized_pnl_gross?: number;
   total_realized_pnl_net: number;
-  stcg_total: number;
-  ltcg_total: number;
+  total_allocated_fees?: number;
+  stcg_count?: number;
+  ltcg_count?: number;
+  total_count?: number;
+}
+
+export interface PortfolioRealizedGainsResponse {
+  /** Canonical nested summary from GET /portfolio/realized-gains (`ledger_service.py`). */
+  summary?: PortfolioRealizedGainsSummary;
+  /** Legacy flat fields kept optional for backwards compatibility. */
+  total_realized_pnl_net?: number;
+  stcg_total?: number;
+  ltcg_total?: number;
   disposals: PortfolioDisposal[];
 }
 
 export interface PortfolioXirrResponse {
   xirr: number | null;
+  xirr_pct?: number | null;
   status: string;
   reason: string | null;
-  cash_flow_count: number;
+  as_of?: string | null;
+  current_market_value?: number | null;
+  distinct_dates?: number | null;
+  cash_flow_count?: number | null;
 }

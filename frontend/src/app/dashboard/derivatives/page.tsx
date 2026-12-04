@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { derivativesApi } from '@/lib/api';
 import { formatCurrency } from '@/lib/utils';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
@@ -46,15 +46,19 @@ export default function DerivativesPage() {
     const [summary, setSummary] = useState<DerivativesSummaryResponse | null>(null);
     const [loading, setLoading] = useState<boolean>(true);
     const [error, setError] = useState<string | null>(null);
+    const fetchSeqRef = useRef(0);
 
     const fetchSummary = useCallback(async (sym: string) => {
+        const seq = ++fetchSeqRef.current;
         setLoading(true);
         setError(null);
         try {
             const data = await derivativesApi.getSummary(sym);
+            if (seq !== fetchSeqRef.current) return;
             setSummary(data);
             setSelectedExpiry('ALL');
         } catch (err) {
+            if (seq !== fetchSeqRef.current) return;
             setSummary(null);
             setError(
                 err instanceof Error && err.message
@@ -62,7 +66,7 @@ export default function DerivativesPage() {
                     : `Failed to load derivatives summary for ${sym}.`
             );
         } finally {
-            setLoading(false);
+            if (seq === fetchSeqRef.current) setLoading(false);
         }
     }, []);
 

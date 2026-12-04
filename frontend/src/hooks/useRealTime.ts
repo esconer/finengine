@@ -136,6 +136,11 @@ export function useEnhancedRealTimeAnalytics() {
         const checkFreshness = () => {
             const now = new Date();
             const lastUpdateDate = new Date(currentUpdate);
+            if (Number.isNaN(lastUpdateDate.getTime())) {
+                setDataAge(0);
+                setDataFreshness('outdated');
+                return;
+            }
             const ageMinutes = (now.getTime() - lastUpdateDate.getTime()) / (1000 * 60);
 
             setDataAge(ageMinutes);
@@ -212,6 +217,7 @@ export interface Notification {
 // Module-level shared store for notifications to prevent duplicate state and re-render loops
 let globalNotifications: Notification[] = [];
 const notificationListeners = new Set<() => void>();
+const notificationTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 function notifyNotificationListeners() {
     notificationListeners.forEach(listener => listener());
@@ -232,6 +238,11 @@ export function useNotifications() {
     }, []);
 
     const removeNotification = useCallback((id: string) => {
+        const timer = notificationTimers.get(id);
+        if (timer) {
+            clearTimeout(timer);
+            notificationTimers.delete(id);
+        }
         globalNotifications = globalNotifications.filter(n => n.id !== id);
         notifyNotificationListeners();
     }, []);
@@ -260,16 +271,20 @@ export function useNotifications() {
 
         // Auto-hide notification if enabled
         if (autoHide) {
-            setTimeout(() => {
+            const timer = setTimeout(() => {
+                notificationTimers.delete(id);
                 globalNotifications = globalNotifications.filter(n => n.id !== id);
                 notifyNotificationListeners();
             }, duration);
+            notificationTimers.set(id, timer);
         }
 
         return id;
     }, []);
 
     const clearAll = useCallback(() => {
+        notificationTimers.forEach(timer => clearTimeout(timer));
+        notificationTimers.clear();
         globalNotifications = [];
         notifyNotificationListeners();
     }, []);
