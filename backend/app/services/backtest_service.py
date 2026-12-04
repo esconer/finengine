@@ -3,6 +3,7 @@ Walk-Forward Strategy Backtester Service.
 Evaluates dynamic portfolio rebalancing strategies out-of-sample over historical daily returns.
 """
 
+from collections.abc import Iterable, Mapping
 from typing import Dict, Any
 import math
 import numpy as np
@@ -65,6 +66,202 @@ TRADING_DAYS = 252
 #:     averages the two legs rather than asserting either.
 DEFAULT_TRANSACTION_COST_BPS = 11.1
 
+DEFAULT_FILING_LAG_DAYS = 45
+_SURVIVORSHIP_WARNING_DEFAULT = (
+    "Backtest ran without point-in-time constituent history; "
+    "results may reflect survivorship bias."
+)
+
+
+def _to_timestamp(value: Any) -> pd.Timestamp | None:
+    if value is None:
+        return None
+    ts = pd.Timestamp(value)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert(None)
+    return ts
+
+
+def _is_snapshot_schedule(
+    pit_constituents: Mapping[Any, Any],
+    columns: Iterable[str],
+) -> bool:
+    """Detect ``{snapshot_date: [tickers]}`` vs ``{ticker: (entry, exit)}``."""
+    col_set = set(columns)
+    if not pit_constituents:
+        return False
+    if any(k in col_set for k in pit_constituents):
+        return False
+    first_val = next(iter(pit_constituents.values()))
+    if isinstance(first_val, (str, bytes)) or not isinstance(first_val, Iterable):
+        return False
+    # Check if keys parse as timestamps.
+    try:
+        for k in pit_constituents:
+            _to_timestamp(k)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def filter_pit_universe(
+    returns: pd.DataFrame,
+    pit_constituents: Mapping[Any, Any] | None = None,
+) -> tuple[pd.DataFrame, Dict[str, Any]]:
+    """Mask out-of-universe return bars using point-in-time constituent windows.
+
+    Supports two ``pit_constituents`` formats:
+    1. Ticker-keyed: ``{ticker: (entry_date, exit_date)}`` (or ``{ticker: entry_date}``),
+       where either bound may be ``None`` for open-ended membership.
+    2. Snapshot-date-keyed: ``{snapshot_date: [active_tickers...]}`` where each
+       snapshot remains active until the next snapshot date.
+
+    Returns ``(masked_returns, metadata)`` where excluded bars are set to ``NaN``
+    and ``metadata`` reports ``pit_filtered``, ``excluded_pre_entry_bars``,
+    ``excluded_post_exit_bars``, and ``survivorship_warning``.
+    """
+    if pit_constituents is None:
+        return returns.copy(), {
+            "pit_filtered": False,
+            "excluded_pre_entry_bars": 0,
+            "excluded_post_exit_bars": 0,
+            "survivorship_warning": _SURVIVORSHIP_WARNING_DEFAULT,
+        }
+
+    masked = returns.copy().astype(float)
+    try:
+        idx_dates = pd.to_datetime(masked.index)
+        if getattr(idx_dates, "tz", None) is not None:
+            idx_dates = idx_dates.tz_convert(None)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("PIT universe filtering requires a datetime-like DataFrame index") from exc
+
+    excluded_pre_entry = 0
+    excluded_post_exit = 0
+    survivorship_warning: str | None = None
+
+    if _is_snapshot_schedule(pit_constituents, masked.columns):
+        snapshots = sorted(
+            ((_to_timestamp(dt), {str(t) for t in members}) for dt, members in pit_constituents.items()),
+            key=lambda pair: pair[0],
+        )
+        first_seen: dict[str, pd.Timestamp] = {}
+        for snap_dt, members in snapshots:
+            for ticker in members:
+                if ticker not in first_seen:
+                    first_seen[ticker] = snap_dt
+
+        active_matrix = np.zeros((len(masked), len(masked.columns)), dtype=bool)
+        snap_dates = [s[0] for s in snapshots]
+        snap_sets = [s[1] for s in snapshots]
+
+        for row_idx, bar_dt in enumerate(idx_dates):
+            # Latest snapshot <= bar_dt
+            pos = int(np.searchsorted(snap_dates, bar_dt, side="right")) - 1
+            active_now = snap_sets[pos] if pos >= 0 else set()
+            for col_idx, col in enumerate(masked.columns):
+                if col in active_now:
+                    active_matrix[row_idx, col_idx] = True
+                else:
+                    entry_dt = first_seen.get(col)
+                    if entry_dt is None or bar_dt < entry_dt:
+                        excluded_pre_entry += 1
+                    else:
+                        excluded_post_exit += 1
+
+        masked = masked.where(pd.DataFrame(active_matrix, index=masked.index, columns=masked.columns))
+    else:
+        missing_cols: list[str] = []
+        for col in masked.columns:
+            if col not in pit_constituents:
+                missing_cols.append(str(col))
+                continue
+            spec = pit_constituents[col]
+            if isinstance(spec, (tuple, list)):
+                if len(spec) != 2:
+                    raise ValueError(
+                        f"PIT constituent window for '{col}' must be a 2-tuple (entry_date, exit_date)"
+                    )
+                entry_ts = _to_timestamp(spec[0])
+                exit_ts = _to_timestamp(spec[1])
+            else:
+                entry_ts = _to_timestamp(spec)
+                exit_ts = None
+
+            if entry_ts is not None and exit_ts is not None and entry_ts > exit_ts:
+                raise ValueError(
+                    f"PIT entry_date ({entry_ts.date()}) is after exit_date ({exit_ts.date()}) for '{col}'"
+                )
+
+            if entry_ts is not None:
+                pre_mask = idx_dates < entry_ts
+                excluded_pre_entry += int(pre_mask.sum())
+                masked.loc[pre_mask, col] = np.nan
+            if exit_ts is not None:
+                post_mask = idx_dates > exit_ts
+                excluded_post_exit += int(post_mask.sum())
+                masked.loc[post_mask, col] = np.nan
+
+        if missing_cols:
+            survivorship_warning = (
+                f"Missing PIT constituent windows for: {', '.join(sorted(missing_cols))}"
+            )
+
+    return masked, {
+        "pit_filtered": True,
+        "excluded_pre_entry_bars": int(excluded_pre_entry),
+        "excluded_post_exit_bars": int(excluded_post_exit),
+        "survivorship_warning": survivorship_warning,
+    }
+
+
+def apply_filing_lag(
+    fundamentals: pd.DataFrame,
+    filing_lag_days: int = DEFAULT_FILING_LAG_DAYS,
+    *,
+    period_end_col: str = "period_end",
+    available_date_col: str = "available_date",
+    as_of_date: Any = None,
+) -> pd.DataFrame:
+    """Enforce a reporting/filing lag on fundamental records to prevent look-ahead bias.
+
+    Adds ``filing_lag_days`` to ``period_end_col`` (or the DatetimeIndex when
+    ``period_end_col`` is absent) to compute ``available_date_col``. When
+    ``as_of_date`` is supplied, rows with ``available_date > as_of_date`` are
+    excluded.
+    """
+    try:
+        lag_days = int(filing_lag_days)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("filing_lag_days must be a non-negative integer") from exc
+    if lag_days < 0:
+        raise ValueError(f"filing_lag_days must be >= 0, got {lag_days}")
+
+    df = fundamentals.copy()
+    delta = pd.Timedelta(days=lag_days)
+    as_of_ts = _to_timestamp(as_of_date) if as_of_date is not None else None
+
+    if period_end_col in df.columns:
+        period_dates = pd.to_datetime(df[period_end_col])
+        if getattr(period_dates.dt, "tz", None) is not None:
+            period_dates = period_dates.dt.tz_convert(None)
+        avail_dates = period_dates + delta
+        df[available_date_col] = avail_dates
+        if as_of_ts is not None:
+            df = df.loc[avail_dates <= as_of_ts].copy()
+    else:
+        idx_dates = pd.to_datetime(df.index)
+        if getattr(idx_dates, "tz", None) is not None:
+            idx_dates = idx_dates.tz_convert(None)
+        avail_dates = idx_dates + delta
+        df[available_date_col] = avail_dates
+        df.index = avail_dates
+        if as_of_ts is not None:
+            df = df.loc[avail_dates <= as_of_ts].copy()
+
+    return df
+
+
 
 def run_walk_forward_backtest(
     returns: pd.DataFrame,
@@ -73,6 +270,8 @@ def run_walk_forward_backtest(
     lookback_days: int = 252,
     transaction_cost_bps: float = DEFAULT_TRANSACTION_COST_BPS,
     risk_free_rate: float = 0.02,
+    pit_constituents: Mapping[Any, Any] | None = None,
+    filing_lag_days: int = DEFAULT_FILING_LAG_DAYS,
 ) -> Dict[str, Any]:
     """
     Run out-of-sample walk-forward backtest over wide returns dataframe.
@@ -90,6 +289,12 @@ def run_walk_forward_backtest(
         raise ValueError("transaction_cost_bps must be finite and >= 0")
     if not math.isfinite(risk_free_rate):
         raise ValueError("risk_free_rate must be finite")
+    try:
+        filing_lag_days = int(filing_lag_days)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("filing_lag_days must be a non-negative integer") from exc
+    if filing_lag_days < 0:
+        raise ValueError(f"filing_lag_days must be >= 0, got {filing_lag_days}")
 
     # Fail fast on invalid input: a bogus strategy must not be silently
     # swallowed by the per-window solver-failure fallback below.
@@ -127,6 +332,9 @@ def run_walk_forward_backtest(
         requested_windows_honoured = False
 
     assets = list(returns.columns)
+    pit_masked_returns, pit_meta = filter_pit_universe(returns, pit_constituents)
+    pit_active_mask = pit_masked_returns.notna() if pit_meta["pit_filtered"] else None
+
     # One-way rate applied to one-way turnover: a full exit and re-entry pays
     # 2 * this, i.e. one round trip. See DEFAULT_TRANSACTION_COST_BPS for the
     # statutory derivation and why the default is 11.1 and not 22.2.
@@ -148,8 +356,17 @@ def run_walk_forward_backtest(
     # is an explicitly labelled equal-weight buy-and-hold basket (also drifting,
     # with no rebalance or costs), so the two curves remain economically
     # comparable without hidden daily rebalancing.
-    current_weights = np.ones(len(assets)) / len(assets)
-    bench_bh_weights = np.ones(len(assets)) / len(assets)
+    if pit_active_mask is not None:
+        first_active = pit_active_mask.iloc[rebalance_indices[0]].to_numpy(dtype=bool)
+        if first_active.any():
+            init_w = np.where(first_active, 1.0 / float(first_active.sum()), 0.0)
+        else:
+            init_w = np.zeros(len(assets), dtype=float)
+        current_weights = init_w.copy()
+        bench_bh_weights = init_w.copy()
+    else:
+        current_weights = np.ones(len(assets)) / len(assets)
+        bench_bh_weights = np.ones(len(assets)) / len(assets)
     total_turnover = 0.0
 
     for i in range(len(rebalance_indices) - 1):
@@ -158,32 +375,54 @@ def run_walk_forward_backtest(
         if t_end <= t_start:
             continue
 
-        train_window = returns.iloc[t_start - lookback_days:t_start]
-
-        if len(assets) == 1 or strategy == "equal_weight":
-            new_weights = np.ones(len(assets)) / len(assets)
+        if pit_active_mask is not None:
+            active_flags = pit_active_mask.iloc[t_start].to_numpy(dtype=bool)
+            active_assets = [a for a, is_on in zip(assets, active_flags) if is_on]
         else:
-            try:
-                if optimize is _DEFAULT_OPTIMIZE:
-                    opt_res = optimize(
-                        train_window,
-                        strategy=strategy,
-                        risk_free_rate=risk_free_rate,
-                        include_uncertainty=False,
+            active_flags = np.ones(len(assets), dtype=bool)
+            active_assets = assets
+
+        if not active_assets:
+            new_weights = np.zeros(len(assets), dtype=float)
+        elif len(active_assets) == 1 or strategy == "equal_weight":
+            new_weights = np.where(active_flags, 1.0 / float(len(active_assets)), 0.0)
+        else:
+            if pit_active_mask is not None:
+                train_window = pit_masked_returns.iloc[t_start - lookback_days:t_start][active_assets].dropna(how="any")
+            else:
+                train_window = returns.iloc[t_start - lookback_days:t_start]
+
+            if len(train_window) < 2:
+                new_weights = np.where(active_flags, 1.0 / float(len(active_assets)), 0.0)
+            else:
+                try:
+                    if optimize is _DEFAULT_OPTIMIZE:
+                        opt_res = optimize(
+                            train_window,
+                            strategy=strategy,
+                            risk_free_rate=risk_free_rate,
+                            include_uncertainty=False,
+                        )
+                    else:
+                        opt_res = optimize(
+                            train_window, strategy=strategy, risk_free_rate=risk_free_rate
+                        )
+                    new_weights = np.array(
+                        [opt_res["weights"].get(a, 0.0) if is_on else 0.0 for a, is_on in zip(assets, active_flags)],
+                        dtype=float,
                     )
-                else:
-                    opt_res = optimize(
-                        train_window, strategy=strategy, risk_free_rate=risk_free_rate
-                    )
-                new_weights = np.array([opt_res["weights"].get(a, 0.0) for a in assets], dtype=float)
-                new_weights = np.clip(new_weights, 0.0, None)
-                if new_weights.sum() > 0 and np.isfinite(new_weights).all():
-                    new_weights /= new_weights.sum()
-                else:
-                    new_weights = np.ones(len(assets)) / len(assets)
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"Optimization failed on day {t_start} for {strategy}: {e}. Retaining previous weights.")
-                new_weights = current_weights.copy()
+                    new_weights = np.clip(new_weights, 0.0, None)
+                    if new_weights.sum() > 0 and np.isfinite(new_weights).all():
+                        new_weights /= new_weights.sum()
+                    else:
+                        new_weights = np.where(active_flags, 1.0 / float(len(active_assets)), 0.0)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"Optimization failed on day {t_start} for {strategy}: {e}. Retaining previous weights.")
+                    retained = np.where(active_flags, current_weights, 0.0)
+                    if retained.sum() > 0:
+                        new_weights = retained / retained.sum()
+                    else:
+                        new_weights = np.where(active_flags, 1.0 / float(len(active_assets)), 0.0)
 
         # One-way turnover: sum|Δw| double-counts (10% A→B reads 0.2 turnover),
         # so halve it before applying the cost rate.  Turnover is measured from
@@ -369,4 +608,78 @@ def run_walk_forward_backtest(
         "equity_curve": equity_curve,
         "drawdowns": drawdowns,
         "rebalance_events": rebalance_events,
+        "pit_integrity": {
+            "pit_filtered": bool(pit_meta["pit_filtered"]),
+            "filing_lag_days": int(filing_lag_days),
+            "excluded_pre_entry_bars": int(pit_meta["excluded_pre_entry_bars"]),
+            "survivorship_warning": pit_meta["survivorship_warning"],
+        },
     }
+
+
+class BacktestService:
+    """Walk-forward backtester with optional Point-in-Time (PIT) universe and filing-lag guards."""
+
+    def __init__(
+        self,
+        pit_constituents: Mapping[Any, Any] | None = None,
+        filing_lag_days: int = DEFAULT_FILING_LAG_DAYS,
+    ) -> None:
+        try:
+            lag_days = int(filing_lag_days)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("filing_lag_days must be a non-negative integer") from exc
+        if lag_days < 0:
+            raise ValueError(f"filing_lag_days must be >= 0, got {lag_days}")
+        self.pit_constituents = pit_constituents
+        self.filing_lag_days = lag_days
+
+    def filter_pit_universe(
+        self,
+        returns: pd.DataFrame,
+        pit_constituents: Mapping[Any, Any] | None = None,
+    ) -> tuple[pd.DataFrame, Dict[str, Any]]:
+        constituents = self.pit_constituents if pit_constituents is None else pit_constituents
+        return filter_pit_universe(returns, constituents)
+
+    def apply_filing_lag(
+        self,
+        fundamentals: pd.DataFrame,
+        filing_lag_days: int | None = None,
+        *,
+        period_end_col: str = "period_end",
+        available_date_col: str = "available_date",
+        as_of_date: Any = None,
+    ) -> pd.DataFrame:
+        lag = self.filing_lag_days if filing_lag_days is None else filing_lag_days
+        return apply_filing_lag(
+            fundamentals,
+            filing_lag_days=lag,
+            period_end_col=period_end_col,
+            available_date_col=available_date_col,
+            as_of_date=as_of_date,
+        )
+
+    def run_walk_forward_backtest(
+        self,
+        returns: pd.DataFrame,
+        strategy: str = "hrp",
+        rebalance_freq_days: int = 21,
+        lookback_days: int = 252,
+        transaction_cost_bps: float = DEFAULT_TRANSACTION_COST_BPS,
+        risk_free_rate: float = 0.02,
+        pit_constituents: Mapping[Any, Any] | None = None,
+        filing_lag_days: int | None = None,
+    ) -> Dict[str, Any]:
+        constituents = self.pit_constituents if pit_constituents is None else pit_constituents
+        lag = self.filing_lag_days if filing_lag_days is None else filing_lag_days
+        return run_walk_forward_backtest(
+            returns,
+            strategy=strategy,
+            rebalance_freq_days=rebalance_freq_days,
+            lookback_days=lookback_days,
+            transaction_cost_bps=transaction_cost_bps,
+            risk_free_rate=risk_free_rate,
+            pit_constituents=constituents,
+            filing_lag_days=lag,
+        )

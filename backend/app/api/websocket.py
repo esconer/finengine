@@ -20,6 +20,11 @@ from app.config import settings
 from app.db.database import SessionLocal
 from app.models.database import PortfolioPosition, StockTimeseries
 from app.services.analytics_engine import AnalyticsEngine
+from app.services.broker_ws_adapter import (
+    BrokerTickAdapter,
+    NormalizedTick,
+    create_broker_adapter,
+)
 from app.services.cache_service import ProviderError
 from app.services.currency_service import (
     CurrencyUnavailableError,
@@ -152,6 +157,69 @@ manager = ConnectionManager()
 
 # Real-time update background task
 update_task = None
+broker_stream_task = None
+_PRICE_TOPIC_PREFIX = "prices:"
+
+
+def subscribed_price_symbols(conn_manager: ConnectionManager | None = None) -> list[str]:
+    """Return sorted unique symbols subscribed under ``prices:{symbol}`` topics."""
+    target = conn_manager or manager
+    symbols: set[str] = set()
+    for topics in list(target.subscriptions.values()):
+        for topic in topics:
+            if topic.startswith(_PRICE_TOPIC_PREFIX):
+                sym = topic[len(_PRICE_TOPIC_PREFIX):].strip().upper()
+                if sym:
+                    symbols.add(sym)
+    return sorted(symbols)
+
+
+async def broadcast_broker_tick(
+    tick: NormalizedTick,
+    conn_manager: ConnectionManager | None = None,
+) -> str:
+    """Broadcast a normalized broker tick to subscribers of ``prices:{symbol}``."""
+    target = conn_manager or manager
+    topic = f"{_PRICE_TOPIC_PREFIX}{tick.symbol}"
+    payload = {
+        "type": "price_tick",
+        "topic": topic,
+        "timestamp": tick.ts,
+        "data": tick.to_dict(),
+    }
+    await target.broadcast(payload, topic)
+    return topic
+
+
+async def run_broker_tick_stream(
+    adapter: BrokerTickAdapter | None = None,
+    conn_manager: ConnectionManager | None = None,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Stream ticks from the configured optional broker adapter to ``prices:{symbol}``."""
+    active_adapter = adapter if adapter is not None else create_broker_adapter()
+    if active_adapter is None:
+        return
+
+    target = conn_manager or manager
+    explicit_adapter = adapter is not None
+    try:
+        while target.active_connections and (stop_event is None or not stop_event.is_set()):
+            symbols = subscribed_price_symbols(target)
+            if not symbols:
+                if explicit_adapter:
+                    return
+                await asyncio.sleep(0.25)
+                continue
+            async for tick in active_adapter.stream_ticks(symbols, stop_event=stop_event):
+                await broadcast_broker_tick(tick, target)
+            if explicit_adapter:
+                return
+            await asyncio.sleep(0.25)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.error("Broker WebSocket tick stream failed")
 
 
 _DEFAULT_FRONTEND_ORIGINS = frozenset({
@@ -350,7 +418,7 @@ async def send_portfolio_update():
         async with SessionLocal() as db:
             result = await db.execute(select(PortfolioPosition))
             positions = result.scalars().all()
-            
+
             if positions:
                 converted_values, source_currencies, currency_provenance = await _convert_ws_position_values(positions)
             else:
@@ -382,7 +450,7 @@ async def send_portfolio_update():
                     "value_currency": "INR",
                     "native_currency": source_currencies.get(p.ticker, "INR"),
                 })
-            
+
             update_data = {
                 "type": "portfolio_update",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -580,12 +648,12 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
         return
     if not await manager.connect(websocket, client_id):
         return
-    
-    global update_task
+
+    global update_task, broker_stream_task
     # Start background update task if not already running
     if update_task is None or update_task.done():
         update_task = asyncio.create_task(background_updates())
-    
+
     try:
         while True:
             # Receive messages from client
@@ -606,6 +674,17 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
                             "topic": cleaned_topic,
                             "timestamp": datetime.now(timezone.utc).isoformat()
                         }, client_id)
+                        if cleaned_topic.startswith(_PRICE_TOPIC_PREFIX) and (
+                            broker_stream_task is None or broker_stream_task.done()
+                        ):
+                            try:
+                                adapter = create_broker_adapter()
+                            except ValueError:
+                                adapter = None
+                            if adapter is not None:
+                                broker_stream_task = asyncio.create_task(
+                                    run_broker_tick_stream(adapter=adapter)
+                                )
 
             elif msg_type == "unsubscribe":
                 topic = message.get("topic")
@@ -631,10 +710,15 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
         logger.error("WebSocket connection error")
     finally:
         manager.disconnect(client_id, websocket)
-        if not manager.active_connections and update_task and not update_task.done():
-            update_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await update_task
+        if not manager.active_connections:
+            if update_task and not update_task.done():
+                update_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await update_task
+            if broker_stream_task and not broker_stream_task.done():
+                broker_stream_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await broker_stream_task
 
 @router.get("/status")
 async def websocket_status():
@@ -667,7 +751,7 @@ async def broadcast_message(
     }
 
     await manager.broadcast(payload, topic)
-    
+
     return {
         "status": "broadcast_sent",
         "topic": topic,
