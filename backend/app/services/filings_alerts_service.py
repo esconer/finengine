@@ -6,9 +6,10 @@ import asyncio
 import math
 import os
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Union
 
 from sqlalchemy.engine import make_url
 
@@ -115,6 +116,32 @@ def _normalize_ticker(ticker: str) -> str:
     return cleaned
 
 
+def _strip_exchange_suffix(ticker: str) -> str:
+    if ticker.endswith((".NS", ".BO")) and len(ticker) > 3:
+        return ticker[:-3]
+    return ticker
+
+
+def _lookup_ticker_metrics(
+    rule_ticker: str,
+    normalized_metrics: Dict[str, Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Match rule ticker against metrics map handling RELIANCE <-> RELIANCE.NS/.BO."""
+    norm = _normalize_ticker(rule_ticker)
+    if norm in normalized_metrics:
+        return normalized_metrics[norm]
+    base = _strip_exchange_suffix(norm)
+    if base != norm:
+        if base in normalized_metrics:
+            return normalized_metrics[base]
+    else:
+        for suffix in (".NS", ".BO"):
+            candidate = f"{norm}{suffix}"
+            if candidate in normalized_metrics:
+                return normalized_metrics[candidate]
+    return None
+
+
 def _clamp_limit(limit: int) -> int:
     try:
         n = int(limit)
@@ -167,6 +194,8 @@ def _extract_metric(metrics: Dict[str, Any], rule_type: str) -> tuple[bool, Opti
 
 
 def _check_rule_condition(rule_type: str, value: float, threshold: float) -> bool:
+    if not (math.isfinite(value) and math.isfinite(threshold)):
+        return False
     if rule_type == "price_above":
         return value > threshold
     if rule_type == "price_below":
@@ -206,8 +235,19 @@ class FilingsAlertsService:
         conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        conn = self._connect()
+        try:
+            yield conn
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._connection() as conn:
             conn.execute(_CREATE_RULES_TABLE_SQL)
             conn.commit()
 
@@ -244,12 +284,12 @@ class FilingsAlertsService:
             clauses.append("enabled = 1")
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         query = f"SELECT * FROM local_alert_rules {where_sql} ORDER BY id ASC"
-        with self._connect() as conn:
+        with self._connection() as conn:
             rows = conn.execute(query, params).fetchall()
         return [self._row_to_dict(row) for row in rows]
 
     def get_rule(self, rule_id: int) -> Optional[Dict[str, Any]]:
-        with self._connect() as conn:
+        with self._connection() as conn:
             row = conn.execute(
                 "SELECT * FROM local_alert_rules WHERE id = ?",
                 (int(rule_id),),
@@ -275,7 +315,7 @@ class FilingsAlertsService:
         now = _utc_now_iso()
         clean_label = label.strip() if isinstance(label, str) and label.strip() else None
 
-        with self._connect() as conn:
+        with self._connection() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO local_alert_rules (
@@ -304,7 +344,7 @@ class FilingsAlertsService:
 
     def toggle_rule(self, rule_id: int, enabled: bool) -> Optional[Dict[str, Any]]:
         now = _utc_now_iso()
-        with self._connect() as conn:
+        with self._connection() as conn:
             cursor = conn.execute(
                 """
                 UPDATE local_alert_rules
@@ -323,7 +363,7 @@ class FilingsAlertsService:
         return self._row_to_dict(row)
 
     def delete_rule(self, rule_id: int) -> bool:
-        with self._connect() as conn:
+        with self._connection() as conn:
             cursor = conn.execute(
                 "DELETE FROM local_alert_rules WHERE id = ?",
                 (int(rule_id),),
@@ -394,12 +434,12 @@ class FilingsAlertsService:
         results: List[Dict[str, Any]] = []
         triggered: List[Dict[str, Any]] = []
 
-        with self._connect() as conn:
+        with self._connection() as conn:
             for rule in rules:
                 ticker = rule["ticker"]
                 rule_type = rule["rule_type"]
                 threshold = _parse_finite_float(rule["threshold"], reject=False)
-                ticker_metrics = normalized_metrics.get(ticker)
+                ticker_metrics = _lookup_ticker_metrics(ticker, normalized_metrics)
 
                 if threshold is None or not isinstance(ticker_metrics, dict):
                     results.append(

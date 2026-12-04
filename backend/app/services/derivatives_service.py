@@ -34,6 +34,10 @@ _IV_MAX = 5.0
 _IV_TOL = 1e-8
 _IV_MAX_ITER = 100
 _EPS = 1e-12
+_MAX_TIME_TO_EXPIRY = 100.0
+_MAX_ABS_RATE = 10.0
+_MAX_EXP_ARG = 700.0
+_SIGMA_SQRT_T_MIN = 1e-15
 
 
 def _norm_cdf(x: float) -> float:
@@ -41,7 +45,31 @@ def _norm_cdf(x: float) -> float:
 
 
 def _norm_pdf(x: float) -> float:
+    if not math.isfinite(x) or abs(x) > 40.0:
+        return 0.0
     return math.exp(-0.5 * x * x) / _SQRT_2PI
+
+
+def _validate_bsm_bounds(
+    time_to_expiry: float,
+    risk_free_rate: float,
+    dividend_yield: float = 0.0,
+) -> None:
+    if time_to_expiry > _MAX_TIME_TO_EXPIRY:
+        raise ValueError(f"time_to_expiry must be <= {_MAX_TIME_TO_EXPIRY:g} years")
+    if abs(risk_free_rate) > _MAX_ABS_RATE:
+        raise ValueError(f"risk_free_rate must be within [-{_MAX_ABS_RATE:g}, {_MAX_ABS_RATE:g}]")
+    if abs(dividend_yield) > _MAX_ABS_RATE:
+        raise ValueError(f"dividend_yield must be within [-{_MAX_ABS_RATE:g}, {_MAX_ABS_RATE:g}]")
+
+
+def _safe_discount_factor(rate: float, time_to_expiry: float, name: str) -> float:
+    arg = -rate * time_to_expiry
+    if not math.isfinite(arg) or arg > _MAX_EXP_ARG:
+        raise ValueError(f"{name} and time_to_expiry cause discount factor overflow")
+    if arg < -_MAX_EXP_ARG:
+        return 0.0
+    return math.exp(arg)
 
 
 def _safe_float(value: Any, default: Optional[float] = None) -> Optional[float]:
@@ -117,6 +145,8 @@ def _bs_price_greeks_python(
     q = dividend_yield
     is_call = option_type == "call"
 
+    _validate_bsm_bounds(T, r, q)
+
     if T <= 0.0:
         intrinsic = max(0.0, S - K) if is_call else max(0.0, K - S)
         if is_call:
@@ -132,10 +162,20 @@ def _bs_price_greeks_python(
             "rho": 0.0,
         }
 
-    df_r = math.exp(-r * T)
-    df_q = math.exp(-q * T)
+    df_r = _safe_discount_factor(r, T, "risk_free_rate")
+    df_q = _safe_discount_factor(q, T, "dividend_yield")
 
-    if sigma <= 0.0:
+    sqrt_t = math.sqrt(T)
+    sigma_sqrt_t = sigma * sqrt_t
+    denom_gamma = S * sigma_sqrt_t
+
+    if (
+        sigma <= 0.0
+        or not math.isfinite(sigma_sqrt_t)
+        or sigma_sqrt_t <= _SIGMA_SQRT_T_MIN
+        or not math.isfinite(denom_gamma)
+        or denom_gamma <= 0.0
+    ):
         fwd_diff = S * df_q - K * df_r
         if is_call:
             price = max(0.0, fwd_diff)
@@ -147,7 +187,7 @@ def _bs_price_greeks_python(
             delta = -df_q if fwd_diff < 0.0 else (-0.5 * df_q if fwd_diff == 0.0 else 0.0)
             rho = (-K * T * df_r / 100.0) if fwd_diff < 0.0 else 0.0
             theta = ((r * K * df_r - q * S * df_q) / 365.0) if fwd_diff < 0.0 else 0.0
-        return {
+        result = {
             "price": price,
             "delta": delta,
             "gamma": 0.0,
@@ -155,9 +195,10 @@ def _bs_price_greeks_python(
             "theta": theta,
             "rho": rho,
         }
+        if not all(math.isfinite(v) for v in result.values()):
+            raise ValueError("Black-Scholes inputs produce non-finite result")
+        return result
 
-    sqrt_t = math.sqrt(T)
-    sigma_sqrt_t = sigma * sqrt_t
     d1 = (math.log(S / K) + (r - q + 0.5 * sigma * sigma) * T) / sigma_sqrt_t
     d2 = d1 - sigma_sqrt_t
 
@@ -186,11 +227,11 @@ def _bs_price_greeks_python(
         )
         rho = -K * T * df_r * n_neg_d2 / 100.0
 
-    gamma = df_q * pdf_d1 / (S * sigma_sqrt_t)
+    gamma = (df_q * pdf_d1 / denom_gamma) if pdf_d1 > 0.0 else 0.0
     vega = S * df_q * pdf_d1 * sqrt_t / 100.0
     theta = theta_annual / 365.0
 
-    return {
+    result = {
         "price": price,
         "delta": delta,
         "gamma": gamma,
@@ -198,6 +239,9 @@ def _bs_price_greeks_python(
         "theta": theta,
         "rho": rho,
     }
+    if not all(math.isfinite(v) for v in result.values()):
+        raise ValueError("Black-Scholes inputs produce non-finite result")
+    return result
 
 
 def _implied_volatility_python(
@@ -210,11 +254,12 @@ def _implied_volatility_python(
     dividend_yield: float = 0.0,
 ) -> Optional[float]:
     """Solve Black-Scholes implied volatility via Newton-Raphson + bisection fallback."""
+    _validate_bsm_bounds(time_to_expiry, risk_free_rate, dividend_yield)
     if time_to_expiry <= 0.0 or market_price <= 0.0:
         return None
 
-    df_r = math.exp(-risk_free_rate * time_to_expiry)
-    df_q = math.exp(-dividend_yield * time_to_expiry)
+    df_r = _safe_discount_factor(risk_free_rate, time_to_expiry, "risk_free_rate")
+    df_q = _safe_discount_factor(dividend_yield, time_to_expiry, "dividend_yield")
     if option_type == "call":
         intrinsic = max(0.0, spot * df_q - strike * df_r)
         upper_bound = spot * df_q
@@ -244,8 +289,11 @@ def _implied_volatility_python(
         return None
 
     # Initial guess via Brenner-Subrahmanyam approximation clamped to bracket
-    guess = math.sqrt(2.0 * math.pi / time_to_expiry) * (market_price / spot)
-    sigma = min(max(guess, 0.05), 2.0)
+    try:
+        guess = math.sqrt(2.0 * math.pi / time_to_expiry) * (market_price / spot)
+    except (OverflowError, ZeroDivisionError, ValueError):
+        guess = 0.5
+    sigma = min(max(guess, 0.05), 2.0) if math.isfinite(guess) else 0.5
 
     for _ in range(_IV_MAX_ITER):
         diff, raw_vega = _f(sigma)
@@ -371,6 +419,9 @@ class DerivativesService:
             raise ValueError("time_to_expiry must be >= 0")
         if sigma < 0.0:
             raise ValueError("volatility must be >= 0")
+        _validate_bsm_bounds(T, r, q)
+        _safe_discount_factor(r, T, "risk_free_rate")
+        _safe_discount_factor(q, T, "dividend_yield")
 
         rust_res = _try_rust_bs_price_greeks(S, K, T, r, sigma, opt, q)
         out = rust_res if rust_res is not None else _bs_price_greeks_python(S, K, T, r, sigma, opt, q)
@@ -413,6 +464,9 @@ class DerivativesService:
 
         if S <= 0.0 or K <= 0.0 or T < 0.0 or mp < 0.0:
             raise ValueError("spot and strike must be > 0; time_to_expiry and market_price must be >= 0")
+        _validate_bsm_bounds(T, r, q)
+        _safe_discount_factor(r, T, "risk_free_rate")
+        _safe_discount_factor(q, T, "dividend_yield")
 
         used_rust, rust_iv = _try_rust_implied_volatility(mp, S, K, T, r, opt, q)
         if used_rust:
@@ -534,7 +588,7 @@ class DerivativesService:
             except ValueError:
                 return 30.0 / 365.0
         days = max(0, (exp_date - ref_date).days)
-        return max(days / 365.0, 1.0 / 365.0) if days > 0 else 0.0
+        return min(_MAX_TIME_TO_EXPIRY, max(days / 365.0, 1.0 / 365.0)) if days > 0 else 0.0
 
     @classmethod
     def enrich_option_chain(
@@ -552,6 +606,7 @@ class DerivativesService:
         """Enrich raw call/put rows with BSM Greeks, IV, PCR (OI & Volume), and Max Pain."""
         clean_sym = _clean_symbol(symbol)
         r = _require_finite("risk_free_rate", risk_free_rate)
+        _validate_bsm_bounds(0.0, r, 0.0)
         spot_val = _safe_float(spot)
         if spot_val is not None and spot_val <= 0.0:
             spot_val = None
@@ -726,6 +781,7 @@ class DerivativesService:
         """Retrieve and enrich option chain via bfinance or LakeClient fallback."""
         clean_sym = _clean_symbol(symbol)
         r = _require_finite("risk_free_rate", risk_free_rate)
+        _validate_bsm_bounds(0.0, r, 0.0)
 
         raw = await asyncio.to_thread(cls._fetch_bfinance_chain_sync, clean_sym, expiry)
         if raw and (raw.get("calls") or raw.get("puts")):

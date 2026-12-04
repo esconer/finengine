@@ -167,7 +167,7 @@ def _parse_non_negative_finite(name: str, raw: Any, default: float = 0.0) -> flo
         raise TradebookImportError(f"{name} is not a valid number: {raw!r}") from exc
     if not math.isfinite(val) or val < 0.0:
         raise TradebookImportError(f"{name} must be a finite number >= 0, got {raw!r}")
-    return val
+    return 0.0 if val == 0.0 else val
 
 
 def _normalize_side(raw: str, *, allow_extended: bool = False) -> str:
@@ -345,14 +345,45 @@ def parse_tradebook_csv(
     if not isinstance(csv_text, str) or not csv_text.strip():
         raise TradebookImportError("CSV content must not be empty")
 
-    reader = csv.DictReader(io.StringIO(csv_text.strip()))
-    if not reader.fieldnames:
+    reader = csv.DictReader(io.StringIO(csv_text.strip()), strict=True)
+    try:
+        fieldnames = reader.fieldnames
+    except csv.Error as exc:
+        fallback_fmt = (
+            broker_format.strip().lower()
+            if broker_format and broker_format.strip()
+            else "unknown"
+        )
+        return {
+            "format": fallback_fmt,
+            "rows": [],
+            "parsed_count": 0,
+            "skipped_duplicates": 0,
+            "skipped_non_executed": 0,
+            "errors": [{"row": 1, "error": f"CSV parse error: {exc}"}],
+        }
+
+    if not fieldnames:
         raise TradebookImportError("CSV header row is missing")
+    if any(h and "\x00" in h for h in fieldnames):
+        fallback_fmt = (
+            broker_format.strip().lower()
+            if broker_format and broker_format.strip()
+            else "unknown"
+        )
+        return {
+            "format": fallback_fmt,
+            "rows": [],
+            "parsed_count": 0,
+            "skipped_duplicates": 0,
+            "skipped_non_executed": 0,
+            "errors": [{"row": 1, "error": "CSV parse error: line contains NUL byte"}],
+        }
 
     detected = (
         broker_format.strip().lower()
         if broker_format and broker_format.strip()
-        else detect_csv_format(reader.fieldnames)
+        else detect_csv_format(fieldnames)
     )
     if detected not in SUPPORTED_BROKER_FORMATS:
         raise TradebookImportError(
@@ -372,7 +403,21 @@ def parse_tradebook_csv(
     skipped_non_executed = 0
     errors: List[Dict[str, Any]] = []
 
-    for row_num, raw_row in enumerate(reader, start=2):
+    row_num = 1
+    while True:
+        row_num += 1
+        try:
+            raw_row = next(reader)
+        except StopIteration:
+            break
+        except csv.Error as exc:
+            errors.append({"row": row_num, "error": f"CSV parse error: {exc}"})
+            break
+
+        if any(v is not None and "\x00" in str(v) for v in raw_row.values()):
+            errors.append({"row": row_num, "error": "CSV parse error: line contains NUL byte"})
+            continue
+
         # Skip completely blank lines
         if not any(v and str(v).strip() for v in raw_row.values()):
             continue

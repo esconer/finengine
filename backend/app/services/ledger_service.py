@@ -894,6 +894,92 @@ _INDIAN_STCG_TAX_RATE = 0.20
 _INDIAN_LTCG_TAX_RATE = 0.125
 
 
+def _simulate_open_lots_as_of(
+    txns: Sequence[PortfolioTransaction],
+    eff_dt: datetime,
+    eff_seq: int = 0,
+) -> List[Dict[str, Any]]:
+    """Simulate FIFO lots in memory up to (eff_dt, eff_seq) matching replay_fifo_for_ticker."""
+    lots: List[Dict[str, Any]] = []
+    for txn in txns:
+        if txn.trade_date > eff_dt or (txn.trade_date == eff_dt and txn.trade_sequence > eff_seq):
+            break
+        ttype = txn.txn_type
+        if ttype in ("BUY", "OPENING_BALANCE"):
+            qty = float(txn.quantity)
+            if qty <= 0.0:
+                continue
+            unit_cost = float(txn.price)
+            unit_cost_net = unit_cost + (float(txn.fees) + float(txn.taxes)) / qty
+            lots.append(
+                {
+                    "acquired_date": txn.trade_date,
+                    "remaining_quantity": qty,
+                    "unit_cost": unit_cost,
+                    "unit_cost_net": unit_cost_net,
+                    "currency": txn.currency,
+                }
+            )
+        elif ttype == "SPLIT":
+            if txn.source == "corporate_action_demerger" and txn.notes:
+                try:
+                    meta = json.loads(txn.notes)
+                except (TypeError, ValueError):
+                    meta = {}
+                cost_factor = float(meta.get("parent_cost_factor", 1.0))
+                if math.isfinite(cost_factor) and 0.0 < cost_factor <= 1.0:
+                    for lot in lots:
+                        if lot["remaining_quantity"] > _QTY_EPS:
+                            lot["unit_cost"] *= cost_factor
+                            lot["unit_cost_net"] *= cost_factor
+                continue
+            ratio = txn.split_ratio
+            if ratio is not None and ratio > 0.0:
+                for lot in lots:
+                    if lot["remaining_quantity"] > _QTY_EPS:
+                        lot["remaining_quantity"] *= float(ratio)
+                        lot["unit_cost"] /= float(ratio)
+                        lot["unit_cost_net"] /= float(ratio)
+        elif ttype == "BONUS":
+            open_lots = [lot for lot in lots if lot["remaining_quantity"] > _QTY_EPS]
+            if txn.split_ratio is not None and txn.split_ratio > 0.0:
+                mult = float(txn.split_ratio)
+                for lot in open_lots:
+                    lot["remaining_quantity"] *= mult
+                    lot["unit_cost"] /= mult
+                    lot["unit_cost_net"] /= mult
+            elif txn.quantity > 0.0:
+                total_open = sum(lot["remaining_quantity"] for lot in open_lots)
+                if total_open > _QTY_EPS:
+                    mult = (total_open + float(txn.quantity)) / total_open
+                    for lot in open_lots:
+                        lot["remaining_quantity"] *= mult
+                        lot["unit_cost"] /= mult
+                        lot["unit_cost_net"] /= mult
+                else:
+                    lots.append(
+                        {
+                            "acquired_date": txn.trade_date,
+                            "remaining_quantity": float(txn.quantity),
+                            "unit_cost": 0.0,
+                            "unit_cost_net": 0.0,
+                            "currency": txn.currency,
+                        }
+                    )
+        elif ttype == "SELL":
+            rem_to_sell = float(txn.quantity)
+            for lot in lots:
+                if rem_to_sell <= _QTY_EPS:
+                    break
+                if lot["remaining_quantity"] <= _QTY_EPS:
+                    continue
+                taken = min(lot["remaining_quantity"], rem_to_sell)
+                new_rem = lot["remaining_quantity"] - taken
+                lot["remaining_quantity"] = 0.0 if new_rem <= _QTY_EPS else new_rem
+                rem_to_sell -= taken
+    return [lot for lot in lots if lot["remaining_quantity"] > _QTY_EPS]
+
+
 def _indian_fy_for_date(dt: date) -> str:
     """Return normalized Indian Financial Year label (Apr 1 - Mar 31), e.g. 'FY2024-25'."""
     start_year = dt.year if dt.month >= 4 else dt.year - 1
@@ -991,32 +1077,44 @@ async def apply_corporate_action(
     alloc_frac = alloc_pct / 100.0
     parent_cost_factor = 1.0 - alloc_frac
 
-    # Inspect open parent lots as of effective_date
-    parent_lots_res = await db.execute(
-        select(TaxLot)
-        .where(
-            TaxLot.ticker == canonical,
-            TaxLot.remaining_quantity > _QTY_EPS,
-            TaxLot.acquired_date <= eff_dt,
+    # Reconstruct exact open parent lots as of effective_date via in-memory FIFO replay
+    # so post-effective_date sells/splits/bonuses do not distort demerger entitlements.
+    parent_txns_res = await db.execute(
+        select(PortfolioTransaction)
+        .where(PortfolioTransaction.ticker == canonical)
+        .order_by(
+            PortfolioTransaction.trade_date.asc(),
+            PortfolioTransaction.trade_sequence.asc(),
+            PortfolioTransaction.id.asc(),
         )
-        .order_by(TaxLot.acquired_date.asc(), TaxLot.id.asc())
     )
-    open_parent_lots = parent_lots_res.scalars().all()
+    open_parent_lots = _simulate_open_lots_as_of(
+        parent_txns_res.scalars().all(),
+        eff_dt,
+        eff_seq=0,
+    )
     if not open_parent_lots:
         raise LedgerValidationError(
             f"No open tax lots found for {canonical} on or before {eff_dt.date().isoformat()}"
         )
 
-    parent_meta = json.dumps(
-        {
-            "action": "DEMERGER",
-            "demerged_ticker": demerged_canonical,
-            "ratio": ratio_val,
-            "cost_allocation_pct": alloc_pct,
-            "parent_cost_factor": parent_cost_factor,
-        },
-        separators=(",", ":"),
-    )[:250]
+    parent_meta_obj = {
+        "action": "DEMERGER",
+        "demerged_ticker": demerged_canonical,
+        "ratio": ratio_val,
+        "cost_allocation_pct": alloc_pct,
+        "parent_cost_factor": parent_cost_factor,
+    }
+    parent_meta = json.dumps(parent_meta_obj, separators=(",", ":"))
+    if len(parent_meta) > 250:
+        parent_meta = json.dumps(
+            {
+                "action": "DEMERGER",
+                "demerged_ticker": demerged_canonical,
+                "parent_cost_factor": parent_cost_factor,
+            },
+            separators=(",", ":"),
+        )
 
     parent_txn = PortfolioTransaction(
         ticker=canonical,
@@ -1027,7 +1125,7 @@ async def apply_corporate_action(
         price=0.0,
         fees=0.0,
         taxes=0.0,
-        currency=open_parent_lots[0].currency,
+        currency=open_parent_lots[0]["currency"],
         split_ratio=1.0,
         source="corporate_action_demerger",
         notes=parent_meta,
@@ -1035,23 +1133,29 @@ async def apply_corporate_action(
 
     demerged_txns: List[PortfolioTransaction] = []
     for idx, p_lot in enumerate(open_parent_lots):
-        parent_qty = float(p_lot.remaining_quantity)
+        parent_qty = float(p_lot["remaining_quantity"])
+        orig_unit_cost = float(p_lot["unit_cost"])
+        orig_unit_cost_net = float(p_lot["unit_cost_net"])
         demerged_qty = parent_qty * ratio_val
-        demerged_unit_cost = (float(p_lot.unit_cost) * alloc_frac) / ratio_val
-        per_share_fee = max(0.0, float(p_lot.unit_cost_net) - float(p_lot.unit_cost))
-        demerged_total_fees = per_share_fee * alloc_frac * parent_qty
+
+        # Derive demerged cost as the exact complement of retained parent cost to prevent rounding drift
+        retained_unit_cost = orig_unit_cost * parent_cost_factor
+        retained_unit_cost_net = orig_unit_cost_net * parent_cost_factor
+        demerged_unit_cost = (orig_unit_cost - retained_unit_cost) / ratio_val
+        transferred_total_net = (orig_unit_cost_net - retained_unit_cost_net) * parent_qty
+        demerged_total_fees = max(0.0, transferred_total_net - demerged_qty * demerged_unit_cost)
 
         demerged_txns.append(
             PortfolioTransaction(
                 ticker=demerged_canonical,
                 txn_type="OPENING_BALANCE",
-                trade_date=p_lot.acquired_date,
+                trade_date=p_lot["acquired_date"],
                 trade_sequence=idx,
                 quantity=demerged_qty,
                 price=demerged_unit_cost,
                 fees=demerged_total_fees,
                 taxes=0.0,
-                currency=p_lot.currency,
+                currency=p_lot["currency"],
                 source="corporate_action_demerger",
                 notes=f"DEMERGER from {canonical} eff={eff_dt.date().isoformat()} alloc={alloc_pct:g}%",
             )
