@@ -26,7 +26,7 @@ export interface ParsedCommand {
   normalized: string;
   route: string;
   label: string;
-  category: 'EQUITY' | 'DERIVATIVES' | 'MACRO' | 'FUNDS' | 'PORTFOLIO' | 'ANALYTICS';
+  category: 'EQUITY' | 'DERIVATIVES' | 'MACRO' | 'FUNDS' | 'PORTFOLIO' | 'ANALYTICS' | 'NEWS';
 }
 
 interface CommandPreset {
@@ -136,6 +136,34 @@ const BUILTIN_PRESETS: readonly CommandPreset[] = [
     route: '/dashboard/screener-studio',
     category: 'ANALYTICS',
   },
+  {
+    command: 'NEWS',
+    label: 'Corporate Filings & Bulk/Block Deals Wire',
+    description: 'Exchange filings, bulk/block deals, local alert rules & lake sync',
+    route: '/dashboard/alerts',
+    category: 'NEWS',
+  },
+  {
+    command: 'ALERTS',
+    label: 'Local Alert Rules Manager',
+    description: 'Price, drawdown & promoter pledge threshold alerts',
+    route: '/dashboard/alerts',
+    category: 'NEWS',
+  },
+  {
+    command: 'RELIANCE NEWS',
+    label: 'RELIANCE Filings & Bulk/Block Deals',
+    description: 'Ticker-filtered corporate filings and deals wire',
+    route: '/dashboard/alerts?ticker=RELIANCE',
+    category: 'NEWS',
+  },
+  {
+    command: 'LAKE',
+    label: 'Local Data Lake Freshness & Sync',
+    description: 'Inspect lake readiness, last refresh status & trigger sync',
+    route: '/dashboard/alerts',
+    category: 'NEWS',
+  },
 ];
 
 const STANDALONE_ROUTES: Record<
@@ -164,6 +192,10 @@ const STANDALONE_ROUTES: Record<
   OPTIMIZE: { route: '/dashboard/optimize', label: 'Portfolio Optimizer', category: 'ANALYTICS' },
   FLOWS: { route: '/dashboard/india-flows', label: 'India Microstructure & Flows', category: 'ANALYTICS' },
   STRESS: { route: '/dashboard/stress-testing', label: 'Stress Testing', category: 'ANALYTICS' },
+  NEWS: { route: '/dashboard/alerts', label: 'Filings, Deals & Alerts Wire', category: 'NEWS' },
+  ALERTS: { route: '/dashboard/alerts', label: 'Local Alert Rules Manager', category: 'NEWS' },
+  FILINGS: { route: '/dashboard/alerts', label: 'Corporate Filings & Deals Wire', category: 'NEWS' },
+  LAKE: { route: '/dashboard/alerts', label: 'Local Data Lake Freshness & Sync', category: 'NEWS' },
   SETTINGS: { route: '/dashboard/settings', label: 'Terminal Settings', category: 'PORTFOLIO' },
 };
 
@@ -252,6 +284,16 @@ export function parseBloombergCommand(rawInput: string): ParsedCommand | null {
     };
   }
 
+  if (fn === 'NEWS' || fn === 'FILINGS' || fn === 'ALERTS') {
+    return {
+      raw: trimmed,
+      normalized: `${ticker} ${fn}`,
+      route: `/dashboard/alerts?ticker=${encodedTicker}`,
+      label: `${ticker} — Filings & Alerts Wire`,
+      category: 'NEWS',
+    };
+  }
+
   return null;
 }
 
@@ -311,6 +353,7 @@ const CATEGORY_BADGE_STYLES: Record<ParsedCommand['category'], string> = {
   FUNDS: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   PORTFOLIO: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
   ANALYTICS: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
+  NEWS: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
 };
 
 export function CommandBar() {
@@ -579,6 +622,7 @@ export function CommandBar() {
               <strong className="text-amber-400">OMON</strong> Options
             </span>
             <span>
+              <strong className="text-amber-400">NEWS</strong> /{' '}
               <strong className="text-amber-400">MACRO</strong> /{' '}
               <strong className="text-amber-400">AUM</strong> /{' '}
               <strong className="text-amber-400">LEDGER</strong>

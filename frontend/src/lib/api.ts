@@ -992,6 +992,29 @@ export const screenerApi = {
   },
 };
 
+// Local Data Lake Status & Refresh Wire Shapes
+export interface LakeStatusResponse {
+  lake_ready: boolean;
+  last_run_at: string | null;
+  last_status: string | null;
+  interval_minutes: number | null;
+  datasets?: Record<string, unknown> | string[] | null;
+  scheduler_running?: boolean | null;
+  next_run_at?: string | null;
+  error?: string | null;
+  message?: string | null;
+}
+
+export interface LakeRefreshResponse {
+  status?: string | null;
+  triggered?: boolean;
+  started?: boolean;
+  datasets?: string[];
+  last_run_at?: string | null;
+  last_status?: string | null;
+  message?: string | null;
+}
+
 // Data Lake Health & Sync API
 export const lakeApi = {
   async getHealth(): Promise<LakeHealthResponse> {
@@ -1001,6 +1024,19 @@ export const lakeApi = {
 
   async sync(data?: LakeSyncRequest): Promise<LakeSyncResponse> {
     const response = await apiClient.post('/data/sync', data ?? {}, {
+      timeout: 300000,
+    });
+    return response.data;
+  },
+
+  async getStatus(): Promise<LakeStatusResponse> {
+    const response = await apiClient.get('/system/lake/status');
+    return response.data;
+  },
+
+  async triggerRefresh(datasets?: string[]): Promise<LakeRefreshResponse> {
+    const payload = datasets && datasets.length > 0 ? { datasets } : {};
+    const response = await apiClient.post('/system/lake/refresh', payload, {
       timeout: 300000,
     });
     return response.data;
@@ -1273,6 +1309,189 @@ export const ledgerApi = {
       return response.data;
     }
     const response = await apiClient.post(url, payload);
+    return response.data;
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Corporate Filings, Bulk/Block Deals & Local Alert Rules Wire Shapes
+// ---------------------------------------------------------------------------
+
+export interface CorporateFiling {
+  id?: string | number | null;
+  date?: string | null;
+  filing_date?: string | null;
+  published_at?: string | null;
+  ticker?: string | null;
+  symbol?: string | null;
+  company_name?: string | null;
+  headline?: string | null;
+  subject?: string | null;
+  title?: string | null;
+  category?: string | null;
+  source?: string | null;
+  url?: string | null;
+  source_url?: string | null;
+  attachment_url?: string | null;
+  exchange?: string | null;
+}
+
+export interface FilingsResponse {
+  filings?: CorporateFiling[];
+  items?: CorporateFiling[];
+  data?: CorporateFiling[];
+  count?: number;
+  ticker?: string | null;
+  as_of?: string | null;
+  data_status?: string;
+  message?: string | null;
+}
+
+export interface BulkBlockDeal {
+  id?: string | number | null;
+  date?: string | null;
+  deal_date?: string | null;
+  trade_date?: string | null;
+  symbol?: string | null;
+  ticker?: string | null;
+  client?: string | null;
+  client_name?: string | null;
+  side?: string | null;
+  buy_sell?: string | null;
+  transaction_type?: string | null;
+  deal_type?: string | null;
+  qty?: number | null;
+  quantity?: number | null;
+  price?: number | null;
+  trade_price?: number | null;
+  value?: number | null;
+  exchange?: string | null;
+}
+
+export interface BulkBlockDealsResponse {
+  deals?: BulkBlockDeal[];
+  items?: BulkBlockDeal[];
+  data?: BulkBlockDeal[];
+  count?: number;
+  ticker?: string | null;
+  as_of?: string | null;
+  data_status?: string;
+  message?: string | null;
+}
+
+export type AlertRuleType =
+  | 'price_above'
+  | 'price_below'
+  | 'drawdown_pct'
+  | 'promoter_pledge_gt';
+
+export interface AlertRule {
+  id: number | string;
+  ticker: string;
+  rule_type: AlertRuleType;
+  threshold: number;
+  label?: string | null;
+  enabled: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_triggered_at?: string | null;
+}
+
+export interface AlertRuleCreatePayload {
+  ticker: string;
+  rule_type: AlertRuleType;
+  threshold: number;
+  label?: string;
+  enabled?: boolean;
+}
+
+export interface AlertRulesListResponse {
+  rules?: AlertRule[];
+  items?: AlertRule[];
+  count?: number;
+}
+
+export interface TriggeredAlert {
+  rule_id?: number | string | null;
+  id?: number | string | null;
+  ticker: string;
+  rule_type: AlertRuleType | string;
+  threshold: number | null;
+  current_value?: number | null;
+  observed_value?: number | null;
+  label?: string | null;
+  message?: string | null;
+  triggered_at?: string | null;
+  severity?: string | null;
+}
+
+export interface AlertEvaluationResponse {
+  evaluated_count?: number;
+  evaluated?: number;
+  triggered_count?: number;
+  triggered?: TriggeredAlert[];
+  alerts?: TriggeredAlert[];
+  evaluated_at?: string | null;
+  message?: string | null;
+}
+
+// Corporate Filings & Bulk/Block Deals API
+export const filingsApi = {
+  async getFilings(
+    ticker?: string,
+    limit?: number
+  ): Promise<FilingsResponse | CorporateFiling[]> {
+    const params: Record<string, string | number> = {};
+    if (ticker && ticker.trim()) params.ticker = ticker.trim().toUpperCase();
+    if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) params.limit = limit;
+    const response = await apiClient.get('/filings', {
+      params: Object.keys(params).length > 0 ? params : undefined,
+    });
+    return response.data;
+  },
+
+  async getBulkBlockDeals(
+    ticker?: string,
+    limit?: number
+  ): Promise<BulkBlockDealsResponse | BulkBlockDeal[]> {
+    const params: Record<string, string | number> = {};
+    if (ticker && ticker.trim()) params.ticker = ticker.trim().toUpperCase();
+    if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) params.limit = limit;
+    const response = await apiClient.get('/filings/deals', {
+      params: Object.keys(params).length > 0 ? params : undefined,
+    });
+    return response.data;
+  },
+};
+
+// Local Alert Rules API
+export const alertsApi = {
+  async listRules(): Promise<AlertRulesListResponse | AlertRule[]> {
+    const response = await apiClient.get('/alerts');
+    return response.data;
+  },
+
+  async createRule(payload: AlertRuleCreatePayload): Promise<AlertRule> {
+    const response = await apiClient.post('/alerts', payload);
+    return response.data;
+  },
+
+  async toggleRule(id: number | string, enabled: boolean): Promise<AlertRule> {
+    const response = await apiClient.patch(`/alerts/${encodeURIComponent(String(id))}`, {
+      enabled,
+    });
+    return response.data;
+  },
+
+  async deleteRule(
+    id: number | string
+  ): Promise<{ success?: boolean; deleted_id?: number | string; message?: string }> {
+    const response = await apiClient.delete(`/alerts/${encodeURIComponent(String(id))}`);
+    return response.data;
+  },
+
+  async evaluateRules(): Promise<AlertEvaluationResponse> {
+    const response = await apiClient.post('/alerts/evaluate');
     return response.data;
   },
 };

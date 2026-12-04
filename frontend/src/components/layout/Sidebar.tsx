@@ -32,6 +32,7 @@ import {
     Receipt,
     Globe,
     Terminal,
+    Bell,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -217,6 +218,15 @@ export const navigation: NavigationItem[] = [
         title: 'Portfolio Ledger & Tax Lots',
         subtitle: 'Transaction blotter, FIFO tax lots, realized STCG/LTCG gains, and portfolio XIRR',
         mnemonic: 'LEDGER'
+    },
+    {
+        name: 'Filings & Alerts',
+        href: '/dashboard/alerts',
+        icon: Bell,
+        description: 'Corporate filings, bulk/block deals, alert rules & lake sync',
+        title: 'Filings, Alerts & Lake Sync',
+        subtitle: 'Corporate filings wire, bulk/block deals, local alert rules, and data lake freshness',
+        mnemonic: 'NEWS'
     },
     {
         name: 'Portfolio Management',
