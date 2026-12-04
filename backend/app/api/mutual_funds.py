@@ -1,8 +1,9 @@
-"""Mutual Funds API router backed by bfinance v3 LakeClient (AMFI NAVs & scheme metadata)."""
+"""Mutual Funds API router backed by bfinance v3 LakeClient (AMFI NAVs, AUM & scheme metadata)."""
 
 from __future__ import annotations
 
-from typing import Optional
+from datetime import date
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -33,6 +34,38 @@ async def search_mutual_funds(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Mutual fund search failed")
+        raise HTTPException(status_code=500, detail="Internal server error") from exc
+
+
+@router.get("/aum")
+async def get_mutual_fund_aum(
+    start: Optional[date] = Query(default=None, description="Inclusive start date (YYYY-MM-DD)"),
+    end: Optional[date] = Query(default=None, description="Inclusive end date (YYYY-MM-DD)"),
+    category: Optional[str] = Query(default=None, max_length=120, description="Optional AMFI category filter"),
+) -> Dict[str, Any]:
+    """Return monthly AMFI mutual fund AUM & net flows from bfinance v3."""
+    if start is not None and end is not None and start > end:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid date range: 'start' must be on or before 'end'",
+        )
+    try:
+        cleaned_cat = category.strip() if isinstance(category, str) and category.strip() else None
+        records = await MarketDataGateway.get_amfi_monthly_aum(
+            start=start,
+            end=end,
+            category=cleaned_cat,
+        )
+        return {
+            "count": len(records),
+            "records": records,
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Mutual fund AUM request failed: %s", type(exc).__name__)
         raise HTTPException(status_code=500, detail="Internal server error") from exc
 
 

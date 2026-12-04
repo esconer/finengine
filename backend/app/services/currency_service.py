@@ -9,8 +9,8 @@ provenance and age, and it is not written to the live-rate cache.
 
 import asyncio
 import math
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Optional, Union
 
 from app.services.cache_service import (
     CacheService,
@@ -25,7 +25,33 @@ logger = setup_logger(__name__)
 
 # Served (never cached as live) when the live FX vendor is unreachable.
 FALLBACK_USD_INR = 83.0
-SUPPORTED_CURRENCIES = ("INR", "USD")
+FALLBACK_RATES_TO_INR: Dict[str, float] = {
+    "USD": FALLBACK_USD_INR,
+    "EUR": 90.0,
+    "GBP": 105.0,
+    "JPY": 0.55,
+}
+SUPPORTED_CURRENCIES = ("INR", "USD", "EUR", "GBP", "JPY")
+
+_BF_FX_COLUMN_MAP: Dict[str, str] = {
+    "USD": "USDINR",
+    "EUR": "EURINR",
+    "GBP": "GBPINR",
+    "JPY": "JPYINR",
+}
+_YF_FX_TICKER_MAP: Dict[str, str] = {
+    "USD": "USDINR=X",
+    "EUR": "EURINR=X",
+    "GBP": "GBPINR=X",
+    "JPY": "JPYINR=X",
+}
+_CURRENCY_SYMBOLS: Dict[str, str] = {
+    "INR": "₹",
+    "USD": "$",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+}
 
 #: Whether a DATED rate can be resolved for an arbitrary historical date.
 #: It cannot, and the reason is structural rather than a missing feed: this
@@ -152,6 +178,7 @@ class CurrencyConversionService:
         self._rate_metadata: Dict[str, Dict[str, Any]] = {}
         self._last_rate_metadata: Optional[Dict[str, Any]] = None
         self._last_rate_value: Optional[float] = None
+        self._last_fetch_source: Optional[str] = None
         self._last_updated: Optional[datetime] = None
         self._cache_duration = timedelta(minutes=30)
         self._refresh_lock = asyncio.Lock()
@@ -181,6 +208,8 @@ class CurrencyConversionService:
         """
         source = self._currency(from_currency)
         target = self._currency(to_currency)
+        if source != target and "INR" not in {source, target}:
+            raise ValueError(f"No exchange rate configured for {source} to {target}")
         if source == target:
             return FXRate(1.0, provenance="identity", source="identity")
 
@@ -209,11 +238,17 @@ class CurrencyConversionService:
                 )
 
             generation = get_cache_generation()
+            self._last_fetch_source = None
             rate_value, is_fallback = await self._fetch_exchange_rate(source, target)
+            resolved_source = (
+                "fallback_constant"
+                if is_fallback
+                else (self._last_fetch_source or "yfinance")
+            )
             rate = FXRate(
                 float(rate_value),
                 provenance="fallback" if is_fallback else "live",
-                source="fallback_constant" if is_fallback else "yfinance",
+                source=resolved_source,
             )
             self._last_rate_value = float(rate)
             if not cache_generation_is_current(generation):
@@ -226,12 +261,12 @@ class CurrencyConversionService:
                     self._exchange_rates[inverse_key] = inverse
                     self._rate_metadata[inverse_key] = {
                         "provenance": "live",
-                        "source": "yfinance",
+                        "source": resolved_source,
                         "fetched_at": rate.fetched_at,
                     }
                 self._rate_metadata[cache_key] = {
                     "provenance": "live",
-                    "source": "yfinance",
+                    "source": resolved_source,
                     "fetched_at": rate.fetched_at,
                 }
                 self._last_rate_metadata = self._rate_metadata[cache_key]
@@ -297,7 +332,8 @@ class CurrencyConversionService:
             if amount >= 100000:
                 return f"₹{amount/100000:.2f} L"
             return f"₹{amount:,.2f}"
-        return f"${amount:,.2f}"
+        symbol = _CURRENCY_SYMBOLS.get(code, "$")
+        return f"{symbol}{amount:,.2f}"
 
     def format_currency_indian(self, amount: float, currency: str = 'INR') -> str:
         if self._currency(currency) == 'INR' and 1000 <= amount < 100000:
@@ -306,7 +342,7 @@ class CurrencyConversionService:
 
     def get_currency_symbol(self, currency: str) -> str:
         code = self._currency(currency)
-        return '₹' if code == 'INR' else '$'
+        return _CURRENCY_SYMBOLS.get(code, '$')
 
     def get_historical_rate_status(
         self,
@@ -329,6 +365,8 @@ class CurrencyConversionService:
         """
         source = self._currency(from_currency)
         target = self._currency(to_currency)
+        if source != target and "INR" not in {source, target}:
+            raise ValueError(f"No exchange rate configured for {source} to {target}")
         if source == target:
             # Identity holds at every instant, so it is the one case where a
             # dated answer genuinely exists without any series.
@@ -385,17 +423,145 @@ class CurrencyConversionService:
         age = datetime.now(timezone.utc) - self._last_updated
         return age < self._cache_duration
 
-    async def _fetch_exchange_rate(self, from_currency: str, to_currency: str) -> tuple[float, bool]:
-        """Fetch USDINR=X, or return the marked emergency fallback."""
+    @staticmethod
+    def _extract_bf_fx_point(
+        df: Any, foreign_currency: str
+    ) -> Optional[tuple[float, Optional[datetime]]]:
+        """Extract the latest finite positive INR rate and observation timestamp from a bf.fx_rates() frame."""
+        if df is None or getattr(df, "empty", True):
+            return None
+        col = _BF_FX_COLUMN_MAP.get(foreign_currency)
+        if not col:
+            return None
+        matched_col = next(
+            (c for c in df.columns if str(c).upper() == col),
+            None,
+        )
+        if matched_col is None:
+            return None
+        series = pd_numeric(df[matched_col])
+        if series.empty:
+            return None
+        # Filter to strictly finite positive values
+        for idx in reversed(series.index.tolist()):
+            val = float(series.loc[idx])
+            if math.isfinite(val) and val > 0.0:
+                obs_dt: Optional[datetime] = None
+                try:
+                    import pandas as pd
+
+                    if isinstance(idx, (pd.Timestamp, datetime, date)):
+                        ts = pd.Timestamp(idx)
+                        if pd.notna(ts):
+                            obs_dt = ts.to_pydatetime().replace(tzinfo=timezone.utc)
+                    elif "Date" in df.columns:
+                        ts = pd.to_datetime(df.loc[idx, "Date"], errors="coerce")
+                        if pd.notna(ts):
+                            obs_dt = pd.Timestamp(ts).to_pydatetime().replace(tzinfo=timezone.utc)
+                except Exception:
+                    obs_dt = None
+                return val, obs_dt
+        return None
+
+    async def get_historical_exchange_rate(
+        self,
+        from_currency: str,
+        to_currency: str,
+        as_of: Union[str, date, datetime],
+    ) -> Optional[FXRate]:
+        """Look up a dated INR FX rate on or before ``as_of`` via bfinance v3 ``bf.fx_rates()``.
+
+        Returns ``None`` if no dated observation exists on or before ``as_of`` (never
+        substitutes today's spot rate or an emergency fallback constant).
+        """
         source = self._currency(from_currency)
         target = self._currency(to_currency)
-        if {source, target} != {"USD", "INR"}:
+        if source == target:
+            return FXRate(1.0, provenance="identity", source="identity")
+        if "INR" not in {source, target}:
             raise ValueError(f"No exchange rate configured for {source} to {target}")
 
-        def _get_live_rate() -> Optional[float]:
+        if isinstance(as_of, datetime):
+            target_date = as_of.date()
+        elif isinstance(as_of, date):
+            target_date = as_of
+        elif isinstance(as_of, str):
+            try:
+                target_date = date.fromisoformat(as_of.strip()[:10])
+            except ValueError as exc:
+                raise ValueError(f"Invalid as_of date: {as_of!r}") from exc
+        else:
+            raise ValueError(f"Invalid as_of date: {as_of!r}")
+
+        foreign = source if target == "INR" else target
+        lookback_start = target_date - timedelta(days=10)
+
+        def _fetch_hist() -> Optional[tuple[float, Optional[datetime]]]:
+            try:
+                import bfinance as bf
+
+                df = bf.fx_rates(start=lookback_start, end=target_date)
+                return self._extract_bf_fx_point(df, foreign)
+            except Exception as exc:
+                logger.warning("Historical bf.fx_rates lookup failed: %s", type(exc).__name__)
+                return None
+
+        point = await asyncio.to_thread(_fetch_hist)
+        if point is None:
+            return None
+        fx_to_inr, obs_dt = point
+        rate_val = fx_to_inr if source == foreign else 1.0 / fx_to_inr
+        if not math.isfinite(rate_val) or rate_val <= 0.0:
+            return None
+        return FXRate(
+            rate_val,
+            provenance="historical",
+            source="bfinance_fx_rates",
+            fetched_at=obs_dt or datetime(target_date.year, target_date.month, target_date.day, tzinfo=timezone.utc),
+        )
+
+    async def _fetch_exchange_rate(self, from_currency: str, to_currency: str) -> tuple[float, bool]:
+        """Fetch INR FX rate via bfinance v3 primary -> yfinance secondary -> emergency fallback."""
+        source = self._currency(from_currency)
+        target = self._currency(to_currency)
+        if "INR" not in {source, target} or source == target:
+            raise ValueError(f"No exchange rate configured for {source} to {target}")
+
+        foreign = source if target == "INR" else target
+        yf_symbol = _YF_FX_TICKER_MAP[foreign]
+
+        def _get_bf_fx_rate() -> Optional[float]:
+            try:
+                import bfinance as bf
+
+                recent_start = date.today() - timedelta(days=30)
+                df = bf.fx_rates(start=recent_start)
+                point = self._extract_bf_fx_point(df, foreign)
+                if point is None:
+                    df_all = bf.fx_rates()
+                    point = self._extract_bf_fx_point(df_all, foreign)
+                if point is not None:
+                    return point[0]
+            except Exception as exc:
+                logger.warning("bf.fx_rates %sINR fetch failed: %s", foreign, type(exc).__name__)
+            return None
+
+        try:
+            bf_rate = await asyncio.to_thread(_get_bf_fx_rate)
+        except Exception as exc:
+            logger.warning("Async bf.fx_rates %sINR fetch failed: %s", foreign, type(exc).__name__)
+            bf_rate = None
+
+        if bf_rate is not None and bf_rate > 0.0 and math.isfinite(bf_rate):
+            self._last_fetch_source = "bfinance_fx_rates"
+            rate = bf_rate if source == foreign else 1.0 / bf_rate
+            return rate, False
+
+        def _get_yf_rate() -> Optional[float]:
             try:
                 import yfinance as yf
-                ticker = yf.Ticker("USDINR=X")
+
+                ticker = yf.Ticker(yf_symbol)
                 fast_info = getattr(ticker, "fast_info", None)
                 if fast_info:
                     price = getattr(fast_info, "last_price", None) or getattr(
@@ -410,19 +576,23 @@ class CurrencyConversionService:
                         return float(closes.iloc[-1])
             except Exception as exc:
                 # Never log the upstream text: it can contain a request URL/query.
-                logger.warning("Live USDINR=X fetch failed: %s", type(exc).__name__)
+                logger.warning("Live %s fetch failed: %s", yf_symbol, type(exc).__name__)
             return None
 
         try:
-            live_usd_inr = await asyncio.to_thread(_get_live_rate)
+            live_to_inr = await asyncio.to_thread(_get_yf_rate)
         except Exception as exc:
-            logger.warning("Async USDINR=X fetch failed: %s", type(exc).__name__)
-            live_usd_inr = None
+            logger.warning("Async %s fetch failed: %s", yf_symbol, type(exc).__name__)
+            live_to_inr = None
 
-        if live_usd_inr is not None and live_usd_inr > 0 and math.isfinite(live_usd_inr):
-            rate = live_usd_inr if source == "USD" else 1.0 / live_usd_inr
+        if live_to_inr is not None and live_to_inr > 0.0 and math.isfinite(live_to_inr):
+            self._last_fetch_source = "yfinance"
+            rate = live_to_inr if source == foreign else 1.0 / live_to_inr
             return rate, False
-        fallback = FALLBACK_USD_INR if source == "USD" else 1.0 / FALLBACK_USD_INR
+
+        self._last_fetch_source = "fallback_constant"
+        base_fallback = FALLBACK_RATES_TO_INR[foreign]
+        fallback = base_fallback if source == foreign else 1.0 / base_fallback
         return fallback, True
 
 

@@ -16,8 +16,8 @@ import logging
 import math
 import time
 from collections import OrderedDict
-from datetime import date, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from app.services.cache_service import (
     cache_generation_is_current,
@@ -47,6 +47,91 @@ def _safe_str(val: Any) -> Optional[str]:
         return None
     s = str(val).strip()
     return s if s and s.upper() not in ("NAN", "NONE", "NAT") else None
+
+
+def _lake_is_ready(lake: Any) -> bool:
+    """Return True when LakeClient is ready for local or remote reads."""
+    is_ready_fn = getattr(lake, "is_ready", None)
+    if callable(is_ready_fn):
+        return bool(is_ready_fn())
+    return bool(getattr(lake, "has_local", False) or getattr(lake, "lake_url", None))
+
+
+def _safe_date_str(val: Any) -> Optional[str]:
+    if val is None:
+        return None
+    if isinstance(val, (pd.Timestamp, datetime, date)):
+        try:
+            ts = pd.Timestamp(val)
+            if pd.isna(ts):
+                return None
+            return ts.strftime("%Y-%m-%d")
+        except Exception:
+            return None
+    s = _safe_str(val)
+    if not s:
+        return None
+    try:
+        ts = pd.to_datetime(s, errors="coerce")
+        if pd.notna(ts):
+            return pd.Timestamp(ts).strftime("%Y-%m-%d")
+    except Exception:
+        pass
+    return s
+
+
+def _scrub_json_scalar(val: Any) -> Any:
+    """Scrub pandas/numpy scalars, NaN/Inf, and timestamps to JSON-safe Python values."""
+    if val is None:
+        return None
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, np.bool_):
+        return bool(val)
+    if isinstance(val, (int, np.integer)):
+        return int(val)
+    if isinstance(val, (float, np.floating)):
+        f = float(val)
+        return f if math.isfinite(f) else None
+    if isinstance(val, (pd.Timestamp, datetime, date)):
+        return _safe_date_str(val)
+    try:
+        if pd.isna(val):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(val, str):
+        return _safe_str(val)
+    return val
+
+
+def _extract_dated_rows(df: Optional[pd.DataFrame]) -> List[Dict[str, Any]]:
+    """Normalize a DataFrame (with DatetimeIndex or Date column) into a list of raw row dicts."""
+    if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+        return []
+    work = df.copy()
+    has_date_col = any(str(c).lower() in ("date", "tradedate", "month", "reportdate", "asofdate") for c in work.columns)
+    if isinstance(work.index, pd.DatetimeIndex) or (
+        not has_date_col and work.index.name is not None and work.index.name not in work.columns
+    ):
+        idx_name = work.index.name or "Date"
+        work = work.reset_index()
+        if "index" in work.columns and idx_name == "Date" and "Date" not in work.columns:
+            work = work.rename(columns={"index": "Date"})
+    return work.to_dict("records")
+
+
+def _row_get_ci(row: Dict[str, Any], *candidates: str) -> Any:
+    """Case-insensitive lookup across candidate column names."""
+    for key in candidates:
+        if key in row:
+            return row[key]
+    lowered = {str(k).lower(): v for k, v in row.items()}
+    for key in candidates:
+        lk = key.lower()
+        if lk in lowered:
+            return lowered[lk]
+    return None
 
 
 def _compute_max_pain(option_chain: List[Dict[str, Any]]) -> Optional[float]:
@@ -267,7 +352,7 @@ class MarketDataGateway:
         end: Optional[date] = None,
     ) -> pd.DataFrame:
         lake = cls._lake()
-        if not lake.has_local:
+        if not _lake_is_ready(lake):
             return pd.DataFrame()
         return await asyncio.to_thread(lake.index_history, index_name, start=start, end=end)
 
@@ -275,7 +360,7 @@ class MarketDataGateway:
     async def get_latest_risk_free_rate(cls) -> Optional[float]:
         """Return latest annualized Nifty 1D Rate from Lake (as decimal, e.g. 0.065), or None."""
         lake = cls._lake()
-        if not lake.has_local:
+        if not _lake_is_ready(lake):
             return None
         try:
             factors = await asyncio.to_thread(lake.factor_returns)
@@ -302,10 +387,116 @@ class MarketDataGateway:
     @classmethod
     async def get_fii_dii_flows(cls, *, lookback_days: int = 30) -> pd.DataFrame:
         lake = cls._lake()
-        if not lake.has_local:
+        if not _lake_is_ready(lake):
             return pd.DataFrame()
         start = date.today() - timedelta(days=max(lookback_days * 2, 45))
         return await asyncio.to_thread(lake.fii_dii_flows, start=start)
+
+    @classmethod
+    async def get_fx_rates(
+        cls,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return daily INR FX cross-rates (USD/EUR/GBP/JPY) from bfinance v3 as JSON-safe dicts."""
+        try:
+            df = await asyncio.to_thread(bf.fx_rates, start=start, end=end)
+        except Exception as exc:
+            logger.warning("bf.fx_rates lookup failed: %s", type(exc).__name__)
+            return []
+
+        records: List[Dict[str, Any]] = []
+        for row in _extract_dated_rows(df):
+            dt_str = _safe_date_str(_row_get_ci(row, "Date", "date"))
+            if not dt_str:
+                continue
+            records.append(
+                {
+                    "date": dt_str,
+                    "usdinr": _safe_float(_row_get_ci(row, "USDINR", "usdinr")),
+                    "eurinr": _safe_float(_row_get_ci(row, "EURINR", "eurinr")),
+                    "gbpinr": _safe_float(_row_get_ci(row, "GBPINR", "gbpinr")),
+                    "jpyinr": _safe_float(_row_get_ci(row, "JPYINR", "jpyinr")),
+                    "source": _safe_str(_row_get_ci(row, "Source", "source")),
+                }
+            )
+        return records
+
+    @classmethod
+    async def get_macro_rates(
+        cls,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return Indian macro interest rates & CPI from bfinance v3 as JSON-safe dicts."""
+        try:
+            df = await asyncio.to_thread(bf.macro_rates, start=start, end=end)
+        except Exception as exc:
+            logger.warning("bf.macro_rates lookup failed: %s", type(exc).__name__)
+            return []
+
+        records: List[Dict[str, Any]] = []
+        for row in _extract_dated_rows(df):
+            dt_str = _safe_date_str(_row_get_ci(row, "Date", "date"))
+            if not dt_str:
+                continue
+            records.append(
+                {
+                    "date": dt_str,
+                    "india_10y_pct": _safe_float(_row_get_ci(row, "India10Y_Pct", "india_10y_pct")),
+                    "india_short_rate_pct": _safe_float(
+                        _row_get_ci(row, "IndiaShortRate_Pct", "india_short_rate_pct")
+                    ),
+                    "rbi_repo_pct": _safe_float(_row_get_ci(row, "RBIRepo_Pct", "rbi_repo_pct")),
+                    "india_cpi_index": _safe_float(_row_get_ci(row, "IndiaCPI_Index", "india_cpi_index")),
+                    "source": _safe_str(_row_get_ci(row, "Source", "source")),
+                }
+            )
+        return records
+
+    @classmethod
+    async def get_amfi_monthly_aum(
+        cls,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        category: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return monthly AMFI mutual fund AUM & net flows from bfinance v3 as JSON-safe dicts."""
+        try:
+            df = await asyncio.to_thread(
+                bf.amfi_monthly_aum, start=start, end=end, category=category
+            )
+        except Exception as exc:
+            logger.warning("bf.amfi_monthly_aum lookup failed: %s", type(exc).__name__)
+            return []
+
+        records: List[Dict[str, Any]] = []
+        for row in _extract_dated_rows(df):
+            clean = {str(k): _scrub_json_scalar(v) for k, v in row.items()}
+            records.append(clean)
+        return records
+
+    @classmethod
+    async def get_fpi_monthly_flows(
+        cls,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return monthly NSDL FPI net investment flows from Lake as JSON-safe dicts."""
+        lake = cls._lake()
+        if not _lake_is_ready(lake):
+            return []
+        try:
+            df = await asyncio.to_thread(lake.fpi_monthly_flows, start=start, end=end)
+        except Exception as exc:
+            logger.warning("lake.fpi_monthly_flows lookup failed: %s", type(exc).__name__)
+            return []
+
+        records: List[Dict[str, Any]] = []
+        for row in _extract_dated_rows(df):
+            clean = {str(k): _scrub_json_scalar(v) for k, v in row.items()}
+            records.append(clean)
+        return records
 
     @classmethod
     async def search_mutual_funds(

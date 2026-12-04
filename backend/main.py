@@ -22,7 +22,7 @@ from typing import Callable, Any
 
 from app.config import settings
 from app.db.database import init_db, close_db_connections
-from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives
+from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives, macro
 from app.utils.logger import setup_logger
 
 
@@ -110,13 +110,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 async def lifespan(app: FastAPI):
     """Application lifespan events"""
     logger.info("Starting Daisy Risk Engine Backend")
-    
+
     # Initialize database
     await init_db()
     logger.info("Database initialized")
-    
+
     yield
-    
+
     # Cleanup on shutdown — always dispose DB connections even if task cleanup fails
     logger.info("Shutting down Daisy Risk Engine Backend")
     try:
@@ -204,6 +204,12 @@ app.include_router(
     derivatives.router,
     prefix="/api/v1/derivatives",
     tags=["Derivatives & F&O"],
+)
+
+app.include_router(
+    macro.router,
+    prefix="/api/v1/macro",
+    tags=["Macro & FX"],
 )
 
 app.include_router(
