@@ -5,6 +5,7 @@ dual shareholding trends, custom ratios, and 8-tab Excel financial model exporte
 """
 
 import asyncio
+import math
 import os
 import tempfile
 from typing import Any, Dict, List, Optional
@@ -26,6 +27,120 @@ def _normalize(ticker: str) -> str:
 
 async def _to_thread(func, *args, **kwargs):
     return await asyncio.to_thread(func, *args, **kwargs)
+
+
+def _finite_float_or_none(val: Any) -> Optional[float]:
+    """Convert a scalar to a finite float, preserving missing/NaN/Inf as None."""
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        if pd.isna(val):
+            return None
+    except (TypeError, ValueError):
+        pass
+    try:
+        num = float(val)
+    except (ValueError, TypeError):
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _sanitize_record(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Convert NaN/Inf floats in a flat dict to None for safe JSON serialization."""
+    cleaned: Dict[str, Any] = {}
+    for key, val in record.items():
+        if isinstance(val, float) and not math.isfinite(val):
+            cleaned[str(key)] = None
+        elif val is not None and not isinstance(val, (str, bool, dict, list, tuple)):
+            try:
+                if pd.isna(val):
+                    cleaned[str(key)] = None
+                    continue
+            except (TypeError, ValueError):
+                pass
+            cleaned[str(key)] = val
+        else:
+            cleaned[str(key)] = val
+    return cleaned
+
+
+def _extract_live_peers(ticker_obj: Any) -> List[Dict[str, Any]]:
+    """Fetch live Screener peers from ``bf.Ticker.peers`` without failing the profile."""
+    try:
+        raw_peers = getattr(ticker_obj, "peers", None)
+    except Exception as exc:
+        logger.debug("Live peers lookup skipped: %s", type(exc).__name__)
+        return []
+
+    if raw_peers is None:
+        return []
+    if isinstance(raw_peers, pd.DataFrame):
+        if raw_peers.empty:
+            return []
+        return [_sanitize_record(row) for row in raw_peers.to_dict(orient="records")]
+    if isinstance(raw_peers, (list, tuple)):
+        peers_out: List[Dict[str, Any]] = []
+        for item in raw_peers:
+            if hasattr(item, "model_dump"):
+                peers_out.append(_sanitize_record(item.model_dump()))
+            elif isinstance(item, dict):
+                peers_out.append(_sanitize_record(item))
+        return peers_out
+    return []
+
+
+def _extract_swot_summary(ticker_obj: Any) -> Optional[Dict[str, Any]]:
+    """Safely extract SWOT summary from bfinance Ticker without failing the profile."""
+    raw_swot: Any = None
+    try:
+        trendlyne_swot = getattr(ticker_obj, "trendlyne_swot", None)
+        if callable(trendlyne_swot):
+            raw_swot = trendlyne_swot()
+        elif trendlyne_swot is not None:
+            raw_swot = trendlyne_swot
+        if not raw_swot:
+            swot_attr = getattr(ticker_obj, "swot", None)
+            raw_swot = swot_attr() if callable(swot_attr) else swot_attr
+    except Exception as exc:
+        logger.debug("SWOT extraction skipped: %s", type(exc).__name__)
+        return None
+
+    if not isinstance(raw_swot, dict) or not raw_swot:
+        return None
+
+    summary: Dict[str, Any] = {}
+    for key, val in raw_swot.items():
+        norm_key = str(key).strip().lower()
+        if not norm_key:
+            continue
+        if isinstance(val, pd.DataFrame):
+            heading = val.attrs.get("bfinance_trendlyne_swot_heading")
+            items: List[str] = []
+            if not val.empty:
+                for cell in val.iloc[:, 0].tolist():
+                    try:
+                        if pd.isna(cell):
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                    text = str(cell).strip()
+                    if text:
+                        items.append(text)
+            summary[norm_key] = {
+                "heading": str(heading) if heading else norm_key,
+                "count": len(items),
+                "items": items,
+            }
+        elif isinstance(val, (list, tuple)):
+            items = [str(x).strip() for x in val if x is not None and str(x).strip()]
+            summary[norm_key] = {
+                "heading": norm_key,
+                "count": len(items),
+                "items": items,
+            }
+        elif isinstance(val, dict):
+            summary[norm_key] = _sanitize_record(val)
+    return summary or None
 
 
 def _extract_custom_metric(
@@ -109,10 +224,16 @@ class EquityResearchService:
                 custom_ratios, t, ("cfo_to_pat_ratio", "cfo_pat_ratio", "cfo_to_pat"), None, None
             )
 
-            peers_data = []
+            peers_data: List[Dict[str, Any]] = []
             if profile.peers:
                 for p in profile.peers:
-                    peers_data.append(p.model_dump())
+                    peers_data.append(
+                        _sanitize_record(p.model_dump() if hasattr(p, "model_dump") else dict(p))
+                    )
+            else:
+                peers_data = _extract_live_peers(t)
+
+            swot_summary = _extract_swot_summary(t)
 
             return {
                 "symbol": profile.symbol,
@@ -145,8 +266,8 @@ class EquityResearchService:
                 "debt_to_equity": r.debt_to_equity if r.debt_to_equity is not None else info.get("debtToEquity"),
                 "peg_ratio": r.peg_ratio if r.peg_ratio is not None else info.get("pegRatio"),
                 "eps_ttm": r.eps_ttm if r.eps_ttm is not None else info.get("trailingEps"),
-                "promoter_holding": r.promoter_holding,
-                "promoter_pledged": r.promoter_pledged,
+                "promoter_holding": _finite_float_or_none(r.promoter_holding),
+                "promoter_pledged": _finite_float_or_none(r.promoter_pledged),
                 "custom_ratios": {
                     "piotroski_score": piotroski,
                     "graham_number": graham_num,
@@ -160,6 +281,7 @@ class EquityResearchService:
                 "pros": profile.analysis.pros if profile.analysis else [],
                 "cons": profile.analysis.cons if profile.analysis else [],
                 "peers": peers_data,
+                "swot": swot_summary,
                 "concall_count": len(profile.concalls),
                 "annual_reports": profile.annual_reports or [],
                 "credit_ratings": profile.credit_ratings or [],
@@ -196,10 +318,7 @@ class EquityResearchService:
                     for idx in q_df.index:
                         val = q_df.loc[idx, col]
                         key = str(idx).replace("+", "").strip().lower().replace(" ", "_")
-                        try:
-                            entry[key] = float(val) if pd.notna(val) else 0.0
-                        except (ValueError, TypeError):
-                            entry[key] = 0.0
+                        entry[key] = _finite_float_or_none(val)
                     q_series.append(entry)
 
             # Yearly
@@ -212,10 +331,7 @@ class EquityResearchService:
                     for idx in y_df.index:
                         val = y_df.loc[idx, col]
                         key = str(idx).replace("+", "").strip().lower().replace(" ", "_")
-                        try:
-                            entry[key] = float(val) if pd.notna(val) else 0.0
-                        except (ValueError, TypeError):
-                            entry[key] = 0.0
+                        entry[key] = _finite_float_or_none(val)
                     y_series.append(entry)
 
             return {
@@ -276,7 +392,7 @@ class EquityResearchService:
 
             custom = getattr(t, "custom_ratios", {}) or {}
             rh_df = profile.ratios_history.to_dataframe(orient="columns")
-            
+
             cmp = profile.ratios.current_price
             graham = custom.get("graham_number")
             graham_upside = None

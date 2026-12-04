@@ -62,6 +62,22 @@ POPULAR_INDIAN_STOCKS = [
 
 # Bare scrip names known to be Indian (suffixless user input maps to NSE).
 _BARE_INDIAN_SCRIPS = frozenset(t.replace('.NS', '') for t in POPULAR_INDIAN_STOCKS)
+
+# Indian benchmark indices routed through bfinance v3 (instead of yfinance fallback).
+_INDIAN_INDEX_SYMBOLS = frozenset({
+    "^NSEI",
+    "^BSESN",
+    "^NSEBANK",
+    "^CNXIT",
+    "^CNXMIDCAP",
+    "^CNXSMALLCAP",
+    "^INDIAVIX",
+    "NIFTY 50",
+    "NIFTY50",
+    "NIFTY BANK",
+    "BANKNIFTY",
+    "SENSEX",
+})
 _ACTIVE_REQUEST_START: ContextVar[Optional[str]] = ContextVar("data_service_request_start", default=None)
 
 
@@ -353,11 +369,15 @@ class DataService:
             Normalized ticker with proper exchange suffix
         """
         return canonical_ticker(ticker)
-    
+
     def _is_indian_ticker(self, ticker: str) -> bool:
-        """Check if ticker is an Indian stock"""
+        """Check if ticker is an Indian stock or Indian benchmark index."""
         t = ticker.upper().strip()
-        return t.endswith((".NS", ".BO")) or t in _BARE_INDIAN_SCRIPS
+        return (
+            t.endswith((".NS", ".BO"))
+            or t in _BARE_INDIAN_SCRIPS
+            or t in _INDIAN_INDEX_SYMBOLS
+        )
 
     async def _resolve_source_order(self) -> List[str]:
         """Effective vendor cascade for OHLCV/quote fetches, honoring the user's
@@ -1069,7 +1089,7 @@ class DataService:
         if errors and all(isinstance(error, UnknownTickerError) for error in errors):
             raise UnknownTickerError("No provider returned data for the requested ticker", provider="market data")
         return None
-    
+
     @staticmethod
     def _normalize_quote_payload(payload: Dict[str, Any], ticker: str) -> Dict[str, Any]:
         """Normalize metadata and reject contradictory provider identity."""
@@ -1293,10 +1313,10 @@ class DataService:
         if config.enabled and cache_generation_is_current(generation):
             self._quote_memo_store(normalized_ticker, (now_ts, normalized_quote), source_key)
         return normalized_quote
-    
+
     async def fetch_ohlcv_batch(
-        self, 
-        tickers: List[str], 
+        self,
+        tickers: List[str],
         days: int = 252,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
@@ -1304,14 +1324,14 @@ class DataService:
     ) -> Dict[str, Any]:
         """
         Fetch OHLCV data for multiple tickers efficiently
-        
+
         Args:
             tickers: List of ticker symbols
             days: Number of days to fetch (if start_date not provided)
             start_date: Optional start date string (YYYY-MM-DD)
             end_date: Optional end date string (YYYY-MM-DD)
             force_refresh: Whether to bypass cache
-            
+
         Returns:
             Dictionary mapping ticker to DataFrame and list of failed tickers
         """
@@ -1350,20 +1370,20 @@ class DataService:
                     return canonical, None
 
         fetch_results = await asyncio.gather(*[fetch_one(t) for t in unique_canonicals])
-        
+
         for ticker, df in fetch_results:
             if df is not None and not df.empty:
                 results[ticker] = df
             else:
                 failed_tickers.append(ticker)
-        
+
         logger.info(f"Batch fetch completed: {len(results)} successful, {len(failed_tickers)} failed")
-        
+
         return {
             "data": results,
             "failed_tickers": failed_tickers
         }
-    
+
     async def validate_ticker(self, ticker: str, *, strict_errors: bool = False) -> bool:
         """Return false for an unknown ticker; raise typed outage errors."""
         normalized_ticker = self._normalize_indian_ticker(ticker)
@@ -1408,7 +1428,7 @@ class DataService:
                 raise next(error for error in errors if isinstance(error, ProviderUnavailableError))
             return False
         return False
-    
+
     async def get_corporate_actions(
         self, ticker: str, *, strict_errors: bool = False
     ) -> Dict[str, Any]:
@@ -1444,11 +1464,11 @@ class DataService:
                 "note": "Corporate-actions provider unavailable",
                 "data_status": "unavailable",
             }
-    
+
     def get_popular_indian_stocks(self) -> List[str]:
         """Get list of popular Indian stocks for suggestions"""
         return self.popular_indian_stocks.copy()
-    
+
     def get_market_info(self) -> Dict[str, Any]:
         """Get information about the current market configuration"""
         return {
@@ -1457,7 +1477,7 @@ class DataService:
             "popular_indian_stocks": self.popular_indian_stocks,
             "market_focus": "Indian (NSE/BSE)"
         }
-    
+
     async def _download_with_timeout(
         self,
         ticker: str,
@@ -1651,11 +1671,11 @@ class DataService:
                 primary_attempt=False, fallback_attempt=True, source_used="alphavantage",
             )
         return self._normalize_quote_payload(quote, normalized_ticker)
-    
+
     def _normalize_yfinance_data(self, df: pd.DataFrame, ticker: str) -> pd.DataFrame:
         """
         Normalize yfinance data to handle multi-index columns
-        
+
         yfinance v0.2.51+ returns multi-index columns for multiple tickers
         For single ticker, we need to flatten the column names
         """
@@ -1670,18 +1690,18 @@ class DataService:
                 pass
             else:
                 logger.warning(f"Unexpected column structure for {ticker}")
-            
+
             # Ensure we have the required columns
             required_columns = ['Open', 'High', 'Low', 'Close', 'Adj Close', 'Volume']
             missing_columns = [col for col in required_columns if col not in df.columns]
-            
+
             if missing_columns:
                 logger.warning(f"Missing columns for {ticker}: {missing_columns}")
                 return pd.DataFrame()  # Return empty DataFrame
-            
+
             # Reset index to make Date a column
             df = df.reset_index()
-            
+
             # Rename columns for consistency
             df = df.rename(columns={
                 'Date': 'date',
@@ -1692,32 +1712,32 @@ class DataService:
                 'Adj Close': 'adj_close',
                 'Volume': 'volume'
             })
-            
+
             # Ensure ticker column
             df['ticker'] = ticker.upper()
-            
+
             # Convert data types
             numeric_columns = ['open', 'high', 'low', 'close', 'adj_close']
             for col in numeric_columns:
                 df[col] = pd.to_numeric(df[col], errors='coerce')
-            
+
             df['volume'] = pd.to_numeric(df['volume'], errors='coerce')
             df['date'] = pd.to_datetime(df['date'])
-            
+
             # Remove rows with NaN values
             df = df.dropna()
-            
+
             logger.debug(f"Normalized data for {ticker}: {len(df)} records")
             return df
-            
+
         except Exception as exc:
             logger.error("Error normalizing data for %s: %s", ticker, type(exc).__name__)
             return pd.DataFrame()
-    
+
     async def _get_cached_data(
-        self, 
-        ticker: str, 
-        start: str, 
+        self,
+        ticker: str,
+        start: str,
         end: str
     ) -> Optional[pd.DataFrame]:
         """Get cached timeseries data"""
@@ -1732,15 +1752,15 @@ class DataService:
                 StockTimeseries.date >= bounds.start,
                 StockTimeseries.date < bounds.end_exclusive
             ).order_by(StockTimeseries.date)
-            
+
             result = await self.db.execute(query)
             records = result.scalars().all()
             if not cache_generation_is_current(generation):
                 return None
-            
+
             if not records:
                 return None
-            
+
             # Check if cached data covers the requested start date
             req_start = bounds.start
             req_end = bounds.end
@@ -1783,7 +1803,7 @@ class DataService:
                 if not latest_fetched or (datetime.now(timezone.utc).replace(tzinfo=None) - latest_fetched).total_seconds() >= 3600:
                     logger.info(f"Cache stale for {ticker}: latest cached date is {latest_cached.date()}, requested up to {req_end.date()}")
                     return None
-            
+
             # Convert to DataFrame
             data = []
             for record in records:
@@ -1799,18 +1819,18 @@ class DataService:
                     'source_used': record.source_used,
                     'fetched_on': record.fetched_on,
                 })
-            
+
             df = pd.DataFrame(data)
             df['date'] = pd.to_datetime(df['date'])
             df = df.set_index('date')
-            
+
             logger.debug(f"Retrieved {len(df)} cached records for {ticker}")
             return df
-            
+
         except Exception as exc:
             logger.error("Error getting cached data for %s: %s", ticker, type(exc).__name__)
             return None
-    
+
     @staticmethod
     def _structural_invalid_mask(df: pd.DataFrame) -> pd.Series:
         """Return a row mask for values that must never reach persistence."""
@@ -2029,7 +2049,7 @@ class DataService:
             if extreme:
                 errors.append(f"Found {extreme} records with extreme price movements (>50%)")
         return errors
-    
+
     async def _set_backfill_marker(self, ticker: str) -> None:
         """Persist a deep-backfill marker when cache writes are enabled."""
         try:
@@ -2067,7 +2087,7 @@ class DataService:
                 logger.error("Unexpected storage failure for %s", ticker)
         except Exception as analysis_error:
             logger.error("Error in storage error analysis: %s", type(analysis_error).__name__)
-            
+
     async def check_data_integrity(self, ticker: Optional[str] = None) -> Dict[str, Any]:
         """Check data integrity for specified ticker or entire database.
 
@@ -2088,7 +2108,7 @@ class DataService:
                 )
                 result = await self.db.execute(query)
                 record_count = result.scalar()
-                
+
                 # Check for duplicates
                 duplicate_query = select(func.count()).select_from(
                     StockTimeseries
@@ -2099,7 +2119,7 @@ class DataService:
                 ).having(func.count() > 1)
                 duplicate_result = await self.db.execute(duplicate_query)
                 duplicate_count = len(duplicate_result.fetchall())
-                
+
                 return {
                     "ticker": ticker.upper(),
                     "total_records": record_count,
@@ -2112,7 +2132,7 @@ class DataService:
                 total_query = select(func.count()).select_from(StockTimeseries)
                 total_result = await self.db.execute(total_query)
                 total_records = total_result.scalar()
-                
+
                 # Check for any duplicates
                 all_duplicates_query = select(
                     StockTimeseries.ticker,
@@ -2123,7 +2143,7 @@ class DataService:
                 ).having(func.count() > 1)
                 duplicate_result = await self.db.execute(all_duplicates_query)
                 duplicates = duplicate_result.fetchall()
-                
+
                 return {
                     "database_status": "GOOD" if len(duplicates) == 0 else "ISSUES_FOUND",
                     "total_records": total_records,
@@ -2131,7 +2151,7 @@ class DataService:
                     "duplicate_details": [{"ticker": d[0], "date": d[1], "count": d[2]} for d in duplicates[:5]],
                     "recommendation": "Database integrity is good" if len(duplicates) == 0 else f"Found {len(duplicates)} ticker/date combinations with duplicates"
                 }
-                
+
         except Exception as exc:
             logger.error("Error checking data integrity: %s", type(exc).__name__)
             return {
@@ -2143,9 +2163,9 @@ class DataService:
 # Global data service instance
 class GlobalDataService:
     """Global data service for dependency injection"""
-    
+
     def __init__(self, db_session: AsyncSession):
         self._data_service = DataService(db_session)
-    
+
     def get_service(self) -> DataService:
         return self._data_service

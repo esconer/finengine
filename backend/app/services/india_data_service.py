@@ -1,5 +1,6 @@
 """India market microstructure, NSE ingestion, and measured liquidity services."""
 
+import asyncio
 import math
 import os
 from datetime import datetime, timedelta, timezone
@@ -98,6 +99,162 @@ def _finite_number(value: Any) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _normalize_flow_category(raw: Any) -> Optional[str]:
+    text = str(raw or "").upper().strip()
+    if not text:
+        return None
+    if "DII" in text:
+        return "DII"
+    if "FII" in text or "FPI" in text:
+        return "FII"
+    return None
+
+
+def _extract_row_date(idx: Any, row: pd.Series) -> Optional[str]:
+    candidates = [idx]
+    for col in ("Date", "date", "TradeDate", "trade_date", "Month", "month"):
+        if col in row.index:
+            candidates.append(row[col])
+    for cand in candidates:
+        if cand is None or isinstance(cand, (int, np.integer)):
+            continue
+        ts = pd.to_datetime(cand, errors="coerce")
+        if pd.notna(ts):
+            return ts.strftime("%Y-%m-%d")
+    return None
+
+
+def _get_bfinance_lake() -> Any:
+    """Return bfinance default_lake() client, or None if unavailable."""
+    try:
+        from bfinance.lake import default_lake
+        return default_lake()
+    except Exception as exc:
+        logger.debug("bfinance Lake unavailable: %s", type(exc).__name__)
+        return None
+
+
+def _fetch_lake_fii_dii_flows(lookback_days: int) -> List[Dict[str, Any]]:
+    """Fetch daily cash FII/DII net flows (Rs Cr) from bfinance Lake gracefully."""
+    lake = _get_bfinance_lake()
+    if lake is None or not callable(getattr(lake, "fii_dii_flows", None)):
+        return []
+    try:
+        df = lake.fii_dii_flows()
+    except Exception as exc:
+        logger.debug("Lake fii_dii_flows fetch skipped: %s", type(exc).__name__)
+        return []
+    if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+        return []
+
+    cat_col = next((c for c in ("category", "Category", "CATEGORY") if c in df.columns), None)
+    net_col = next(
+        (
+            c
+            for c in ("netValue", "net_value", "NetValue", "net_value_crores", "Net_Cr", "net", "Net")
+            if c in df.columns
+        ),
+        None,
+    )
+    fii_wide_col = next(
+        (c for c in ("fii_net_crores", "fii_net", "FII_Net", "FII_Net_Cr", "fii_fpi_net") if c in df.columns),
+        None,
+    )
+    dii_wide_col = next(
+        (c for c in ("dii_net_crores", "dii_net", "DII_Net", "DII_Net_Cr") if c in df.columns),
+        None,
+    )
+
+    date_map: Dict[str, Dict[str, Any]] = {}
+    categories_by_day: Dict[str, set[str]] = {}
+
+    for idx, row in df.iterrows():
+        day = _extract_row_date(idx, row)
+        if not day:
+            continue
+        item = date_map.setdefault(
+            day,
+            {
+                "date": day,
+                "fii_net_crores": None,
+                "dii_net_crores": None,
+                "total_net_crores": None,
+                "available_categories": [],
+            },
+        )
+        cats = categories_by_day.setdefault(day, set())
+
+        if cat_col is not None and net_col is not None:
+            cat = _normalize_flow_category(row[cat_col])
+            val = _finite_number(row[net_col])
+            if cat in {"FII", "DII"} and val is not None:
+                cats.add(cat)
+                item[f"{cat.lower()}_net_crores"] = round(val, 2)
+        else:
+            if fii_wide_col is not None:
+                fii_val = _finite_number(row[fii_wide_col])
+                if fii_val is not None:
+                    cats.add("FII")
+                    item["fii_net_crores"] = round(fii_val, 2)
+            if dii_wide_col is not None:
+                dii_val = _finite_number(row[dii_wide_col])
+                if dii_val is not None:
+                    cats.add("DII")
+                    item["dii_net_crores"] = round(dii_val, 2)
+
+        item["available_categories"] = sorted(cats)
+        if item["fii_net_crores"] is not None and item["dii_net_crores"] is not None:
+            item["total_net_crores"] = round(
+                item["fii_net_crores"] + item["dii_net_crores"], 2
+            )
+
+    valid_rows = [row for row in date_map.values() if row["available_categories"]]
+    valid_rows.sort(key=lambda item: item["date"])
+    return valid_rows[-lookback_days:] if lookback_days > 0 else valid_rows
+
+
+def _fetch_lake_fpi_monthly_flows(limit_months: int = 12) -> List[Dict[str, Any]]:
+    """Fetch monthly NSDL FPI net investment flows from bfinance Lake gracefully."""
+    lake = _get_bfinance_lake()
+    if lake is None or not callable(getattr(lake, "fpi_monthly_flows", None)):
+        return []
+    try:
+        df = lake.fpi_monthly_flows()
+    except Exception as exc:
+        logger.debug("Lake fpi_monthly_flows fetch skipped: %s", type(exc).__name__)
+        return []
+    if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+        return []
+
+    records: List[Dict[str, Any]] = []
+    col_aliases = {
+        "equitynet_cr": "equity_net_crores",
+        "debtnet_cr": "debt_net_crores",
+        "hybridnet_cr": "hybrid_net_crores",
+        "totalnet_cr": "total_net_crores",
+    }
+    for idx, row in df.iterrows():
+        day = _extract_row_date(idx, row)
+        if not day:
+            continue
+        entry: Dict[str, Any] = {"date": day, "month": day[:7]}
+        has_numeric = False
+        for col in df.columns:
+            col_lower = str(col).strip().lower()
+            if col_lower in {"date", "tradedate", "trade_date", "month"}:
+                continue
+            key = col_aliases.get(col_lower, col_lower.replace(" ", "_"))
+            num = _finite_number(row[col])
+            entry[key] = round(num, 2) if num is not None else None
+            if num is not None:
+                has_numeric = True
+        if has_numeric:
+            records.append(entry)
+
+    records.sort(key=lambda item: item["date"])
+    return records[-limit_months:] if limit_months > 0 else records
 
 
 class IndiaDataService:
@@ -399,9 +556,53 @@ class IndiaDataService:
                 item["total_net_crores"] = round(
                     item["fii_net_crores"] + item["dii_net_crores"], 2
                 )
+        used_sqlite = bool(date_map)
+        used_lake = False
+        if len(date_map) < lookback_days:
+            lake_rows = await asyncio.to_thread(_fetch_lake_fii_dii_flows, lookback_days)
+            for lake_row in lake_rows:
+                day = lake_row["date"]
+                if day not in date_map:
+                    date_map[day] = dict(lake_row)
+                    categories_by_day[day] = set(lake_row.get("available_categories", []))
+                    used_lake = True
+                else:
+                    existing = date_map[day]
+                    cats = categories_by_day.setdefault(day, set())
+                    for cat in ("FII", "DII"):
+                        field = f"{cat.lower()}_net_crores"
+                        if existing.get(field) is None and lake_row.get(field) is not None:
+                            existing[field] = lake_row[field]
+                            cats.add(cat)
+                            used_lake = True
+                    existing["available_categories"] = sorted(cats)
+                    if (
+                        existing.get("fii_net_crores") is not None
+                        and existing.get("dii_net_crores") is not None
+                    ):
+                        existing["total_net_crores"] = round(
+                            existing["fii_net_crores"] + existing["dii_net_crores"], 2
+                        )
+
         ordered = sorted(date_map.values(), key=lambda item: item["date"])
+        if len(ordered) > lookback_days:
+            ordered = ordered[-lookback_days:]
+            kept_dates = {item["date"] for item in ordered}
+            categories_by_day = {
+                day: cats for day, cats in categories_by_day.items() if day in kept_dates
+            }
+
         if not return_metadata:
             return ordered
+
+        monthly_fpi_flows = await asyncio.to_thread(_fetch_lake_fpi_monthly_flows, 12)
+        if used_sqlite and used_lake:
+            source = "sqlite+bfinance_lake"
+        elif used_lake:
+            source = "bfinance_lake"
+        else:
+            source = "sqlite"
+
         available_categories = sorted({
             category for categories in categories_by_day.values() for category in categories
         })
@@ -423,11 +624,19 @@ class IndiaDataService:
             "lookback_days": lookback_days,
             "lookback_basis": "stored_trading_sessions",
             "scope": "market_wide",
+            "source": source,
             "available_categories": available_categories,
             "missing_categories": missing_categories,
             "incomplete_dates": sorted(incomplete_dates),
+            "monthly_fpi_flows": monthly_fpi_flows,
             "data_status": status,
         }
+
+    async def get_monthly_fpi_flows(self, limit_months: int = 12) -> List[Dict[str, Any]]:
+        """Return monthly NSDL FPI net investment flows from bfinance Lake gracefully."""
+        if not isinstance(limit_months, int) or isinstance(limit_months, bool) or limit_months < 1:
+            raise ProviderInvalidInputError("limit_months must be a positive integer", provider="india_data")
+        return await asyncio.to_thread(_fetch_lake_fpi_monthly_flows, limit_months)
 
     async def get_delivery_anomalies(
         self,

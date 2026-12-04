@@ -19,6 +19,7 @@ Licensed under the Apache License, Version 2.0.
 """
 
 import asyncio
+from contextlib import nullcontext
 import math
 import time
 from collections import OrderedDict
@@ -374,12 +375,15 @@ class CompanyDataService:
                     if is_yf_mocked and not is_bf_mocked:
                         continue
                     def _fetch_bf():
-                        ticker_obj = bfinance.Ticker(av_symbol)
-                        if statement == "income":
-                            return ticker_obj.get_income_stmt(freq=normalized_freq)
-                        if statement == "balance":
-                            return ticker_obj.get_balance_sheet(freq=normalized_freq)
-                        return ticker_obj.get_cash_flow(freq=normalized_freq)
+                        policy_fn = getattr(bfinance, "policy", None)
+                        policy_ctx = policy_fn("lake_first") if callable(policy_fn) else nullcontext()
+                        with policy_ctx:
+                            ticker_obj = bfinance.Ticker(av_symbol)
+                            if statement == "income":
+                                return ticker_obj.get_income_stmt(freq=normalized_freq)
+                            if statement == "balance":
+                                return ticker_obj.get_balance_sheet(freq=normalized_freq)
+                            return ticker_obj.get_cash_flow(freq=normalized_freq)
                     raw = await _to_thread(_fetch_bf)
                 else:
                     attr = self.STATEMENTS[statement]["quarterly" if freq == "quarterly" else "annual"]
