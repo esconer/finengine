@@ -1734,7 +1734,65 @@ export interface BrokerWsStatusResponse {
   last_tick_at?: string | null;
 }
 
-// Local System Operations API (SQLite Backups & Broker WebSocket Feed)
+export interface SystemMetricsRouteStats {
+  count?: number | null;
+  errors?: number | null;
+  client_errors?: number | null;
+  p50_ms?: number | null;
+  p95_ms?: number | null;
+  p99_ms?: number | null;
+  avg_ms?: number | null;
+  [key: string]: unknown;
+}
+
+export interface SystemMetricsKernelEntry {
+  rust?: number | null;
+  python?: number | null;
+  total?: number | null;
+  [key: string]: unknown;
+}
+
+export interface SystemMetricsKernelTotals {
+  rust?: number | null;
+  python?: number | null;
+  [key: string]: unknown;
+}
+
+export interface SystemMetricsCacheEntry {
+  hits?: number | null;
+  misses?: number | null;
+  hit_rate?: number | null;
+  hit_ratio?: number | null;
+  [key: string]: unknown;
+}
+
+export interface SystemMetricsResponse {
+  uptime_seconds?: number | null;
+  requests_total?: number | null;
+  errors_total?: number | null;
+  routes?: Record<string, SystemMetricsRouteStats> | null;
+  kernels?: Record<string, SystemMetricsKernelEntry | number | null | undefined> | null;
+  kernel_totals?: SystemMetricsKernelTotals | null;
+  caches?: Record<string, SystemMetricsCacheEntry | number | null | undefined> | null;
+  /** Optional fallback compatibility for nested request shapes */
+  requests?: {
+    total?: number | null;
+    total_requests?: number | null;
+    errors?: number | null;
+    p50_ms?: number | null;
+    p95_ms?: number | null;
+    latency_ms?: {
+      p50?: number | null;
+      p95?: number | null;
+    } | null;
+    by_route?: Record<string, SystemMetricsRouteStats> | null;
+    [key: string]: unknown;
+  } | null;
+  status?: string | null;
+  timestamp?: string | null;
+}
+
+// Local System Operations API (SQLite Backups, Broker WebSocket Feed & Runtime Telemetry)
 export const systemApi = {
   async getBackups(): Promise<SystemBackupsListResponse> {
     const response = await apiClient.get('/system/backups');
@@ -1748,6 +1806,11 @@ export const systemApi = {
 
   async getBrokerWsStatus(): Promise<BrokerWsStatusResponse> {
     const response = await apiClient.get('/system/broker-ws/status');
+    return response.data;
+  },
+
+  async getMetrics(): Promise<SystemMetricsResponse> {
+    const response = await apiClient.get('/system/metrics');
     return response.data;
   },
 };

@@ -6,6 +6,7 @@ import type {
   SystemBackupsListResponse,
   SystemBackupRunResponse,
   BrokerWsStatusResponse,
+  SystemMetricsResponse,
 } from '@/lib/api';
 
 const getConfigMock = vi.fn().mockResolvedValue({
@@ -46,6 +47,7 @@ const syncLakeMock = vi.fn().mockResolvedValue({
 const getBackupsMock = vi.fn<() => Promise<SystemBackupsListResponse>>();
 const triggerBackupMock = vi.fn<() => Promise<SystemBackupRunResponse>>();
 const getBrokerWsStatusMock = vi.fn<() => Promise<BrokerWsStatusResponse>>();
+const getMetricsMock = vi.fn<() => Promise<SystemMetricsResponse>>();
 
 vi.mock('@/lib/api', () => ({
   dataApi: {
@@ -61,6 +63,7 @@ vi.mock('@/lib/api', () => ({
     getBackups: () => getBackupsMock(),
     triggerBackup: () => triggerBackupMock(),
     getBrokerWsStatus: () => getBrokerWsStatusMock(),
+    getMetrics: () => getMetricsMock(),
   },
 }));
 
@@ -102,6 +105,40 @@ const enabledBrokerWsResponse: BrokerWsStatusResponse = {
   supported_providers: ['zerodha_kite', 'upstox'],
 };
 
+const sampleMetricsResponse: SystemMetricsResponse = {
+  uptime_seconds: 5420,
+  requests_total: 42,
+  errors_total: 1,
+  routes: {
+    'GET /api/v1/portfolio': {
+      count: 30,
+      errors: 0,
+      client_errors: 0,
+      p50_ms: 4.2,
+      p95_ms: 11.5,
+    },
+    'GET /api/v1/analytics/stress-test': {
+      count: 12,
+      errors: 1,
+      client_errors: 0,
+      p50_ms: 18.0,
+      p95_ms: 42.6,
+    },
+  },
+  kernels: {
+    hrp_weights: { rust: 305, python: 10, total: 315 },
+    correlated_mc: { rust: 5, python: 4, total: 9 },
+  },
+  kernel_totals: {
+    rust: 310,
+    python: 14,
+  },
+  caches: {
+    fx_rates: { hits: 8, misses: 2, hit_rate: 0.8 },
+    price_history: { hits: 76, misses: 14, hit_rate: 0.8444 },
+  },
+};
+
 describe('SettingsPage — Local SQLite Backups & Broker WebSocket Feed', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -114,6 +151,7 @@ describe('SettingsPage — Local SQLite Backups & Broker WebSocket Feed', () => 
       message: 'Created verified backup finengine_20261204_080000.db',
     });
     getBrokerWsStatusMock.mockResolvedValue(disabledBrokerWsResponse);
+    getMetricsMock.mockResolvedValue(sampleMetricsResponse);
   });
 
   it('lists local SQLite backup snapshots with formatted sizes, timestamps, and integrity badges', async () => {
@@ -232,5 +270,84 @@ describe('SettingsPage — Local SQLite Backups & Broker WebSocket Feed', () => 
       expect(getBrokerWsStatusMock).toHaveBeenCalledTimes(2);
     });
     expect(await screen.findByTestId('broker-ws-enabled-badge')).toHaveTextContent('Disabled');
+  });
+
+  it('renders Runtime Telemetry card with exact backend observability.py payload', async () => {
+    render(<SettingsPage />);
+
+    expect(await screen.findByTestId('telemetry-kernels')).toHaveTextContent('310 Rust / 14 Py');
+    expect(screen.getByTestId('telemetry-cache-hit-rate')).toHaveTextContent('84.0%');
+    expect(screen.getByTestId('telemetry-total-requests')).toHaveTextContent('42');
+    expect(screen.getByTestId('telemetry-p95-latency')).toHaveTextContent('42.6 ms');
+    expect(screen.getByTestId('telemetry-uptime')).toHaveTextContent('Uptime: 1h 30m');
+  });
+
+  it('aggregates kernel counts from kernels map when kernel_totals is omitted', async () => {
+    getMetricsMock.mockResolvedValueOnce({
+      uptime_seconds: 12.3,
+      requests_total: 10,
+      errors_total: 0,
+      routes: {
+        'GET /api/v1/portfolio': {
+          count: 10,
+          errors: 0,
+          client_errors: 0,
+          p50_ms: 4.2,
+          p95_ms: 11.5,
+        },
+      },
+      kernels: {
+        hrp_weights: { rust: 5, python: 2, total: 7 },
+      },
+      caches: {
+        fx_rates: { hits: 8, misses: 2, hit_rate: 0.8 },
+      },
+    });
+
+    render(<SettingsPage />);
+
+    expect(await screen.findByTestId('telemetry-kernels')).toHaveTextContent('5 Rust / 2 Py');
+    expect(screen.getByTestId('telemetry-cache-hit-rate')).toHaveTextContent('80.0%');
+    expect(screen.getByTestId('telemetry-total-requests')).toHaveTextContent('10');
+    expect(screen.getByTestId('telemetry-p95-latency')).toHaveTextContent('11.5 ms');
+    expect(screen.getByTestId('telemetry-uptime')).toHaveTextContent('Uptime: 12s');
+  });
+
+  it('falls back gracefully when runtime telemetry fields are partial or non-finite', async () => {
+    getMetricsMock.mockResolvedValueOnce({
+      uptime_seconds: Number.NaN,
+      requests_total: Number.POSITIVE_INFINITY,
+      errors_total: 0,
+      routes: {},
+      kernels: {},
+      kernel_totals: {},
+      caches: {},
+    });
+
+    render(<SettingsPage />);
+
+    expect(await screen.findByTestId('telemetry-kernels')).toHaveTextContent('—');
+    expect(screen.getByTestId('telemetry-cache-hit-rate')).toHaveTextContent('—');
+    expect(screen.getByTestId('telemetry-total-requests')).toHaveTextContent('—');
+    expect(screen.getByTestId('telemetry-p95-latency')).toHaveTextContent('—');
+    expect(screen.queryByTestId('telemetry-uptime')).toBeNull();
+  });
+
+  it('surfaces Runtime Telemetry errors and recovers on Refresh Ops', async () => {
+    getMetricsMock.mockRejectedValueOnce(new Error('Metrics endpoint unavailable'));
+
+    render(<SettingsPage />);
+
+    expect(await screen.findByTestId('runtime-telemetry-error')).toHaveTextContent(
+      'Metrics endpoint unavailable'
+    );
+    expect(screen.getByTestId('runtime-telemetry-empty')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Refresh Ops/i }));
+
+    await waitFor(() => {
+      expect(getMetricsMock).toHaveBeenCalledTimes(2);
+    });
+    expect(await screen.findByTestId('telemetry-kernels')).toHaveTextContent('310 Rust / 14 Py');
   });
 });

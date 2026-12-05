@@ -9,6 +9,7 @@ import {
     type BrokerWsStatusResponse,
     type SystemBackupRunResponse,
     type SystemBackupSnapshot,
+    type SystemMetricsResponse,
 } from '@/lib/api';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import type { LakeHealthResponse, LakeSyncProfile, LakeSyncResponse } from '@/types';
@@ -27,6 +28,7 @@ import {
     Radio,
     ShieldCheck,
     Terminal,
+    Activity,
 } from 'lucide-react';
 
 type PrimarySource = 'bfinance' | 'yfinance';
@@ -155,6 +157,186 @@ function formatLakeStatusBadge(status: LakeHealthResponse['data_status']): {
     }
 }
 
+function isFiniteNonNeg(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function formatUptime(seconds: unknown): string | null {
+    if (!isFiniteNonNeg(seconds)) return null;
+    const total = Math.floor(seconds);
+    if (total < 60) return `${total}s`;
+    if (total < 3600) {
+        const mins = Math.floor(total / 60);
+        const secs = total % 60;
+        return `${mins}m ${secs}s`;
+    }
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    return `${hrs}h ${mins}m`;
+}
+
+interface ExtractedRuntimeTelemetry {
+    rustCalls: number | null;
+    pythonCalls: number | null;
+    cacheHitRatePct: number | null;
+    totalRequests: number | null;
+    p95LatencyMs: number | null;
+    uptimeLabel: string | null;
+}
+
+function extractRuntimeTelemetry(metrics: SystemMetricsResponse | null): ExtractedRuntimeTelemetry {
+    if (!metrics) {
+        return {
+            rustCalls: null,
+            pythonCalls: null,
+            cacheHitRatePct: null,
+            totalRequests: null,
+            p95LatencyMs: null,
+            uptimeLabel: null,
+        };
+    }
+
+    // Rust vs. Python kernel calls: prefer kernel_totals, fall back to summing kernels
+    let rustCalls: number | null = null;
+    let pythonCalls: number | null = null;
+    const kernelTotals = metrics.kernel_totals;
+    if (kernelTotals && typeof kernelTotals === 'object') {
+        if (isFiniteNonNeg(kernelTotals.rust)) {
+            rustCalls = kernelTotals.rust;
+        }
+        if (isFiniteNonNeg(kernelTotals.python)) {
+            pythonCalls = kernelTotals.python;
+        }
+    }
+
+    if (rustCalls === null && pythonCalls === null && metrics.kernels && typeof metrics.kernels === 'object') {
+        const kernelsObj = metrics.kernels as Record<string, unknown>;
+        if (isFiniteNonNeg(kernelsObj.rust) || isFiniteNonNeg(kernelsObj.python)) {
+            rustCalls = isFiniteNonNeg(kernelsObj.rust) ? kernelsObj.rust : null;
+            pythonCalls = isFiniteNonNeg(kernelsObj.python) ? kernelsObj.python : null;
+        } else {
+            let rSum = 0;
+            let pSum = 0;
+            let foundAny = false;
+            for (const val of Object.values(kernelsObj)) {
+                if (val && typeof val === 'object') {
+                    const entry = val as Record<string, unknown>;
+                    if (isFiniteNonNeg(entry.rust)) {
+                        rSum += entry.rust;
+                        foundAny = true;
+                    }
+                    if (isFiniteNonNeg(entry.python)) {
+                        pSum += entry.python;
+                        foundAny = true;
+                    }
+                }
+            }
+            if (foundAny) {
+                rustCalls = rSum;
+                pythonCalls = pSum;
+            }
+        }
+    }
+
+    // Cache hit ratio (percentage 0-100): aggregate hits/misses across caches map, falling back to hit_rate
+    let cacheHitRatePct: number | null = null;
+    if (metrics.caches && typeof metrics.caches === 'object') {
+        const cachesObj = metrics.caches as Record<string, unknown>;
+        if (isFiniteNonNeg(cachesObj.hits) && isFiniteNonNeg(cachesObj.misses)) {
+            const total = cachesObj.hits + cachesObj.misses;
+            if (total > 0) {
+                cacheHitRatePct = (cachesObj.hits / total) * 100;
+            }
+        } else if (isFiniteNonNeg(cachesObj.hit_rate)) {
+            cacheHitRatePct = cachesObj.hit_rate <= 1 ? cachesObj.hit_rate * 100 : cachesObj.hit_rate;
+        } else if (isFiniteNonNeg(cachesObj.hit_ratio)) {
+            cacheHitRatePct = cachesObj.hit_ratio <= 1 ? cachesObj.hit_ratio * 100 : cachesObj.hit_ratio;
+        } else {
+            let hits = 0;
+            let misses = 0;
+            let rateSum = 0;
+            let rateCount = 0;
+            for (const val of Object.values(cachesObj)) {
+                if (val && typeof val === 'object') {
+                    const entry = val as Record<string, unknown>;
+                    if (isFiniteNonNeg(entry.hits)) {
+                        hits += entry.hits;
+                    }
+                    if (isFiniteNonNeg(entry.misses)) {
+                        misses += entry.misses;
+                    }
+                    if (isFiniteNonNeg(entry.hit_rate)) {
+                        rateSum += entry.hit_rate <= 1 ? entry.hit_rate * 100 : entry.hit_rate;
+                        rateCount += 1;
+                    } else if (isFiniteNonNeg(entry.hit_ratio)) {
+                        rateSum += entry.hit_ratio <= 1 ? entry.hit_ratio * 100 : entry.hit_ratio;
+                        rateCount += 1;
+                    }
+                }
+            }
+            if (hits + misses > 0) {
+                cacheHitRatePct = (hits / (hits + misses)) * 100;
+            } else if (rateCount > 0) {
+                cacheHitRatePct = rateSum / rateCount;
+            }
+        }
+    }
+
+    // Total requests: prefer top-level requests_total, fall back to summing routes or nested requests
+    let totalRequests: number | null = null;
+    if (isFiniteNonNeg(metrics.requests_total)) {
+        totalRequests = metrics.requests_total;
+    } else if (metrics.routes && typeof metrics.routes === 'object') {
+        let sum = 0;
+        let foundAny = false;
+        for (const routeEntry of Object.values(metrics.routes)) {
+            if (routeEntry && typeof routeEntry === 'object' && isFiniteNonNeg(routeEntry.count)) {
+                sum += routeEntry.count;
+                foundAny = true;
+            }
+        }
+        if (foundAny) totalRequests = sum;
+    } else if (metrics.requests && typeof metrics.requests === 'object') {
+        if (isFiniteNonNeg(metrics.requests.total)) {
+            totalRequests = metrics.requests.total;
+        } else if (isFiniteNonNeg(metrics.requests.total_requests)) {
+            totalRequests = metrics.requests.total_requests;
+        }
+    }
+
+    // API Latency (p95): max p95_ms across routes, falling back to nested requests.p95_ms
+    let p95LatencyMs: number | null = null;
+    if (metrics.routes && typeof metrics.routes === 'object') {
+        let maxP95: number | null = null;
+        for (const routeEntry of Object.values(metrics.routes)) {
+            if (routeEntry && typeof routeEntry === 'object' && isFiniteNonNeg(routeEntry.p95_ms)) {
+                maxP95 = maxP95 === null ? routeEntry.p95_ms : Math.max(maxP95, routeEntry.p95_ms);
+            }
+        }
+        p95LatencyMs = maxP95;
+    }
+    if (p95LatencyMs === null && metrics.requests && typeof metrics.requests === 'object') {
+        if (isFiniteNonNeg(metrics.requests.p95_ms)) {
+            p95LatencyMs = metrics.requests.p95_ms;
+        } else if (
+            metrics.requests.latency_ms &&
+            typeof metrics.requests.latency_ms === 'object' &&
+            isFiniteNonNeg(metrics.requests.latency_ms.p95)
+        ) {
+            p95LatencyMs = metrics.requests.latency_ms.p95;
+        }
+    }
+
+    return {
+        rustCalls,
+        pythonCalls,
+        cacheHitRatePct,
+        totalRequests,
+        p95LatencyMs,
+        uptimeLabel: formatUptime(metrics.uptime_seconds),
+    };
+}
+
 export default function SettingsPage() {
     const { fetchPortfolio } = usePortfolioStore();
     const isMountedRef = useRef<boolean>(true);
@@ -201,6 +383,10 @@ export default function SettingsPage() {
     const [brokerWsLoading, setBrokerWsLoading] = useState<boolean>(false);
     const [brokerWsError, setBrokerWsError] = useState<string | null>(null);
 
+    const [systemMetrics, setSystemMetrics] = useState<SystemMetricsResponse | null>(null);
+    const [metricsLoading, setMetricsLoading] = useState<boolean>(false);
+    const [metricsError, setMetricsError] = useState<string | null>(null);
+
     // Only the primary data-source preference is persisted (backend
     // PUT /data/config accepts primary_source|cache_ttl_minutes|enable_cache).
     // No placebo controls: nothing else is offered until a real backend key exists.
@@ -233,7 +419,8 @@ export default function SettingsPage() {
         if (!isMountedRef.current) return;
         const canLoadBackups = typeof systemApi?.getBackups === 'function';
         const canLoadBrokerWs = typeof systemApi?.getBrokerWsStatus === 'function';
-        if (!canLoadBackups && !canLoadBrokerWs) {
+        const canLoadMetrics = typeof systemApi?.getMetrics === 'function';
+        if (!canLoadBackups && !canLoadBrokerWs && !canLoadMetrics) {
             return;
         }
 
@@ -245,10 +432,15 @@ export default function SettingsPage() {
             setBrokerWsLoading(true);
             setBrokerWsError(null);
         }
+        if (canLoadMetrics) {
+            setMetricsLoading(true);
+            setMetricsError(null);
+        }
 
-        const [backupsRes, wsRes] = await Promise.allSettled([
+        const [backupsRes, wsRes, metricsRes] = await Promise.allSettled([
             canLoadBackups ? systemApi.getBackups() : Promise.resolve(null),
             canLoadBrokerWs ? systemApi.getBrokerWsStatus() : Promise.resolve(null),
+            canLoadMetrics ? systemApi.getMetrics() : Promise.resolve(null),
         ]);
 
         if (!isMountedRef.current) return;
@@ -285,6 +477,20 @@ export default function SettingsPage() {
                 );
             }
             setBrokerWsLoading(false);
+        }
+
+        if (canLoadMetrics) {
+            if (metricsRes.status === 'fulfilled' && metricsRes.value) {
+                setSystemMetrics(metricsRes.value);
+            } else if (metricsRes.status === 'rejected') {
+                setSystemMetrics(null);
+                setMetricsError(
+                    metricsRes.reason instanceof Error && metricsRes.reason.message
+                        ? metricsRes.reason.message
+                        : 'Could not load runtime telemetry metrics.'
+                );
+            }
+            setMetricsLoading(false);
         }
     }, []);
 
@@ -490,6 +696,7 @@ export default function SettingsPage() {
     ], []);
 
     const statusBadge = lakeHealth ? formatLakeStatusBadge(lakeHealth.data_status) : null;
+    const telemetry = useMemo(() => extractRuntimeTelemetry(systemMetrics), [systemMetrics]);
 
     return (
         <div className="space-y-8 pb-16 max-w-5xl">
@@ -840,10 +1047,10 @@ export default function SettingsPage() {
                         <button
                             type="button"
                             onClick={loadLocalOps}
-                            disabled={backupsLoading || brokerWsLoading}
+                            disabled={backupsLoading || brokerWsLoading || metricsLoading}
                             className="inline-flex items-center space-x-1.5 px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg transition disabled:opacity-50"
                         >
-                            <RefreshCw className={`w-3.5 h-3.5 ${backupsLoading || brokerWsLoading ? 'animate-spin' : ''}`} />
+                            <RefreshCw className={`w-3.5 h-3.5 ${backupsLoading || brokerWsLoading || metricsLoading ? 'animate-spin' : ''}`} />
                             <span>Refresh Ops</span>
                         </button>
 
@@ -1076,6 +1283,101 @@ export default function SettingsPage() {
                                 BROKER_WS_TOKEN
                             </code>{' '}
                             in <code className="font-mono text-slate-200">.env</code> to connect a live broker stream.
+                        </div>
+                    )}
+                </div>
+
+                {/* Runtime Telemetry (Rust Kernels, Cache Hit Rate & API Latency) */}
+                <div
+                    data-testid="runtime-telemetry-card"
+                    className="pt-4 border-t border-slate-800 space-y-3"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2">
+                            <Activity className="h-4 w-4 text-violet-400" />
+                            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                                Runtime Telemetry (Rust Kernels, Cache Hit Rate &amp; API Latency)
+                            </h3>
+                        </div>
+
+                        {telemetry.uptimeLabel && (
+                            <span
+                                data-testid="telemetry-uptime"
+                                className="inline-flex items-center px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-400"
+                            >
+                                Uptime: {telemetry.uptimeLabel}
+                            </span>
+                        )}
+                    </div>
+
+                    {metricsError && (
+                        <div
+                            data-testid="runtime-telemetry-error"
+                            className="p-3 bg-red-950/40 border border-red-800/60 rounded-lg flex items-center space-x-2 text-red-300 text-xs"
+                        >
+                            <AlertTriangle className="h-4 w-4 text-red-400 shrink-0" />
+                            <span>{metricsError}</span>
+                        </div>
+                    )}
+
+                    {metricsLoading ? (
+                        <div className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400 flex items-center gap-2">
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin text-violet-400" />
+                            <span>Loading runtime telemetry metrics...</span>
+                        </div>
+                    ) : systemMetrics ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                                <p className="text-[11px] text-slate-400">Rust vs. Python Kernels</p>
+                                <p
+                                    data-testid="telemetry-kernels"
+                                    className="text-sm font-mono font-medium text-white mt-0.5"
+                                >
+                                    {telemetry.rustCalls !== null || telemetry.pythonCalls !== null
+                                        ? `${telemetry.rustCalls !== null ? telemetry.rustCalls.toLocaleString('en-IN') : MISSING} Rust / ${telemetry.pythonCalls !== null ? telemetry.pythonCalls.toLocaleString('en-IN') : MISSING} Py`
+                                        : MISSING}
+                                </p>
+                            </div>
+                            <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                                <p className="text-[11px] text-slate-400">Cache Hit Ratio</p>
+                                <p
+                                    data-testid="telemetry-cache-hit-rate"
+                                    className="text-sm font-mono font-medium text-white mt-0.5"
+                                >
+                                    {telemetry.cacheHitRatePct !== null
+                                        ? `${telemetry.cacheHitRatePct.toFixed(1)}%`
+                                        : MISSING}
+                                </p>
+                            </div>
+                            <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                                <p className="text-[11px] text-slate-400">Total Requests</p>
+                                <p
+                                    data-testid="telemetry-total-requests"
+                                    className="text-sm font-mono font-medium text-white mt-0.5"
+                                >
+                                    {telemetry.totalRequests !== null
+                                        ? telemetry.totalRequests.toLocaleString('en-IN')
+                                        : MISSING}
+                                </p>
+                            </div>
+                            <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                                <p className="text-[11px] text-slate-400">API Latency (p95)</p>
+                                <p
+                                    data-testid="telemetry-p95-latency"
+                                    className="text-sm font-mono font-medium text-white mt-0.5"
+                                >
+                                    {telemetry.p95LatencyMs !== null
+                                        ? `${telemetry.p95LatencyMs.toFixed(1)} ms`
+                                        : MISSING}
+                                </p>
+                            </div>
+                        </div>
+                    ) : (
+                        <div
+                            data-testid="runtime-telemetry-empty"
+                            className="p-3.5 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400"
+                        >
+                            Runtime telemetry metrics are currently unavailable.
                         </div>
                     )}
                 </div>
