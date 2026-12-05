@@ -6,7 +6,6 @@ BACKEND_DIR="$ROOT_DIR/backend"
 FRONTEND_DIR="$ROOT_DIR/frontend"
 VENV_DIR="${FINENGINE_VENV_DIR:-$BACKEND_DIR/.venv}"
 PYTHON_BIN="$VENV_DIR/bin/python"
-UVICORN_BIN="$VENV_DIR/bin/uvicorn"
 HOST="${FINENGINE_API_HOST:-127.0.0.1}"
 PORT="${FINENGINE_API_PORT:-8000}"
 HEALTH_URL="http://${HOST}:${PORT}/health"
@@ -42,8 +41,8 @@ if [ ! -x "$PYTHON_BIN" ]; then
     exit 1
 fi
 
-if [ ! -x "$UVICORN_BIN" ]; then
-    echo "[run.sh] ERROR: uvicorn not found in $VENV_DIR/bin" >&2
+if ! "$PYTHON_BIN" -c "import uvicorn" >/dev/null 2>&1; then
+    echo "[run.sh] ERROR: uvicorn not importable in $VENV_DIR" >&2
     exit 1
 fi
 
@@ -77,7 +76,7 @@ fi
 echo "[run.sh] Starting FastAPI backend on http://${HOST}:${PORT}..."
 (
     cd "$BACKEND_DIR"
-    exec "$UVICORN_BIN" main:app --host "$HOST" --port "$PORT"
+    exec "$PYTHON_BIN" -m uvicorn main:app --host "$HOST" --port "$PORT"
 ) &
 BACKEND_PID=$!
 

@@ -22,7 +22,7 @@ build-rust:
 
 test-backend:
 	@unset PYTHONPATH && PYTHONDONTWRITEBYTECODE=1 \
-	cd $(ROOT_DIR)/backend && "$(PYTEST)" -q
+	cd $(ROOT_DIR)/backend && "$(PYTHON)" -m pytest -q
 
 test-frontend:
 	@cd $(ROOT_DIR)/frontend && bun run test:run
@@ -33,4 +33,4 @@ backup-db:
 
 lint:
 	@unset PYTHONPATH && PYTHONDONTWRITEBYTECODE=1 \
-	"$(RUFF)" check --select E9,F,W $(ROOT_DIR)/backend/app $(ROOT_DIR)/backend/tests
+	"$(PYTHON)" -m ruff check --select E9,F,W $(ROOT_DIR)/backend/app $(ROOT_DIR)/backend/tests
