@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from app.core.observability import record_kernel_call
 from scipy import stats
 
 try:
@@ -112,6 +114,7 @@ def simulate_gbm_checkpoints(
             raise ValueError(f"checkpoint step {cp} out of range [0, {steps}]")
 
     if HAS_RUST_CORE and _rust_core is not None and not force_python:
+        record_kernel_call("simulate_gbm_checkpoints", "rust")
         if hasattr(_rust_core, "simulate_gbm_checkpoints_bytes"):
             term_b, cp_b = _rust_core.simulate_gbm_checkpoints_bytes(
                 float(mu_annual),
@@ -142,6 +145,7 @@ def simulate_gbm_checkpoints(
             np.asarray(cp_mat, dtype=np.float64).reshape((num_paths, len(cp_list))),
         )
 
+    record_kernel_call("simulate_gbm_checkpoints", "python")
     return _simulate_gbm_checkpoints_python(
         float(mu_annual),
         float(sigma_annual),
@@ -221,6 +225,7 @@ def pairwise_avg_corr_bootstrap(
         raise ValueError(f"indices out of bounds for n_rows={n_rows}")
 
     if HAS_RUST_CORE and _rust_core is not None and not force_python:
+        record_kernel_call("pairwise_avg_corr_bootstrap", "rust")
         if hasattr(_rust_core, "pairwise_avg_corr_bootstrap_bytes"):
             res_b = _rust_core.pairwise_avg_corr_bootstrap_bytes(
                 vals_2d.tobytes(),
@@ -239,6 +244,7 @@ def pairwise_avg_corr_bootstrap(
         )
         return np.asarray(res, dtype=np.float64)
 
+    record_kernel_call("pairwise_avg_corr_bootstrap", "python")
     return _pairwise_avg_corr_bootstrap_python(vals_2d, idx_2d)
 
 
@@ -353,6 +359,7 @@ def bivariate_tail_dependence_matrix(
     ]
 
     if HAS_RUST_CORE and _rust_core is not None and not force_python:
+        record_kernel_call("bivariate_tail_dependence_matrix", "rust")
         if hasattr(_rust_core, "bivariate_tail_dependence_matrix_bytes"):
             mat_b, raw_records = _rust_core.bivariate_tail_dependence_matrix_bytes(
                 ret_2d.tobytes(),
@@ -382,6 +389,7 @@ def bivariate_tail_dependence_matrix(
         ]
         return matrix, records
 
+    record_kernel_call("bivariate_tail_dependence_matrix", "python")
     return _bivariate_tail_dependence_matrix_python(ret_2d, dfs_opt)
 
 
@@ -533,11 +541,13 @@ def compute_xirr(
         )
 
     if HAS_RUST_CORE and _rust_core is not None and not force_python:
+        record_kernel_call("compute_xirr", "rust")
         return _rust_core.compute_xirr(
             [float(a) for a in amounts],
             [float(d) for d in day_offsets],
         )
 
+    record_kernel_call("compute_xirr", "python")
     return _compute_xirr_python(amounts, day_offsets)
 
 
@@ -680,6 +690,7 @@ def bs_price_greeks(
 ) -> Tuple[float, float, float, float, float, float]:
     """Compute Black-Scholes-Merton `(price, delta, gamma, vega, theta, rho)`."""
     if HAS_RUST_CORE and _rust_core is not None and not force_python and hasattr(_rust_core, "bs_price_greeks"):
+        record_kernel_call("bs_price_greeks", "rust")
         return tuple(
             _rust_core.bs_price_greeks(
                 float(spot),
@@ -691,6 +702,7 @@ def bs_price_greeks(
                 bool(is_call),
             )
         )
+    record_kernel_call("bs_price_greeks", "python")
     return _bs_price_greeks_python(
         float(spot),
         float(strike),
@@ -805,6 +817,7 @@ def implied_volatility(
 ) -> Optional[float]:
     """Solve Black-Scholes-Merton implied volatility or return None if invalid/out-of-bounds."""
     if HAS_RUST_CORE and _rust_core is not None and not force_python and hasattr(_rust_core, "implied_volatility"):
+        record_kernel_call("implied_volatility", "rust")
         return _rust_core.implied_volatility(
             float(market_price),
             float(spot),
@@ -814,6 +827,7 @@ def implied_volatility(
             float(div_yield),
             bool(is_call),
         )
+    record_kernel_call("implied_volatility", "python")
     return _implied_volatility_python(
         float(market_price),
         float(spot),
@@ -849,6 +863,7 @@ def option_chain_greeks_batch(
         and not force_python
         and hasattr(_rust_core, "option_chain_greeks_batch")
     ):
+        record_kernel_call("option_chain_greeks_batch", "rust")
         return [
             tuple(row)
             for row in _rust_core.option_chain_greeks_batch(
@@ -862,6 +877,7 @@ def option_chain_greeks_batch(
             )
         ]
 
+    record_kernel_call("option_chain_greeks_batch", "python")
     return [
         _bs_price_greeks_python(
             float(spots[i]),
@@ -942,11 +958,13 @@ def strategy_payoff_grid(
         and not force_python
         and hasattr(_rust_core, "strategy_payoff_grid")
     ):
+        record_kernel_call("strategy_payoff_grid", "rust")
         payoffs, max_p, max_l, bes = _rust_core.strategy_payoff_grid(
             [float(s) for s in spot_grid],
             [(float(st), float(pr), float(q), bool(ic), bool(il)) for st, pr, q, ic, il in legs],
         )
         return (list(payoffs), float(max_p), float(max_l), list(bes))
+    record_kernel_call("strategy_payoff_grid", "python")
     return _strategy_payoff_grid_python(spot_grid, legs)
 
 
@@ -988,7 +1006,9 @@ def ewma_volatility_series(
         and not force_python
         and hasattr(_rust_core, "ewma_volatility_series")
     ):
+        record_kernel_call("ewma_volatility_series", "rust")
         return list(_rust_core.ewma_volatility_series([float(r) for r in returns], float(lambda_decay)))
+    record_kernel_call("ewma_volatility_series", "python")
     return _ewma_volatility_series_python(returns, float(lambda_decay))
 
 
@@ -1027,8 +1047,10 @@ def historical_var_cvar(
         and not force_python
         and hasattr(_rust_core, "historical_var_cvar")
     ):
+        record_kernel_call("historical_var_cvar", "rust")
         var_val, cvar_val = _rust_core.historical_var_cvar([float(r) for r in returns], float(confidence))
         return (float(var_val), float(cvar_val))
+    record_kernel_call("historical_var_cvar", "python")
     return _historical_var_cvar_python(returns, float(confidence))
 
 
@@ -1083,7 +1105,9 @@ def cornish_fisher_var(
         and not force_python
         and hasattr(_rust_core, "cornish_fisher_var")
     ):
+        record_kernel_call("cornish_fisher_var", "rust")
         return float(_rust_core.cornish_fisher_var([float(r) for r in returns], float(confidence)))
+    record_kernel_call("cornish_fisher_var", "python")
     return _cornish_fisher_var_python(returns, float(confidence))
 
 
@@ -1145,8 +1169,10 @@ def drawdown_metrics(
         and not force_python
         and hasattr(_rust_core, "drawdown_metrics")
     ):
+        record_kernel_call("drawdown_metrics", "rust")
         md, pk, tr, rec, cur = _rust_core.drawdown_metrics([float(r) for r in returns])
         return (float(md), int(pk), int(tr), int(rec), float(cur))
+    record_kernel_call("drawdown_metrics", "python")
     return _drawdown_metrics_python(returns)
 
 
@@ -1182,8 +1208,10 @@ def concentration_hhi_gini(
         and not force_python
         and hasattr(_rust_core, "concentration_hhi_gini")
     ):
+        record_kernel_call("concentration_hhi_gini", "rust")
         hhi, eff, gini, div = _rust_core.concentration_hhi_gini([float(w) for w in weights])
         return (float(hhi), float(eff), float(gini), float(div))
+    record_kernel_call("concentration_hhi_gini", "python")
     return _concentration_hhi_gini_python(weights)
 
 
@@ -1232,6 +1260,7 @@ def stress_test_portfolio(
         and not force_python
         and hasattr(_rust_core, "stress_test_portfolio")
     ):
+        record_kernel_call("stress_test_portfolio", "rust")
         w_imp, pos_imps = _rust_core.stress_test_portfolio(
             [float(w) for w in weights],
             float(market_shock),
@@ -1239,6 +1268,7 @@ def stress_test_portfolio(
             [float(v) for v in vol_adjustments],
         )
         return (float(w_imp), list(pos_imps))
+    record_kernel_call("stress_test_portfolio", "python")
     return _stress_test_portfolio_python(weights, float(market_shock), sector_multipliers, vol_adjustments)
 
 
@@ -1338,6 +1368,7 @@ def fifo_indian_tax_lots(
         and not force_python
         and hasattr(_rust_core, "fifo_indian_tax_lots")
     ):
+        record_kernel_call("fifo_indian_tax_lots", "rust")
         payload = [
             (
                 int(day),
@@ -1355,6 +1386,7 @@ def fifo_indian_tax_lots(
             [tuple(m) for m in matched],
             [tuple(o) for o in open_lots],
         )
+    record_kernel_call("fifo_indian_tax_lots", "python")
     return _fifo_indian_tax_lots_python(trades)
 
 
@@ -1477,11 +1509,13 @@ def ols_cointegration_spread(
         and not force_python
         and hasattr(_rust_core, "ols_cointegration_spread")
     ):
+        record_kernel_call("ols_cointegration_spread", "rust")
         res = _rust_core.ols_cointegration_spread([float(v) for v in y], [float(v) for v in x])
         if res is None:
             return None
         alpha, beta, residuals, r2, adf_t = res
         return (float(alpha), float(beta), list(residuals), float(r2), float(adf_t))
+    record_kernel_call("ols_cointegration_spread", "python")
     return _ols_cointegration_spread_python(y, x)
 
 
@@ -1580,12 +1614,14 @@ def rolling_factor_regression(
         and not force_python
         and hasattr(_rust_core, "rolling_factor_regression")
     ):
+        record_kernel_call("rolling_factor_regression", "rust")
         a, b, r2 = _rust_core.rolling_factor_regression(
             [float(v) for v in port_returns],
             [float(v) for v in factor_returns],
             int(window),
         )
         return (list(a), list(b), list(r2))
+    record_kernel_call("rolling_factor_regression", "python")
     return _rolling_factor_regression_python(port_returns, factor_returns, int(window))
 
 
@@ -1739,7 +1775,9 @@ def hrp_weights(
         and not force_python
         and hasattr(_rust_core, "hrp_weights")
     ):
+        record_kernel_call("hrp_weights", "rust")
         return list(_rust_core.hrp_weights(mat))
+    record_kernel_call("hrp_weights", "python")
     return _hrp_weights_python(mat)
 
 
@@ -1869,7 +1907,9 @@ def min_cvar_weights(
         and not force_python
         and hasattr(_rust_core, "min_cvar_weights")
     ):
+        record_kernel_call("min_cvar_weights", "rust")
         return list(_rust_core.min_cvar_weights(mat, float(confidence), float(max_weight), int(n_iters)))
+    record_kernel_call("min_cvar_weights", "python")
     return _min_cvar_weights_python(mat, float(confidence), float(max_weight), int(n_iters))
 
 
@@ -2034,6 +2074,7 @@ def monte_carlo_stress_paths(
         and not force_python
         and hasattr(_rust_core, "monte_carlo_stress_paths")
     ):
+        record_kernel_call("monte_carlo_stress_paths", "rust")
         res = _rust_core.monte_carlo_stress_paths(
             [float(v) for v in weights],
             [float(v) for v in mean_returns],
@@ -2043,6 +2084,7 @@ def monte_carlo_stress_paths(
             int(seed) & _MASK64,
         )
         return tuple(float(v) for v in res)  # type: ignore[return-value]
+    record_kernel_call("monte_carlo_stress_paths", "python")
     return _monte_carlo_stress_paths_python(weights, mean_returns, mat, int(n_paths), int(horizon_days), int(seed))
 
 
@@ -2112,8 +2154,10 @@ def compute_drawdown_series(
         and not force_python
         and hasattr(_rust_core, "compute_drawdown_series")
     ):
+        record_kernel_call("compute_drawdown_series", "rust")
         series, max_dd, peak_i, trough_i, max_dur = _rust_core.compute_drawdown_series(ret_list)
         return (list(series), float(max_dd), int(peak_i), int(trough_i), int(max_dur))
+    record_kernel_call("compute_drawdown_series", "python")
     return _compute_drawdown_series_python(ret_list)
 
 
@@ -2211,8 +2255,10 @@ def compute_rolling_sharpe_vol(
         and not force_python
         and hasattr(_rust_core, "compute_rolling_sharpe_vol")
     ):
+        record_kernel_call("compute_rolling_sharpe_vol", "rust")
         vol, sr = _rust_core.compute_rolling_sharpe_vol(ret_list, w, rf, ann)
         return (list(vol), list(sr))
+    record_kernel_call("compute_rolling_sharpe_vol", "python")
     return _compute_rolling_sharpe_vol_python(ret_list, w, rf, ann)
 
 
@@ -2448,6 +2494,8 @@ def compute_tear_sheet_metrics(
         and not force_python
         and hasattr(_rust_core, "compute_tear_sheet_metrics")
     ):
+        record_kernel_call("compute_tear_sheet_metrics", "rust")
         res = _rust_core.compute_tear_sheet_metrics(ret_list, bm_list, rf, ann)
         return {str(k): float(v) for k, v in res.items()}
+    record_kernel_call("compute_tear_sheet_metrics", "python")
     return _compute_tear_sheet_metrics_python(ret_list, bm_list, rf, ann)

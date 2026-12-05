@@ -28,6 +28,7 @@ from app.models.ledger import (
     TXN_TYPES,
     TaxLot,
 )
+from app.services import rust_accel
 from app.services.data_service import canonical_ticker
 
 _QTY_EPS = 1e-9
@@ -1394,4 +1395,39 @@ async def generate_indian_tax_report(
         },
         "by_financial_year": by_fy,
         "disposals": disposal_items,
+    }
+def simulate_fifo_indian_tax_lots(
+    trades: Sequence[Tuple[int, float, float, bool, Optional[float]]],
+) -> Dict[str, Any]:
+    """Compute Indian Equity FIFO realized STCG/LTCG (with optional Sec 112A FMV) via Rust kernel.
+
+    Each trade tuple is ``(epoch_day, quantity, price, is_buy, fmv_jan31_2018_or_none)``.
+    """
+    stcg, ltcg, matched, open_lots = rust_accel.fifo_indian_tax_lots(trades)
+    return {
+        "stcg": float(stcg),
+        "ltcg": float(ltcg),
+        "total_realized_gain": float(stcg + ltcg),
+        "matched_lots": [
+            {
+                "buy_day": int(m[0]),
+                "sell_day": int(m[1]),
+                "quantity": float(m[2]),
+                "effective_cost": float(m[3]),
+                "sell_price": float(m[4]),
+                "gain": float(m[5]),
+                "holding_days": int(m[6]),
+                "term_class": "LTCG" if bool(m[7]) else "STCG",
+            }
+            for m in matched
+        ],
+        "open_lots": [
+            {
+                "buy_day": int(o[0]),
+                "remaining_quantity": float(o[1]),
+                "unit_cost": float(o[2]),
+                "fmv_2018": o[3],
+            }
+            for o in open_lots
+        ],
     }

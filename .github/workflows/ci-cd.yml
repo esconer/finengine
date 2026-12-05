@@ -113,6 +113,11 @@ jobs:
     # singletons are per-process; and the autouse `reset_service_memos` fixture
     # clears all seven class-level memo dicts around every test. No fixed ports,
     # no bind addresses, no repo-relative writes.
+    - name: Run cross-repo datalake schema contract tests
+      working-directory: backend
+      run: |
+        uv run pytest -p no:cacheprovider -q tests/test_datalake_schema_contract.py tests/test_ecosystem_schema_contract.py
+
     - name: Run backend tests with 80% coverage gate
       working-directory: backend
       run: |

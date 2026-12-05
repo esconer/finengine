@@ -25,6 +25,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from app.services import rust_accel
+from app.core.observability import record_cache_event
 from app.services.cache_service import (
     cache_generation_is_current,
     get_cache_generation,
@@ -484,19 +485,24 @@ class DerivativesService:
     def _chain_cache_get(cls, key: Tuple[Any, ...], generation: int) -> Optional[Dict[str, Any]]:
         runtime_cfg = get_runtime_cache_snapshot()
         if runtime_cfg is not None and not runtime_cfg.enabled:
+            record_cache_event("derivatives_chain", False)
             return None
         with cls._chain_cache_lock:
             entry = cls._chain_cache.get(key)
             if entry is None:
+                record_cache_event("derivatives_chain", False)
                 return None
             ts, entry_gen, ttl, payload = entry
             if entry_gen != generation or not cache_generation_is_current(generation):
                 cls._chain_cache.pop(key, None)
+                record_cache_event("derivatives_chain", False)
                 return None
             if time.monotonic() - ts > ttl:
                 cls._chain_cache.pop(key, None)
+                record_cache_event("derivatives_chain", False)
                 return None
             cls._chain_cache.move_to_end(key)
+            record_cache_event("derivatives_chain", True)
             return copy.deepcopy(payload)
 
     @classmethod

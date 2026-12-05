@@ -6,6 +6,7 @@ and term structure positioning (cheap / normal / rich).
 
 from typing import Any, Dict, List, Optional, Union
 import numpy as np
+from app.services import rust_accel
 import pandas as pd
 from arch import arch_model
 
@@ -222,6 +223,20 @@ class VolatilityService:
 
         if min_periods is None:
             min_periods = max(5, min(window, finite_count))
+
+        if (
+            min_periods == window
+            and window >= 2
+            and finite_count == len(clean_returns)
+            and finite_count >= window
+        ):
+            roll_vol, _ = rust_accel.compute_rolling_sharpe_vol(
+                clean_returns.to_numpy(dtype=np.float64).tolist(),
+                int(window),
+                0.0,
+                float(annualization_factor ** 2),
+            )
+            return pd.Series(roll_vol, index=clean_returns.index, dtype=float).dropna()
 
         rolling_std = clean_returns.rolling(window=window, min_periods=min_periods).std(ddof=1)
         rolling_vol = rolling_std * annualization_factor

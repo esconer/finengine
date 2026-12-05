@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 from sqlalchemy.engine import make_url
 
 from app.config import settings
+from app.core.observability import record_cache_event
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
@@ -239,12 +240,15 @@ class FilingsAlertsService:
         with self._feed_cache_lock:
             entry = self._feed_cache.get(key)
             if entry is None:
+                record_cache_event("filings_alerts", False)
                 return None
             ts, ttl, payload = entry
             if time.monotonic() - ts > ttl:
                 self._feed_cache.pop(key, None)
+                record_cache_event("filings_alerts", False)
                 return None
             self._feed_cache.move_to_end(key)
+            record_cache_event("filings_alerts", True)
             return copy.deepcopy(payload)
 
     def _feed_cache_set(self, key: Tuple[Any, ...], payload: List[Dict[str, Any]]) -> None:

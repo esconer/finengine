@@ -4429,6 +4429,10 @@ class AnalyticsEngine:
             # sensitivity to the market the shock is defined on.  See
             # `_stress_holding_co_movement`.
             holding_co_movement = _stress_holding_co_movement(returns)
+            _stress_tickers: List[str] = []
+            _stress_weights: List[float] = []
+            _stress_sec_mults: List[float] = []
+            _stress_vol_adjs: List[float] = []
 
             for ticker, weight in weights.items():
                 sec = sectors_map.get(ticker, STRESS_UNCLASSIFIED_SECTOR)
@@ -4550,11 +4554,20 @@ class AnalyticsEngine:
                     "basis": vol_basis,
                 }
 
-                ticker_impact = float(market_shock * sec_mult * vol_adj)
-                ticker_impact = max(-0.75, min(-0.02, ticker_impact)) if market_shock < 0 else ticker_impact
-                
-                position_impacts[ticker] = round(ticker_impact, 4)
-                weighted_impact += ticker_impact * weight
+                _stress_tickers.append(ticker)
+                _stress_weights.append(float(weight))
+                _stress_sec_mults.append(float(sec_mult))
+                _stress_vol_adjs.append(float(vol_adj))
+
+            if _stress_tickers:
+                weighted_impact, _rust_pos_impacts = rust_accel.stress_test_portfolio(
+                    _stress_weights,
+                    float(market_shock),
+                    _stress_sec_mults,
+                    _stress_vol_adjs,
+                )
+                for _t, _imp in zip(_stress_tickers, _rust_pos_impacts):
+                    position_impacts[_t] = round(float(_imp), 4)
 
             portfolio_impact = round(weighted_impact, 4)
             max_drawdown = round(min(0.0, portfolio_impact * STRESS_DRAWDOWN_UPLIFT), 4)
@@ -6063,6 +6076,82 @@ class AnalyticsEngine:
             }
         except Exception:
             return {}
+
+    def calculate_cornish_fisher_var(
+        self,
+        returns: pd.Series,
+        confidence: float = 0.95,
+    ) -> Optional[float]:
+        """Calculate Cornish-Fisher modified VaR (signed return-space) via Rust kernel."""
+        try:
+            clean = pd.Series(returns).replace([np.inf, -np.inf], np.nan).dropna()
+            if len(clean) < 4:
+                return None
+            loss = rust_accel.cornish_fisher_var(
+                clean.to_numpy(dtype=np.float64).tolist(),
+                float(confidence),
+            )
+            return -float(loss) if np.isfinite(loss) else None
+        except Exception:
+            return None
+
+    def compute_rolling_sharpe_vol(
+        self,
+        returns: pd.Series,
+        window: int = 63,
+        rf_annual: Optional[float] = None,
+        annualization: float = 252.0,
+    ) -> Dict[str, Any]:
+        """Compute O(N) rolling annualized volatility and Sharpe ratio via Rust kernel."""
+        clean = pd.Series(returns).replace([np.inf, -np.inf], np.nan).dropna()
+        if clean.empty:
+            return {"dates": [], "rolling_volatility": [], "rolling_sharpe": []}
+        rf_val = float(settings.risk_free_rate if rf_annual is None else rf_annual)
+        rf_daily = rf_val / float(annualization)
+        vol_list, sharpe_list = rust_accel.compute_rolling_sharpe_vol(
+            clean.to_numpy(dtype=np.float64).tolist(),
+            int(window),
+            rf_daily,
+            float(annualization),
+        )
+        return {
+            "dates": [str(idx)[:10] for idx in clean.index],
+            "rolling_volatility": [
+                round(float(v), 6) if np.isfinite(v) else None for v in vol_list
+            ],
+            "rolling_sharpe": [
+                round(float(s), 6) if np.isfinite(s) else None for s in sharpe_list
+            ],
+        }
+
+    def compute_rolling_factor_regression(
+        self,
+        portfolio_returns: pd.Series,
+        factor_returns: pd.Series,
+        window: int = 60,
+    ) -> Dict[str, Any]:
+        """Compute rolling single-factor OLS alpha, beta, and R^2 via Rust kernel."""
+        common = portfolio_returns.index.intersection(factor_returns.index)
+        if len(common) < max(2, int(window)):
+            return {"dates": [], "alpha": [], "beta": [], "r_squared": []}
+        p_aligned = portfolio_returns.loc[common].replace([np.inf, -np.inf], np.nan)
+        f_aligned = factor_returns.loc[common].replace([np.inf, -np.inf], np.nan)
+        valid = p_aligned.notna() & f_aligned.notna()
+        p_clean = p_aligned[valid]
+        f_clean = f_aligned[valid]
+        if len(p_clean) < max(2, int(window)):
+            return {"dates": [], "alpha": [], "beta": [], "r_squared": []}
+        alphas, betas, r2s = rust_accel.rolling_factor_regression(
+            p_clean.to_numpy(dtype=np.float64).tolist(),
+            f_clean.to_numpy(dtype=np.float64).tolist(),
+            int(window),
+        )
+        return {
+            "dates": [str(idx)[:10] for idx in p_clean.index],
+            "alpha": [round(float(a), 6) if np.isfinite(a) else None for a in alphas],
+            "beta": [round(float(b), 6) if np.isfinite(b) else None for b in betas],
+            "r_squared": [round(float(r), 6) if np.isfinite(r) else None for r in r2s],
+        }
     
     def _calculate_return_distribution(self, returns: pd.Series) -> Dict[str, float]:
         """Calculate return distribution metrics"""

@@ -49,6 +49,7 @@ from app.services.currency_service import (
     coerce_live_fx_rate,
     get_currency_service,
 )
+from app.services import rust_accel
 from app.services.analytics_engine import (
     AUTOCORRELATION_AR1_DECIMALS,
     AUTOCORRELATION_EFFECTIVE_N_DECIMALS,
@@ -6653,16 +6654,34 @@ def _tear_sheet_holding_metrics(
     import quantstats as qs
 
     rf = settings.risk_free_rate
+    rust_ts: Dict[str, float] = {}
+    if not port_ret.empty:
+        try:
+            rust_ts = rust_accel.compute_tear_sheet_metrics(
+                port_ret.to_numpy(dtype=np.float64).tolist(),
+                None,
+                float(rf),
+                252.0,
+            )
+        except Exception:  # noqa: BLE001
+            rust_ts = {}
+
+    def _rust_or_qs(rust_key: str, fn: Any, *args: Any, **kwargs: Any) -> Optional[float]:
+        val = rust_ts.get(rust_key)
+        if val is not None and math.isfinite(val):
+            return round(float(val), 6)
+        return _q(fn, *args, **kwargs)
+
     metrics = {
         "total_return": _q(qs.stats.comp, port_ret),
-        "cagr": _q(qs.stats.cagr, port_ret),
+        "cagr": _rust_or_qs("cagr", qs.stats.cagr, port_ret),
         "sharpe": _q(qs.stats.sharpe, port_ret, rf=rf),
         "sortino": _q(qs.stats.sortino, port_ret, rf=rf),
-        "calmar": _q(qs.stats.calmar, port_ret),
+        "calmar": _rust_or_qs("calmar", qs.stats.calmar, port_ret),
         "omega": _q(qs.stats.omega, port_ret),
         "tail_ratio": _q(qs.stats.tail_ratio, port_ret),
-        "volatility": _q(qs.stats.volatility, port_ret),
-        "max_drawdown": _q(qs.stats.max_drawdown, port_ret),
+        "volatility": _rust_or_qs("annualized_vol", qs.stats.volatility, port_ret),
+        "max_drawdown": _rust_or_qs("max_drawdown", qs.stats.max_drawdown, port_ret),
         "skew": _q(qs.stats.skew, port_ret),
         "kurtosis": _q(qs.stats.kurtosis, port_ret),
     }
@@ -6987,9 +7006,13 @@ def _tear_sheet_payload(
 
     underwater = []
     try:
-        dd = qs.stats.to_drawdown_series(port_ret)
-        for ts, val in list(dd.items())[-250:]:
-            underwater.append({"date": str(ts)[:10], "drawdown": round(float(val), 6)})
+        if not port_ret.empty:
+            dd_series, _, _, _, _ = rust_accel.compute_drawdown_series(
+                port_ret.to_numpy(dtype=np.float64).tolist()
+            )
+            dates = list(port_ret.index)
+            for ts, val in list(zip(dates, dd_series))[-250:]:
+                underwater.append({"date": str(ts)[:10], "drawdown": round(float(val), 6)})
     except Exception:  # noqa: BLE001
         logger.debug("Drawdown series unavailable")
 

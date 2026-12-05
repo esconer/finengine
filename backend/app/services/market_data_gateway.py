@@ -21,6 +21,7 @@ from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from app.core.observability import record_cache_event
 from app.services.cache_service import (
     cache_generation_is_current,
     get_cache_generation,
@@ -190,19 +191,24 @@ class MarketDataGateway:
     def _cache_get(cls, key: Tuple[Any, ...], generation: int) -> Optional[Any]:
         runtime_cfg = get_runtime_cache_snapshot()
         if runtime_cfg is not None and not runtime_cfg.enabled:
+            record_cache_event("market_data_gateway", False)
             return None
         with cls._cache_lock:
             entry = cls._response_cache.get(key)
             if entry is None:
+                record_cache_event("market_data_gateway", False)
                 return None
             ts, entry_gen, ttl_seconds, payload = entry
             if entry_gen != generation or not cache_generation_is_current(generation):
                 cls._response_cache.pop(key, None)
+                record_cache_event("market_data_gateway", False)
                 return None
             if time.monotonic() - ts > ttl_seconds:
                 cls._response_cache.pop(key, None)
+                record_cache_event("market_data_gateway", False)
                 return None
             cls._response_cache.move_to_end(key)
+            record_cache_event("market_data_gateway", True)
             return copy.deepcopy(payload)
 
     @classmethod
@@ -264,6 +270,7 @@ class MarketDataGateway:
                             and time.monotonic() - ts <= cls._RESPONSE_CACHE_TTL_SECONDS
                         ):
                             cls._profile_cache.move_to_end(pkey)
+                            record_cache_event("market_data_gateway_profile", True)
                             if ticker_obj is not None:
                                 try:
                                     ticker_obj._profile = cached_prof
@@ -271,6 +278,7 @@ class MarketDataGateway:
                                     pass
                             return cached_prof
                         cls._profile_cache.pop(pkey, None)
+                    record_cache_event("market_data_gateway_profile", False)
                 prof = t.get_profile(force_refresh=force_refresh) if force_refresh else t.profile
                 if cache_enabled and cache_generation_is_current(generation):
                     cls._profile_cache[pkey] = (time.monotonic(), generation, prof)

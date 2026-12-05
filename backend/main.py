@@ -5,14 +5,14 @@ Financial risk analytics engine with portfolio management,
 risk calculations, and real-time data processing.
 """
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from contextlib import asynccontextmanager, suppress
 import asyncio
 import json
@@ -23,7 +23,9 @@ from starlette.types import Receive, Scope, Send
 from typing import Callable, Any
 
 from app.config import settings
+from app.core.observability import ObservabilityMiddleware, metrics_registry
 from app.db.database import init_db, close_db_connections
+from app.db.migrations import run_startup_migrations
 from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives, macro, filings_alerts
 from app.services.lake_scheduler import lake_scheduler
 from app.services.sqlite_backup_service import backup_scheduler
@@ -117,6 +119,9 @@ async def lifespan(app: FastAPI):
 
     # Initialize database
     await init_db()
+    migration_summary = await asyncio.to_thread(run_startup_migrations)
+    if migration_summary.get("applied"):
+        logger.info("Applied SQLite migrations: %s", migration_summary["applied"])
     logger.info("Database initialized")
 
     try:
@@ -176,6 +181,7 @@ app.add_middleware(
 )
 
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(ObservabilityMiddleware)
 
 if settings.environment == "production":
     # Hosts come from Settings (env ALLOWED_HOSTS), the same source as the CORS
@@ -297,6 +303,22 @@ async def health_check():
         "version": "0.1.0",
         "environment": settings.environment
     }
+
+@app.get("/api/v1/system/metrics")
+async def get_system_metrics(
+    format: str | None = Query(
+        default=None,
+        description="Output format: default JSON or 'prometheus' for Prometheus text exposition.",
+    ),
+):
+    """Return in-process HTTP, Rust/Python kernel, and cache telemetry."""
+    if format and format.strip().lower() == "prometheus":
+        return PlainTextResponse(
+            content=metrics_registry.to_prometheus(),
+            media_type="text/plain; version=0.0.4; charset=utf-8",
+        )
+    return metrics_registry.snapshot()
+
 
 @app.get("/v1/models")
 async def list_models():
