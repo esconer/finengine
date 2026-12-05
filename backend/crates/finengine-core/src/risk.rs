@@ -267,7 +267,10 @@ pub(crate) fn drawdown_metrics_impl(returns: &[f64]) -> DrawdownTuple {
         } else {
             0.0
         };
-        equity *= 1.0 + r;
+        let next_equity = equity * (1.0 + r);
+        if next_equity.is_finite() {
+            equity = next_equity;
+        }
 
         if equity >= running_peak {
             if in_drawdown {
@@ -284,7 +287,7 @@ pub(crate) fn drawdown_metrics_impl(returns: &[f64]) -> DrawdownTuple {
                 in_drawdown = true;
                 dd_start_idx = running_peak_idx;
             }
-            let dd = if running_peak > 0.0 {
+            let dd = if running_peak > 0.0 && running_peak.is_finite() && equity.is_finite() {
                 ((running_peak - equity) / running_peak).clamp(0.0, 1.0)
             } else {
                 0.0
@@ -297,11 +300,12 @@ pub(crate) fn drawdown_metrics_impl(returns: &[f64]) -> DrawdownTuple {
         }
     }
 
-    let current_dd = if running_peak > 0.0 && equity < running_peak {
-        ((running_peak - equity) / running_peak).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let current_dd =
+        if running_peak > 0.0 && running_peak.is_finite() && equity.is_finite() && equity < running_peak {
+            ((running_peak - equity) / running_peak).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
     (
         max_dd,
@@ -464,6 +468,11 @@ mod tests {
         assert_eq!(trough_i, 2);
         assert_eq!(max_rec, 3); // idx 4 - idx 1
         assert!((curr_dd - 0.10).abs() < 1.0e-12);
+
+        // Equity overflow followed by -1.0 must remain finite in [0, 1] (never NaN via +Inf * 0.0)
+        let (ov_max, _, _, _, ov_cur) = drawdown_metrics_impl(&[1.0e308, 1.0, -1.0]);
+        assert!(ov_max.is_finite() && (0.0..=1.0).contains(&ov_max));
+        assert!(ov_cur.is_finite() && (0.0..=1.0).contains(&ov_cur));
     }
 
     #[test]

@@ -58,6 +58,7 @@ async def get_mutual_fund_aum(
         )
         return {
             "count": len(records),
+            "latest": records[-1] if records else None,
             "records": records,
         }
     except HTTPException:

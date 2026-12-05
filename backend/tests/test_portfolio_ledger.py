@@ -5,7 +5,7 @@ Ledger + XIRR subsystem.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 import math
 from typing import AsyncGenerator
 
@@ -20,7 +20,7 @@ from sqlalchemy.pool import StaticPool
 from app.api.ledger import router as ledger_router
 from app.db.database import Base, get_db_session
 from app.models.database import PortfolioPosition
-from app.models.ledger import PortfolioTransaction, RealizedLotDisposal, TaxLot
+from app.models.ledger import PortfolioTransaction
 from app.services.ledger_service import (
     LedgerNotFoundError,
     LedgerValidationError,

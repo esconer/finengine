@@ -6701,6 +6701,8 @@ class AnalyticsEngine:
             point = await asyncio.to_thread(
                 volatility_forecast_point, returns, "EGARCH", h
             )
+            reported_model = point.get("model", "EGARCH")
+            fallback_used = bool(point.get("fallback_used", False))
             method = point["forecast_method"]
             simulated = point["simulated"]
             vol_final = point["volatility_forecast"]
@@ -6708,7 +6710,8 @@ class AnalyticsEngine:
             return_space_vol = point["return_space_volatility"]
             # EGARCH's tail is clipped at 0.0 on the loss side, not at the
             # -0.001 floor GARCH/EWMA use; the bound travels with the number.
-            egarch_clip_high = 0.0
+            egarch_clip_high = TAIL_CLIP_HIGH if fallback_used else 0.0
+            clip_low = FORECAST_VOL_CLIP_LOW if fallback_used else EGARCH_VOL_CLIP_LOW
             var_forecast = float(
                 np.clip(
                     -return_space_vol * TAIL_Z_MULTIPLIER,
@@ -6728,8 +6731,25 @@ class AnalyticsEngine:
                 var_clip_high=egarch_clip_high,
             )
 
-            return {
-                "model": "EGARCH",
+            model_params: Dict[str, Any] = {
+                "p": 1,
+                "q": 1,
+                "type": reported_model,
+                "forecast_method": method,
+                "simulations": FORECAST_SIMULATIONS if simulated else None,
+                # The seed is now the one arch actually reads on the
+                # simulation branch, so this is a true provenance claim
+                # rather than a number arch ignored. Published from the
+                # constant the forecast was drawn with, so the payload and
+                # the draw cannot drift apart.
+                "random_state": EGARCH_SIMULATION_SEED if simulated else None,
+                "innovation_distribution": "normal",
+                "volatility_units": "annualized",
+                "tail_measure": tail,
+                "confidence_interval_status": "not_computed",
+            }
+            payload: Dict[str, Any] = {
+                "model": reported_model,
                 "horizon": h,
                 "volatility_forecast": vol_final,
                 "raw_volatility_forecast": raw_vol_final,
@@ -6744,27 +6764,17 @@ class AnalyticsEngine:
                 "confidence_interval_reason": FORECAST_NO_INTERVAL_REASON,
                 "tail_measure": tail,
                 "term_structure": [
-                    float(np.clip(v, EGARCH_VOL_CLIP_LOW, FORECAST_VOL_CLIP_HIGH))
+                    float(np.clip(v, clip_low, FORECAST_VOL_CLIP_HIGH))
                     for v in point["annualized_volatility_path"]
                 ],
-                "model_params": {
-                    "p": 1,
-                    "q": 1,
-                    "type": "EGARCH",
-                    "forecast_method": method,
-                    "simulations": FORECAST_SIMULATIONS if simulated else None,
-                    # The seed is now the one arch actually reads on the
-                    # simulation branch, so this is a true provenance claim
-                    # rather than a number arch ignored. Published from the
-                    # constant the forecast was drawn with, so the payload and
-                    # the draw cannot drift apart.
-                    "random_state": EGARCH_SIMULATION_SEED if simulated else None,
-                    "innovation_distribution": "normal",
-                    "volatility_units": "annualized",
-                    "tail_measure": tail,
-                    "confidence_interval_status": "not_computed",
-                },
+                "model_params": model_params,
             }
+            if fallback_used:
+                payload["requested_model"] = "EGARCH"
+                payload["fallback_used"] = True
+                model_params["requested_model"] = "EGARCH"
+                model_params["fallback_used"] = True
+            return payload
         except _InsufficientForecast:
             return self._empty_forecast(h, "EGARCH")
         except Exception as e:
@@ -7577,6 +7587,8 @@ def volatility_forecast_point(
         )
 
     name = "EGARCH" if name == "EGARCH" else "GARCH"
+    reported_model = name
+    fallback_used = False
     clip_low = EGARCH_VOL_CLIP_LOW if name == "EGARCH" else FORECAST_VOL_CLIP_LOW
     # Scale returns by 100 for arch optimizer numerical convergence stability.
     scaled = clean * 100.0
@@ -7686,14 +7698,19 @@ def volatility_forecast_point(
                 and np.all(fb_path > 0.0)
             ):
                 variance_path = fb_path
+                reported_model = "GARCH"
+                method = "analytic"
+                simulated = False
+                fallback_used = True
+    clip_low = FORECAST_VOL_CLIP_LOW if reported_model == "GARCH" else EGARCH_VOL_CLIP_LOW
     variance_path = np.maximum(variance_path, 0.0)
     annualized_path, return_space_path = (
         AnalyticsEngine._cumulative_forecast_volatility(variance_path)
     )
     raw = float(annualized_path[-1])
     clipped = np.clip(annualized_path, clip_low, FORECAST_VOL_CLIP_HIGH)
-    return {
-        "model": name,
+    result: Dict[str, Any] = {
+        "model": reported_model,
         "horizon": h,
         "volatility_forecast": float(clipped[-1]),
         "raw_volatility_forecast": raw,
@@ -7702,6 +7719,10 @@ def volatility_forecast_point(
         "forecast_method": method,
         "simulated": simulated,
     }
+    if fallback_used:
+        result["requested_model"] = name
+        result["fallback_used"] = True
+    return result
 
 
 #: Resamples spent on the PORTFOLIO leg's refit.  The full

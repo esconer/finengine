@@ -200,6 +200,13 @@ class TestRiskKernels:
 
         assert rust_accel.drawdown_metrics([]) == (0.0, 0, 0, 0, 0.0)
 
+        # Overflow followed by -1.0 must remain finite in [0, 1] on both Rust and Python
+        ov_rs = rust_accel.drawdown_metrics([1.0e308, 1.0, -1.0])
+        ov_py = rust_accel.drawdown_metrics([1.0e308, 1.0, -1.0], force_python=True)
+        assert ov_rs == ov_py
+        assert math.isfinite(ov_rs[0]) and 0.0 <= ov_rs[0] <= 1.0
+        assert math.isfinite(ov_rs[4]) and 0.0 <= ov_rs[4] <= 1.0
+
     def test_concentration_hhi_gini_parity(self) -> None:
         weights = [0.40, 0.25, 0.15, 0.10, 0.07, 0.03, float("nan"), -0.1, 0.0]
         rs = rust_accel.concentration_hhi_gini(weights)

@@ -187,7 +187,20 @@ class EquityResearchService:
         def _fetch():
             t = bf.Ticker(norm_ticker)
             profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
-            if not profile or not profile.name:
+            if getattr(t, "_profile_degraded", False) is True:
+                raise ProviderUnavailableError("Profile data temporarily unavailable", provider="bfinance")
+            r_check = getattr(profile, "ratios", None) if profile else None
+            has_profile_data = bool(
+                profile
+                and (
+                    getattr(profile, "about", None)
+                    or getattr(profile, "sector", None)
+                    or getattr(r_check, "current_price", None) is not None
+                    or getattr(r_check, "market_cap", None) is not None
+                    or getattr(r_check, "stock_pe", None) is not None
+                )
+            )
+            if not profile or not profile.name or (getattr(profile, "company_id", None) == 0 and not has_profile_data):
                 raise UnknownTickerError(f"No equity profile found for {ticker}", provider="bfinance")
 
             r = profile.ratios
@@ -305,6 +318,8 @@ class EquityResearchService:
         def _fetch():
             t = bf.Ticker(norm_ticker)
             profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
+            if getattr(t, "_profile_degraded", False) is True:
+                raise ProviderUnavailableError("Shareholding data temporarily unavailable", provider="bfinance")
             if not profile:
                 raise UnknownTickerError(f"No shareholding data for {ticker}", provider="bfinance")
 
@@ -366,9 +381,11 @@ class EquityResearchService:
         def _fetch():
             t = bf.Ticker(norm_ticker)
             profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
+            if getattr(t, "_profile_degraded", False) is True:
+                raise ProviderUnavailableError("Failed to load concalls", provider="bfinance")
             if not profile or not profile.concalls:
                 return []
-            return [c.model_dump() for c in profile.concalls]
+            return [c.model_dump() if hasattr(c, "model_dump") else dict(c) for c in profile.concalls]
 
         try:
             return await _to_thread(_fetch)
@@ -387,6 +404,8 @@ class EquityResearchService:
         def _fetch():
             t = bf.Ticker(norm_ticker)
             profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
+            if getattr(t, "_profile_degraded", False) is True:
+                raise ProviderUnavailableError("Custom ratios data temporarily unavailable", provider="bfinance")
             if not profile:
                 raise UnknownTickerError(f"No profile for {ticker}", provider="bfinance")
 
@@ -446,7 +465,9 @@ class EquityResearchService:
         def _generate() -> bytes:
             t = bf.Ticker(norm_ticker)
             profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
-            if not profile or not profile.name:
+            if getattr(t, "_profile_degraded", False) is True:
+                raise ProviderUnavailableError("Profile data temporarily unavailable", provider="bfinance")
+            if not profile or not profile.name or (getattr(profile, "company_id", None) == 0 and not getattr(profile, "about", None) and not getattr(profile, "sector", None)):
                 raise UnknownTickerError(f"Cannot generate financial model for {ticker}", provider="bfinance")
 
             with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:

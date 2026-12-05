@@ -77,8 +77,8 @@ pub(crate) fn compute_drawdown_series_impl(returns: &[f64]) -> DrawdownSeriesRes
 }
 
 #[pyfunction]
-pub fn compute_drawdown_series(returns: Vec<f64>) -> DrawdownSeriesResult {
-    compute_drawdown_series_impl(&returns)
+pub fn compute_drawdown_series(py: Python<'_>, returns: Vec<f64>) -> DrawdownSeriesResult {
+    py.allow_threads(|| compute_drawdown_series_impl(&returns))
 }
 
 // ---------------------------------------------------------------------------
@@ -143,32 +143,45 @@ pub(crate) fn compute_rolling_sharpe_vol_impl(
             }
         }
 
-        if i + 1 < window {
-            continue;
-        }
-        if invalid_count > 0 {
+        if i + 1 < window || invalid_count > 0 {
             continue;
         }
 
-        let mean = sum * inv_w;
+        let start = i + 1 - window;
+        let slice = &returns[start..=i];
+        if !sum.is_finite() || !sum_sq.is_finite() {
+            sum = slice.iter().sum::<f64>();
+            sum_sq = slice.iter().map(|&v| v * v).sum::<f64>();
+        }
+
+        let mut mean = sum * inv_w;
         let mut var = (sum_sq - sum * mean) * inv_wm1;
 
         // Guard against floating-point cancellation after large values leave the window
         if !var.is_finite() || var <= 1.0e-12 * (sum_sq * inv_w + 1.0e-30) {
-            let start = i + 1 - window;
-            let slice = &returns[start..=i];
             let exact_mean = slice.iter().sum::<f64>() * inv_w;
-            let exact_ss: f64 = slice
-                .iter()
-                .map(|&v| {
-                    let d = v - exact_mean;
-                    d * d
-                })
-                .sum();
-            var = exact_ss * inv_wm1;
+            mean = exact_mean;
+            if exact_mean.is_finite() {
+                let exact_ss: f64 = slice
+                    .iter()
+                    .map(|&v| {
+                        let d = v - exact_mean;
+                        d * d
+                    })
+                    .sum();
+                var = exact_ss * inv_wm1;
+            } else {
+                var = f64::NAN;
+            }
         }
 
-        if !var.is_finite() || var <= 1.0e-30 * (mean * mean + 1.0) {
+        if !var.is_finite() {
+            roll_vol[i] = f64::NAN;
+            roll_sharpe[i] = f64::NAN;
+            continue;
+        }
+
+        if var <= 1.0e-30 * (mean * mean + 1.0) {
             roll_vol[i] = 0.0;
             roll_sharpe[i] = f64::NAN;
             continue;
@@ -191,12 +204,13 @@ pub(crate) fn compute_rolling_sharpe_vol_impl(
 
 #[pyfunction]
 pub fn compute_rolling_sharpe_vol(
+    py: Python<'_>,
     returns: Vec<f64>,
     window: usize,
     rf_daily: f64,
     annualization: f64,
 ) -> (Vec<f64>, Vec<f64>) {
-    compute_rolling_sharpe_vol_impl(&returns, window, rf_daily, annualization)
+    py.allow_threads(|| compute_rolling_sharpe_vol_impl(&returns, window, rf_daily, annualization))
 }
 
 // ---------------------------------------------------------------------------
@@ -532,17 +546,20 @@ pub(crate) fn compute_tear_sheet_metrics_impl(
 #[pyfunction]
 #[pyo3(signature = (returns, benchmark_returns=None, rf_annual=0.0, annualization=252.0))]
 pub fn compute_tear_sheet_metrics(
+    py: Python<'_>,
     returns: Vec<f64>,
     benchmark_returns: Option<Vec<f64>>,
     rf_annual: f64,
     annualization: f64,
 ) -> HashMap<String, f64> {
-    compute_tear_sheet_metrics_impl(
-        &returns,
-        benchmark_returns.as_deref(),
-        rf_annual,
-        annualization,
-    )
+    py.allow_threads(|| {
+        compute_tear_sheet_metrics_impl(
+            &returns,
+            benchmark_returns.as_deref(),
+            rf_annual,
+            annualization,
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -678,5 +695,19 @@ mod tests {
         let m_empty = compute_tear_sheet_metrics_impl(&[], None, 0.02, 252.0);
         assert_eq!(m_empty.len(), 12);
         assert!(m_empty.values().all(|v| v.is_nan()));
+    }
+
+    #[test]
+    fn test_rolling_sharpe_vol_overflow_refuses_nan_and_recovers() {
+        // Extreme finite return overflows variance -> must return NaN (never 0.0 vol)
+        // and recover finite rolling stats once the extreme value exits the window.
+        let rets = vec![1.0e200, 0.01, -0.02, 0.03, -0.01, 0.02];
+        let (vol, sr) = compute_rolling_sharpe_vol_impl(&rets, 3, 0.0, 252.0);
+        assert!(vol[2].is_nan(), "expected NaN on variance overflow, got {}", vol[2]);
+        assert!(sr[2].is_nan());
+        for idx in 3..rets.len() {
+            assert!(vol[idx].is_finite() && vol[idx] > 0.0, "expected recovery at {}, got {}", idx, vol[idx]);
+            assert!(sr[idx].is_finite(), "expected finite sharpe at {}, got {}", idx, sr[idx]);
+        }
     }
 }

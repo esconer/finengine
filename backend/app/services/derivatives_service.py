@@ -1035,6 +1035,12 @@ class DerivativesService:
                     elif otype in ("PE", "P", "PUT"):
                         puts_raw.append(mapped)
                 if calls_raw or puts_raw:
+                    if spot is None:
+                        spot = _safe_float(summary.get("spot"))
+                    if spot is None:
+                        fut_rows = summary.get("futures") or []
+                        if fut_rows:
+                            spot = _safe_float(fut_rows[-1].get("close"))
                     result = cls.enrich_option_chain(
                         symbol=clean_sym,
                         spot=spot,
@@ -1161,10 +1167,45 @@ class DerivativesService:
         payoff_curve: Optional[List[float]] = None
         if rust_payoff_fn is not None:
             try:
-                raw_curve = rust_payoff_fn(spot_grid, parsed_legs)
+                option_legs = [
+                    (
+                        float(leg["strike"]),
+                        float(leg["premium"]),
+                        float(leg["multiplier"]),
+                        leg["option_type"] == "call",
+                        leg["side"] > 0,
+                    )
+                    for leg in parsed_legs
+                    if leg["option_type"] in ("call", "put")
+                ]
+                underlying_legs = [
+                    leg for leg in parsed_legs if leg["option_type"] == "underlying"
+                ]
+                if option_legs:
+                    rust_res = rust_payoff_fn(spot_grid, option_legs)
+                    raw_curve = (
+                        rust_res[0]
+                        if isinstance(rust_res, tuple) and len(rust_res) == 4
+                        else rust_res
+                    )
+                else:
+                    raw_curve = [0.0] * len(spot_grid)
                 if isinstance(raw_curve, (list, tuple)) and len(raw_curve) == len(spot_grid):
                     if all(_safe_float(v) is not None for v in raw_curve):
-                        payoff_curve = [round(float(v), 6) for v in raw_curve]
+                        if underlying_legs:
+                            payoff_curve = [
+                                round(
+                                    float(base)
+                                    + sum(
+                                        leg["side"] * (x - leg["strike"]) * leg["multiplier"]
+                                        for leg in underlying_legs
+                                    ),
+                                    6,
+                                )
+                                for x, base in zip(spot_grid, raw_curve)
+                            ]
+                        else:
+                            payoff_curve = [round(float(v), 6) for v in raw_curve]
             except Exception:
                 payoff_curve = None
 

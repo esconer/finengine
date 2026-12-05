@@ -147,8 +147,13 @@ async def lifespan(app: FastAPI):
                     task.cancel()
                     with suppress(asyncio.CancelledError):
                         await task
+                bs_task = websocket.broker_stream_task
+                if bs_task and not bs_task.done():
+                    bs_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await bs_task
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Failed to stop websocket update_task cleanly: %s", exc)
+                logger.warning("Failed to stop websocket tasks cleanly: %s", exc)
                 ws_shutdown_error = exc
         finally:
             await close_db_connections()

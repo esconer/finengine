@@ -465,7 +465,7 @@ def error_simulation_config():
 
 
 # Cleanup fixtures
-def _clear_service_memos():
+def _clear_service_memos() -> None:
     """Drop every process-global service memo and snapshot.
 
     These are class-level / module-level dicts on singletons, so they are
@@ -484,7 +484,11 @@ def _clear_service_memos():
     module's own initial state and the value every reader defaults to, so
     resetting to it can only remove pollution, never introduce it.
     """
+    from app.core.observability import metrics_registry
     from app.services import cache_service, cointegration_service
+    from app.services.derivatives_service import DerivativesService
+    from app.services.filings_alerts_service import get_filings_alerts_service
+    from app.services.market_data_gateway import MarketDataGateway
 
     DataService._in_memory_df_cache.clear()
     DataService._quote_memo.clear()
@@ -494,6 +498,20 @@ def _clear_service_memos():
     cointegration_service._IN_MEMORY_COINT_CACHE.clear()
     cache_service._RUNTIME_CONFIG_SNAPSHOT = None
     cache_service._RUNTIME_CONFIG_FINGERPRINT = None
+    MarketDataGateway.clear_cache()
+    DerivativesService.clear_cache()
+    get_filings_alerts_service().clear_cache()
+    metrics_registry.reset()
+
+
+def _reset_bfinance_test_config() -> None:
+    """Pin bfinance to offline-safe live_only with no remote lake URL in tests."""
+    try:
+        import bfinance as bf
+
+        bf.configure(lake_dir=None, lake_url=None, policy="live_only")
+    except Exception:
+        pass
 
 
 @pytest.fixture(autouse=True)
@@ -515,8 +533,12 @@ def reset_service_memos():
     that owns the resource (`test_db`, `isolated_database`, `seeded_positions`).
     """
     _clear_service_memos()
-    yield
-    _clear_service_memos()
+    _reset_bfinance_test_config()
+    try:
+        yield
+    finally:
+        _clear_service_memos()
+        _reset_bfinance_test_config()
 
 
 # Utility functions for tests

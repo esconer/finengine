@@ -219,8 +219,9 @@ pub(crate) fn hrp_weights_impl(cov_matrix: &[Vec<f64>]) -> Result<Vec<f64>, Stri
 /// Uses correlation distance, single-linkage clustering, quasi-diagonalization, and
 /// recursive inverse-variance bisection. Returns non-negative weights summing to 1.0.
 #[pyfunction]
-pub fn hrp_weights(cov_matrix: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
-    hrp_weights_impl(&cov_matrix).map_err(PyValueError::new_err)
+pub fn hrp_weights(py: Python<'_>, cov_matrix: Vec<Vec<f64>>) -> PyResult<Vec<f64>> {
+    py.allow_threads(|| hrp_weights_impl(&cov_matrix))
+        .map_err(PyValueError::new_err)
 }
 
 // ---------------------------------------------------------------------------
@@ -441,6 +442,15 @@ fn splitmix64_next(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// Derive an independent per-path SplitMix64 seed using a mixing multiplier
+/// distinct from the SplitMix64 Weyl increment (`0x9E37_79B9_7F4A_7C15`) so
+/// consecutive paths never step onto overlapping subsequences.
+#[inline]
+fn path_rng_seed(seed: u64, path_idx: usize) -> u64 {
+    let mut state = seed ^ (path_idx as u64).wrapping_mul(0xD1B5_4A32_D192_ED03);
+    splitmix64_next(&mut state)
+}
+
 /// Uniform f64 strictly in (0, 1) from SplitMix64.
 #[inline]
 fn splitmix64_uniform01(state: &mut u64) -> f64 {
@@ -579,7 +589,7 @@ pub(crate) fn monte_carlo_stress_paths_impl(
     let mut terminal_returns: Vec<f64> = (0..n_paths)
         .into_par_iter()
         .map(|p| {
-            let mut rng = seed.wrapping_add((p as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut rng = path_rng_seed(seed, p);
             let mut z = vec![0.0_f64; n];
             let mut k = 0usize;
             while k < n {
@@ -741,5 +751,26 @@ mod tests {
         // Invalid inputs
         assert!(monte_carlo_stress_paths_impl(&weights, &means, &cov_psd, 0, 21, 1).is_err());
         assert!(monte_carlo_stress_paths_impl(&[f64::NAN, 0.5], &means, &cov_psd, 10, 5, 1).is_err());
+    }
+
+    #[test]
+    fn test_monte_carlo_path_rng_seeds_no_weyl_overlap() {
+        // Verify path 2's initial draws do not repeat path 0's 3rd/4th draws.
+        let seed = 42u64;
+        let mut s0 = path_rng_seed(seed, 0);
+        let _p0_0 = splitmix64_uniform01(&mut s0);
+        let _p0_1 = splitmix64_uniform01(&mut s0);
+        let p0_2 = splitmix64_uniform01(&mut s0);
+        let p0_3 = splitmix64_uniform01(&mut s0);
+
+        let mut s2 = path_rng_seed(seed, 2);
+        let p2_0 = splitmix64_uniform01(&mut s2);
+        let p2_1 = splitmix64_uniform01(&mut s2);
+        assert_ne!(p2_0, p0_2);
+        assert_ne!(p2_1, p0_3);
+
+        let mut s1 = path_rng_seed(seed, 1);
+        let p1_0 = splitmix64_uniform01(&mut s1);
+        assert_ne!(p1_0, _p0_1);
     }
 }

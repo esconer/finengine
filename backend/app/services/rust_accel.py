@@ -1130,7 +1130,9 @@ def _drawdown_metrics_python(returns: Sequence[float]) -> Tuple[float, int, int,
     for i, raw in enumerate(returns):
         rf = float(raw)
         r = max(rf, -1.0) if math.isfinite(rf) else 0.0
-        equity *= 1.0 + r
+        next_equity = equity * (1.0 + r)
+        if math.isfinite(next_equity):
+            equity = next_equity
         if equity >= running_peak:
             if in_drawdown:
                 rec_days = max(0, i - dd_start_idx)
@@ -1143,7 +1145,11 @@ def _drawdown_metrics_python(returns: Sequence[float]) -> Tuple[float, int, int,
             if not in_drawdown:
                 in_drawdown = True
                 dd_start_idx = running_peak_idx
-            dd = max(0.0, min(1.0, (running_peak - equity) / running_peak)) if running_peak > 0.0 else 0.0
+            dd = (
+                max(0.0, min(1.0, (running_peak - equity) / running_peak))
+                if (running_peak > 0.0 and math.isfinite(running_peak) and math.isfinite(equity))
+                else 0.0
+            )
             if dd > max_dd:
                 max_dd = dd
                 best_peak_idx = running_peak_idx
@@ -1151,7 +1157,12 @@ def _drawdown_metrics_python(returns: Sequence[float]) -> Tuple[float, int, int,
 
     current_dd = (
         max(0.0, min(1.0, (running_peak - equity) / running_peak))
-        if (running_peak > 0.0 and equity < running_peak)
+        if (
+            running_peak > 0.0
+            and math.isfinite(running_peak)
+            and math.isfinite(equity)
+            and equity < running_peak
+        )
         else 0.0
     )
     return (max_dd, best_peak_idx, best_trough_idx, max_recovery_days, current_dd)
@@ -1924,6 +1935,12 @@ def _splitmix64_next_py(state: int) -> Tuple[int, int]:
     return state, (z ^ (z >> 31)) & _MASK64
 
 
+def _path_rng_seed_py(seed_u64: int, path_idx: int) -> int:
+    state = (seed_u64 ^ ((path_idx * 0xD1B54A32D192ED03) & _MASK64)) & _MASK64
+    _, mixed = _splitmix64_next_py(state)
+    return mixed
+
+
 def _cholesky_psd_safe_py(cov: List[List[float]]) -> List[List[float]]:
     import math
 
@@ -2022,7 +2039,7 @@ def _monte_carlo_stress_paths_python(
 
     terminal_returns: List[float] = []
     for p in range(n_paths):
-        rng = (seed_u64 + ((p * 0x9E3779B97F4A7C15) & _MASK64)) & _MASK64
+        rng = _path_rng_seed_py(seed_u64, p)
         z = [0.0] * n
         k = 0
         while k < n:
@@ -2212,14 +2229,27 @@ def _compute_rolling_sharpe_vol_python(
         if i + 1 < window or invalid_count > 0:
             continue
 
+        sl = returns[i + 1 - window : i + 1]
+        if not math.isfinite(s) or not math.isfinite(s2):
+            s = sum(sl)
+            s2 = sum(v * v for v in sl)
+
         mean = s * inv_w
         var = (s2 - s * mean) * inv_wm1
         if not math.isfinite(var) or var <= 1.0e-12 * (s2 * inv_w + 1.0e-30):
-            sl = returns[i + 1 - window : i + 1]
             exact_mean = sum(sl) * inv_w
-            var = sum((v - exact_mean) ** 2 for v in sl) * inv_wm1
+            mean = exact_mean
+            if math.isfinite(exact_mean):
+                var = sum((v - exact_mean) * (v - exact_mean) for v in sl) * inv_wm1
+            else:
+                var = float("nan")
 
-        if not math.isfinite(var) or var <= 1.0e-30 * (mean * mean + 1.0):
+        if not math.isfinite(var):
+            roll_vol[i] = float("nan")
+            roll_sharpe[i] = float("nan")
+            continue
+
+        if var <= 1.0e-30 * (mean * mean + 1.0):
             roll_vol[i] = 0.0
             roll_sharpe[i] = float("nan")
             continue

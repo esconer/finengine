@@ -794,9 +794,26 @@ class KiteTickAdapter(BrokerTickAdapter):
             return
         base_url = self.ws_url or self.DEFAULT_WS_URL
         url = f"{base_url}?access_token={self.token}" if "access_token=" not in base_url else base_url
+        reverse_tokens = {sym: token for token, sym in self.token_map.items()}
+        instrument_tokens: list[int] = []
+        for s in symbols:
+            norm = _normalize_symbol(s)
+            if not norm:
+                continue
+            token = reverse_tokens.get(norm)
+            if token is not None:
+                instrument_tokens.append(token)
+            elif norm.isdigit():
+                instrument_tokens.append(int(norm))
+        if not instrument_tokens:
+            logger.warning(
+                "KiteTickAdapter has no mapped integer instrument tokens for %s",
+                list(symbols),
+            )
+            return
         subscribe_payload = {
             "a": "subscribe",
-            "v": [_normalize_symbol(s) for s in symbols],
+            "v": instrument_tokens,
         }
         async for tick in self._stream_json_websocket(
             url, {}, subscribe_payload, stop_event=stop_event

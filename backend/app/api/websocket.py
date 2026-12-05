@@ -683,7 +683,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
                                 adapter = None
                             if adapter is not None:
                                 broker_stream_task = asyncio.create_task(
-                                    run_broker_tick_stream(adapter=adapter)
+                                    run_broker_tick_stream()
                                 )
 
             elif msg_type == "unsubscribe":

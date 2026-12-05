@@ -79,6 +79,7 @@ async def get_fpi_monthly_flows(
         records = await MarketDataGateway.get_fpi_monthly_flows(start=start, end=end)
         return {
             "count": len(records),
+            "latest": records[-1] if records else None,
             "records": records,
         }
     except HTTPException:

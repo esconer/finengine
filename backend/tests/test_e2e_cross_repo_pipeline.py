@@ -12,7 +12,6 @@ from pathlib import Path
 
 import bfinance as bf
 import httpx
-import numpy as np
 import pandas as pd
 import pytest
 

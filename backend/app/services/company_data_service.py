@@ -169,13 +169,30 @@ class CompanyDataService:
         is_bf_mocked = bfinance.Ticker is not DataService._BF_TICKER_REAL
 
         def _fetch_bf() -> Optional[Dict[str, Any]]:
+            nonlocal had_outage
             try:
                 import bfinance as bf
                 t = bf.Ticker(norm_ticker)
                 profile = MarketDataGateway.get_profile_sync(norm_ticker, ticker_obj=t, policy="lake_first")
+                if getattr(t, "_profile_degraded", False) is True:
+                    had_outage = True
+                    return None
                 if not profile or not profile.name:
                     return None
                 r = profile.ratios
+                if getattr(profile, "company_id", None) == 0 and not any(
+                    v is not None
+                    for v in (
+                        getattr(r, "market_cap", None),
+                        getattr(r, "current_price", None),
+                        getattr(r, "stock_pe", None),
+                        getattr(r, "book_value", None),
+                        getattr(r, "eps_ttm", None),
+                        getattr(profile, "about", None),
+                        getattr(profile, "sector", None),
+                    )
+                ):
+                    return None
                 info = getattr(t, 'info', {}) or {}
 
                 out = {
@@ -217,7 +234,6 @@ class CompanyDataService:
                 filtered = {k: v for k, v in out.items() if v is not None}
                 return filtered if len(filtered) > 2 else None
             except Exception as exc:
-                nonlocal had_outage
                 had_outage = True
                 # WARNING, not DEBUG: a total bfinance outage must be visible at
                 # the configured default level (INFO), where debug() emits

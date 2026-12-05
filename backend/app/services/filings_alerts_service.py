@@ -237,13 +237,21 @@ class FilingsAlertsService:
             self._feed_cache.clear()
 
     def _feed_cache_get(self, key: Tuple[Any, ...]) -> Optional[List[Dict[str, Any]]]:
+        from app.services.cache_service import (
+            cache_generation_is_current,
+            get_runtime_cache_snapshot,
+        )
+
+        runtime_cfg = get_runtime_cache_snapshot()
+        if runtime_cfg is not None and not runtime_cfg.enabled:
+            return None
         with self._feed_cache_lock:
             entry = self._feed_cache.get(key)
             if entry is None:
                 record_cache_event("filings_alerts", False)
                 return None
-            ts, ttl, payload = entry
-            if time.monotonic() - ts > ttl:
+            ts, ttl, entry_gen, payload = entry
+            if not cache_generation_is_current(entry_gen) or time.monotonic() - ts > ttl:
                 self._feed_cache.pop(key, None)
                 record_cache_event("filings_alerts", False)
                 return None
@@ -251,10 +259,28 @@ class FilingsAlertsService:
             record_cache_event("filings_alerts", True)
             return copy.deepcopy(payload)
 
-    def _feed_cache_set(self, key: Tuple[Any, ...], payload: List[Dict[str, Any]]) -> None:
+    def _feed_cache_set(
+        self,
+        key: Tuple[Any, ...],
+        payload: List[Dict[str, Any]],
+        *,
+        generation: Optional[int] = None,
+    ) -> None:
+        from app.services.cache_service import (
+            cache_generation_is_current,
+            get_cache_generation,
+            get_runtime_cache_snapshot,
+        )
+
+        runtime_cfg = get_runtime_cache_snapshot()
+        if runtime_cfg is not None and not runtime_cfg.enabled:
+            return
+        gen = generation if generation is not None else get_cache_generation()
+        if not cache_generation_is_current(gen):
+            return
         ttl = self._FEED_CACHE_TTL_POPULATED if payload else self._FEED_CACHE_TTL_EMPTY
         with self._feed_cache_lock:
-            self._feed_cache[key] = (time.monotonic(), ttl, copy.deepcopy(payload))
+            self._feed_cache[key] = (time.monotonic(), ttl, gen, copy.deepcopy(payload))
             self._feed_cache.move_to_end(key)
             while len(self._feed_cache) > self._FEED_CACHE_MAX_ENTRIES:
                 self._feed_cache.popitem(last=False)
@@ -587,6 +613,9 @@ class FilingsAlertsService:
             return []
 
         norm_ticker = _normalize_ticker(ticker) if ticker and ticker.strip() else None
+        from app.services.cache_service import get_cache_generation
+
+        generation = get_cache_generation()
         cache_key = ("corporate_filings", norm_ticker or "", cap, id(bf))
         cached = self._feed_cache_get(cache_key)
         if cached is not None:
@@ -659,7 +688,7 @@ class FilingsAlertsService:
                 logger.warning("Lake corporate filings fallback failed: %s", type(exc).__name__)
 
         result = [scrub_non_finite(item) for item in records[:cap]]
-        self._feed_cache_set(cache_key, result)
+        self._feed_cache_set(cache_key, result, generation=generation)
         return result
 
     def get_bulk_block_deals(
@@ -675,6 +704,9 @@ class FilingsAlertsService:
             return []
 
         norm_ticker = _normalize_ticker(ticker) if ticker and ticker.strip() else None
+        from app.services.cache_service import get_cache_generation
+
+        generation = get_cache_generation()
         cache_key = ("bulk_block_deals", norm_ticker or "", cap, id(bf))
         cached = self._feed_cache_get(cache_key)
         if cached is not None:
@@ -714,6 +746,8 @@ class FilingsAlertsService:
                             row_sym = str(
                                 row.get("ticker")
                                 or row.get("symbol")
+                                or row.get("Symbol")
+                                or row.get("SYMBOL")
                                 or row.get("nse_symbol")
                                 or ""
                             ).upper()
@@ -729,7 +763,7 @@ class FilingsAlertsService:
             logger.warning("Bulk/block deals lookup failed: %s", type(exc).__name__)
 
         result = [scrub_non_finite(item) for item in records[:cap]]
-        self._feed_cache_set(cache_key, result)
+        self._feed_cache_set(cache_key, result, generation=generation)
         return result
 
     # ---- Async wrappers for FastAPI routes ---------------------------------

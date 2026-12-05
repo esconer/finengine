@@ -579,7 +579,8 @@ async def trigger_lake_sync(payload: Optional[LakeSyncRequest] = None):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Lake sync failed: {exc}")
+        logger.warning("Lake sync failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail=f"Lake sync failed: {type(exc).__name__}")
 
 
 @router.get("/{ticker}", response_model=StockTimeseriesResponse)

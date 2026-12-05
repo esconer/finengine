@@ -304,7 +304,7 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
         except Exception:
             duration_ms = (time.perf_counter() - start) * 1000.0
             route_obj = request.scope.get("route")
-            route_path = getattr(route_obj, "path", raw_path) if route_obj is not None else raw_path
+            route_path = getattr(route_obj, "path", "__unmatched__") if route_obj is not None else "__unmatched__"
             metrics_registry.record_request(f"{method} {route_path}", 500, duration_ms)
             _emit_structured_request_log(
                 level=logging.ERROR,
@@ -321,7 +321,7 @@ class ObservabilityMiddleware(BaseHTTPMiddleware):
         response.headers["X-Request-ID"] = request_id
 
         route_obj = request.scope.get("route")
-        route_path = getattr(route_obj, "path", raw_path) if route_obj is not None else raw_path
+        route_path = getattr(route_obj, "path", "__unmatched__") if route_obj is not None else "__unmatched__"
         metrics_registry.record_request(f"{method} {route_path}", status_code, duration_ms)
 
         level = logging.ERROR if status_code >= 500 else logging.INFO

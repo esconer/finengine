@@ -440,12 +440,27 @@ def run_walk_forward_backtest(
             "weights": {a: round(float(w), 4) for a, w in zip(assets, new_weights)}
         })
 
-        test_chunk = returns.iloc[t_start:t_end]
+        test_chunk = pit_masked_returns.iloc[t_start:t_end] if pit_active_mask is not None else returns.iloc[t_start:t_end]
         chunk_vals = test_chunk.to_numpy(dtype=float)
         chunk_index = test_chunk.index
 
         for offset, row_name in enumerate(chunk_index):
-            row = chunk_vals[offset]
+            raw_row = chunk_vals[offset]
+            if pit_active_mask is not None:
+                bar_active = np.isfinite(raw_row)
+                row = np.where(bar_active, raw_row, 0.0)
+                if (current_weights > 0.0).any() and not bar_active[current_weights > 0.0].all():
+                    rem = np.where(bar_active, current_weights, 0.0)
+                    rem_sum = float(rem.sum())
+                    current_weights = rem / rem_sum if rem_sum > 0.0 else np.zeros_like(current_weights)
+                if (bench_bh_weights > 0.0).any() and not bar_active[bench_bh_weights > 0.0].all():
+                    b_rem = np.where(bar_active, bench_bh_weights, 0.0)
+                    b_sum = float(b_rem.sum())
+                    bench_bh_weights = b_rem / b_sum if b_sum > 0.0 else np.zeros_like(bench_bh_weights)
+                if float(bench_bh_weights.sum()) == 0.0 and bar_active.any():
+                    bench_bh_weights = np.where(bar_active, 1.0 / float(bar_active.sum()), 0.0)
+            else:
+                row = raw_row
             gross_strat_ret = float(current_weights @ row)
             gross_bench_ret = float(bench_bh_weights @ row)
 

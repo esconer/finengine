@@ -261,30 +261,40 @@ class MarketDataGateway:
                 cache_enabled = runtime_cfg.enabled if runtime_cfg is not None else True
                 pkey = (str(ticker or "").strip().upper(), str(policy))
                 if not force_refresh and cache_enabled:
-                    entry = cls._profile_cache.get(pkey)
-                    if entry is not None:
-                        ts, entry_gen, cached_prof = entry
-                        if (
-                            entry_gen == generation
-                            and cache_generation_is_current(generation)
-                            and time.monotonic() - ts <= cls._RESPONSE_CACHE_TTL_SECONDS
-                        ):
-                            cls._profile_cache.move_to_end(pkey)
-                            record_cache_event("market_data_gateway_profile", True)
-                            if ticker_obj is not None:
-                                try:
-                                    ticker_obj._profile = cached_prof
-                                except Exception:
-                                    pass
-                            return cached_prof
-                        cls._profile_cache.pop(pkey, None)
+                    cached_prof = None
+                    with cls._cache_lock:
+                        entry = cls._profile_cache.get(pkey)
+                        if entry is not None:
+                            ts, entry_gen, candidate_prof = entry
+                            if (
+                                entry_gen == generation
+                                and cache_generation_is_current(generation)
+                                and time.monotonic() - ts <= cls._RESPONSE_CACHE_TTL_SECONDS
+                            ):
+                                cls._profile_cache.move_to_end(pkey)
+                                cached_prof = candidate_prof
+                            else:
+                                cls._profile_cache.pop(pkey, None)
+                    if cached_prof is not None:
+                        record_cache_event("market_data_gateway_profile", True)
+                        if ticker_obj is not None:
+                            try:
+                                ticker_obj._profile = cached_prof
+                            except Exception:
+                                pass
+                        return cached_prof
                     record_cache_event("market_data_gateway_profile", False)
                 prof = t.get_profile(force_refresh=force_refresh) if force_refresh else t.profile
-                if cache_enabled and cache_generation_is_current(generation):
-                    cls._profile_cache[pkey] = (time.monotonic(), generation, prof)
-                    cls._profile_cache.move_to_end(pkey)
-                    while len(cls._profile_cache) > cls._RESPONSE_CACHE_MAX_ENTRIES:
-                        cls._profile_cache.popitem(last=False)
+                if (
+                    cache_enabled
+                    and cache_generation_is_current(generation)
+                    and getattr(t, "_profile_degraded", False) is not True
+                ):
+                    with cls._cache_lock:
+                        cls._profile_cache[pkey] = (time.monotonic(), generation, prof)
+                        cls._profile_cache.move_to_end(pkey)
+                        while len(cls._profile_cache) > cls._RESPONSE_CACHE_MAX_ENTRIES:
+                            cls._profile_cache.popitem(last=False)
                 return prof
             # Legacy test doubles may only stub `_ensure_profile` or monkeypatch bf.Ticker to a callable
             if hasattr(t, "get_profile") and callable(t.get_profile) and force_refresh:
@@ -520,6 +530,16 @@ class MarketDataGateway:
         records: List[Dict[str, Any]] = []
         for row in _extract_dated_rows(df):
             clean = {str(k): _scrub_json_scalar(v) for k, v in row.items()}
+            dt_val = _safe_date_str(_row_get_ci(clean, "Date", "Month", "date", "month"))
+            cat_val = _safe_str(_row_get_ci(clean, "Category", "category"))
+            aum_val = _safe_float(_row_get_ci(clean, "AUM_Cr", "NetAUM_Cr", "aum_cr"))
+            flow_val = _safe_float(_row_get_ci(clean, "NetFlow_Cr", "NetInflow_Cr", "net_flow_cr"))
+            folios_val = _scrub_json_scalar(_row_get_ci(clean, "Folios", "folios"))
+            clean.setdefault("date", dt_val)
+            clean.setdefault("category", cat_val)
+            clean.setdefault("aum_cr", aum_val)
+            clean.setdefault("net_flow_cr", flow_val)
+            clean.setdefault("folios", folios_val)
             records.append(clean)
         return records
 
@@ -542,6 +562,20 @@ class MarketDataGateway:
         records: List[Dict[str, Any]] = []
         for row in _extract_dated_rows(df):
             clean = {str(k): _scrub_json_scalar(v) for k, v in row.items()}
+            dt_val = _safe_date_str(_row_get_ci(clean, "Date", "date"))
+            eq_val = _safe_float(_row_get_ci(clean, "Equity_Net_Cr", "EquityNet_Cr", "equity_net_cr"))
+            debt_val = _safe_float(_row_get_ci(clean, "Debt_Net_Cr", "DebtNet_Cr", "debt_net_cr"))
+            hyb_val = _safe_float(_row_get_ci(clean, "Hybrid_Net_Cr", "HybridNet_Cr", "hybrid_net_cr"))
+            tot_val = _safe_float(_row_get_ci(clean, "Total_Net_Cr", "TotalNet_Cr", "total_net_cr"))
+            src_val = _safe_str(_row_get_ci(clean, "Source", "source"))
+            clean.setdefault("date", dt_val)
+            clean.setdefault("equity_net_cr", eq_val)
+            clean.setdefault("debt_net_cr", debt_val)
+            if hyb_val is not None:
+                clean.setdefault("hybrid_net_cr", hyb_val)
+            clean.setdefault("total_net_cr", tot_val)
+            if src_val is not None:
+                clean.setdefault("source", src_val)
             records.append(clean)
         return records
 
@@ -795,6 +829,7 @@ class MarketDataGateway:
         total_put_oi = 0.0
         has_oi = False
 
+        spot_price: Optional[float] = None
         if not oc_df.empty:
             if "Date" in oc_df.columns:
                 max_dt = pd.to_datetime(oc_df["Date"], errors="coerce").max()
@@ -810,6 +845,11 @@ class MarketDataGateway:
                     continue
                 exp_norm = pd.Timestamp(exp).strftime("%Y-%m-%d") if len(exp) >= 8 else exp
                 expiries_set.add(exp_norm)
+                underlying_val = _safe_float(
+                    _row_get_ci(r, "UnderlyingPrice", "Underlying", "UnderlyingValue", "UndrlygPric", "Spot")
+                )
+                if spot_price is None and underlying_val is not None and underlying_val > 0:
+                    spot_price = underlying_val
                 oi = _safe_float(r.get("OpenInterest") if "OpenInterest" in r else r.get("OI"))
                 if oi is not None:
                     has_oi = True
@@ -825,6 +865,7 @@ class MarketDataGateway:
                         "close": _safe_float(r.get("Close")),
                         "open_interest": oi,
                         "volume": _safe_float(r.get("Volume") if "Volume" in r else r.get("Contracts")),
+                        "underlying": underlying_val,
                     }
                 )
 
@@ -887,10 +928,14 @@ class MarketDataGateway:
         else:
             max_pain = _compute_max_pain(option_chain) if option_chain else None
 
+        if spot_price is None and futures:
+            spot_price = _safe_float(futures[-1].get("close"))
+
         result = {
             "data_status": "available" if has_symbol_data else ("partial" if has_market_data else "unavailable"),
             "symbol": clean_sym,
             "as_of": as_of,
+            "spot": spot_price,
             "pcr_oi": pcr_oi,
             "total_call_oi": total_call_oi if has_oi else None,
             "total_put_oi": total_put_oi if has_oi else None,

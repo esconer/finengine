@@ -209,6 +209,38 @@ def clear_service_memos() -> list[str]:
     except Exception as exc:  # pragma: no cover - defensive import boundary
         logger.warning("Could not reset tail response memo: %s", type(exc).__name__)
 
+    try:
+        from app.services.market_data_gateway import MarketDataGateway
+
+        MarketDataGateway.clear_cache()
+        cleared.append("market_data_gateway")
+    except Exception as exc:  # pragma: no cover - defensive import boundary
+        logger.warning("Could not reset MarketDataGateway memos: %s", type(exc).__name__)
+
+    try:
+        from app.services.derivatives_service import DerivativesService
+
+        DerivativesService.clear_cache()
+        cleared.append("derivatives_chain")
+    except Exception as exc:  # pragma: no cover - defensive import boundary
+        logger.warning("Could not reset DerivativesService memo: %s", type(exc).__name__)
+
+    try:
+        from app.services.filings_alerts_service import get_filings_alerts_service
+
+        get_filings_alerts_service().clear_cache()
+        cleared.append("filings_alerts")
+    except Exception as exc:  # pragma: no cover - defensive import boundary
+        logger.warning("Could not reset FilingsAlertsService memo: %s", type(exc).__name__)
+
+    try:
+        from app.core.observability import metrics_registry
+
+        metrics_registry.reset()
+        cleared.append("observability_metrics")
+    except Exception as exc:  # pragma: no cover - defensive import boundary
+        logger.warning("Could not reset observability metrics: %s", type(exc).__name__)
+
     return cleared
 
 

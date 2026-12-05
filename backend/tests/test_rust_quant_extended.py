@@ -338,3 +338,31 @@ class TestMonteCarloStressPaths:
         # Strongly negative-definite covariance rejected
         with pytest.raises(ValueError):
             rust_accel.monte_carlo_stress_paths([0.5, 0.5], [0.0, 0.0], [[1.0, 5.0], [5.0, 1.0]], 100, 5, 1, force_python=force_py)
+
+    def test_prng_path_seeds_non_overlapping_and_rolling_sharpe_overflow_parity(self) -> None:
+        # 1. Path RNG seeds must not step along the Weyl sequence (no duplicate asset shocks across paths)
+        s0 = rust_accel._path_rng_seed_py(42, 0)
+        s0, _ = rust_accel._splitmix64_next_py(s0)
+        s0, _ = rust_accel._splitmix64_next_py(s0)
+        _, p0_draw2 = rust_accel._splitmix64_next_py(s0)
+        s2 = rust_accel._path_rng_seed_py(42, 2)
+        _, p2_draw0 = rust_accel._splitmix64_next_py(s2)
+        assert p2_draw0 != p0_draw2
+
+        # 2. Multi-asset (n=6) uncorrelated Monte Carlo parity + close to analytical lognormal quantiles
+        n = 6
+        cov = np.eye(n) * 0.0002
+        rs = rust_accel.monte_carlo_stress_paths([1.0 / n] * n, [0.0] * n, cov, 4000, 21, 123)
+        py = rust_accel.monte_carlo_stress_paths([1.0 / n] * n, [0.0] * n, cov, 4000, 21, 123, force_python=True)
+        assert np.allclose(rs, py, rtol=TOL, atol=TOL)
+        # Portfolio daily sigma = sqrt(0.0002 / 6) -> 21d sigma ~ 0.02646 -> p5 ~ -0.043
+        assert -0.06 < rs[0] < -0.025
+
+        # 3. Rolling Sharpe/vol overflow must emit NaN (never 0.0 vol) and recover after window exit
+        rets = [1.0e200, 0.01, -0.02, 0.03, -0.01, 0.02]
+        vol_r, sr_r = rust_accel.compute_rolling_sharpe_vol(rets, 3, 0.0, 252.0)
+        vol_p, sr_p = rust_accel.compute_rolling_sharpe_vol(rets, 3, 0.0, 252.0, force_python=True)
+        assert math.isnan(vol_r[2]) and math.isnan(vol_p[2])
+        assert math.isnan(sr_r[2]) and math.isnan(sr_p[2])
+        assert np.allclose(vol_r[3:], vol_p[3:], rtol=TOL, atol=TOL)
+        assert all(math.isfinite(v) and v > 0.0 for v in vol_r[3:])
