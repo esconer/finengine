@@ -1256,6 +1256,32 @@ export const mutualFundsApi = {
   },
 };
 
+function daysAgoIsoDate(days: number): string {
+  const dt = new Date(Date.now() - Math.max(0, days) * 86_400_000);
+  return dt.toISOString().slice(0, 10);
+}
+
+function buildMacroDateParams(params?: {
+  start?: string;
+  end?: string;
+  days?: number;
+  months?: number;
+}): { start?: string; end?: string } | undefined {
+  if (!params) return undefined;
+  const query: { start?: string; end?: string } = {};
+  if (params.start) {
+    query.start = params.start;
+  } else if (typeof params.days === 'number' && Number.isFinite(params.days) && params.days > 0) {
+    query.start = daysAgoIsoDate(params.days);
+  } else if (typeof params.months === 'number' && Number.isFinite(params.months) && params.months > 0) {
+    query.start = daysAgoIsoDate(Math.round(params.months * 31));
+  }
+  if (params.end) {
+    query.end = params.end;
+  }
+  return Object.keys(query).length > 0 ? query : undefined;
+}
+
 // Macro, FX & FPI Monthly Flows API
 export const macroApi = {
   async getFxRates(params?: {
@@ -1263,7 +1289,9 @@ export const macroApi = {
     end?: string;
     days?: number;
   }): Promise<MacroFxResponse> {
-    const response = await apiClient.get('/macro/fx', { params });
+    const response = await apiClient.get('/macro/fx', {
+      params: buildMacroDateParams(params),
+    });
     return response.data;
   },
 
@@ -1272,7 +1300,9 @@ export const macroApi = {
     end?: string;
     days?: number;
   }): Promise<MacroRatesResponse> {
-    const response = await apiClient.get('/macro/rates', { params });
+    const response = await apiClient.get('/macro/rates', {
+      params: buildMacroDateParams(params),
+    });
     return response.data;
   },
 
@@ -1281,7 +1311,9 @@ export const macroApi = {
     end?: string;
     months?: number;
   }): Promise<FpiMonthlyResponse> {
-    const response = await apiClient.get('/macro/fpi-monthly', { params });
+    const response = await apiClient.get('/macro/fpi-monthly', {
+      params: buildMacroDateParams(params),
+    });
     return response.data;
   },
 };
@@ -1294,6 +1326,7 @@ export interface OptionQuoteGreeks {
   ltp?: number | null;
   close?: number | null;
   last_price?: number | null;
+  theoretical_price?: number | null;
   bid?: number | null;
   ask?: number | null;
   oi?: number | null;
@@ -1350,12 +1383,14 @@ export interface DerivativesChainResponse {
   chain?: OptionChainStrikeRow[];
   strikes?: OptionChainStrikeRow[];
   option_chain?: OptionChainStrikeRow[];
+  calls?: OptionChainStrikeRow[];
+  puts?: OptionChainStrikeRow[];
 }
 
 export interface OptionGreeksRequest {
   spot: number;
   strike: number;
-  time_to_expiry_years: number;
+  time_to_expiry: number;
   risk_free_rate: number;
   volatility: number;
   option_type: 'CE' | 'PE' | 'call' | 'put';
@@ -1374,7 +1409,8 @@ export interface OptionGreeksResponse {
 
 export interface StrategyLegInput {
   option_type: 'CE' | 'PE';
-  action: 'BUY' | 'SELL';
+  side?: 'long' | 'short' | 'buy' | 'sell' | 'LONG' | 'SHORT' | 'BUY' | 'SELL';
+  action?: 'BUY' | 'SELL';
   strike: number;
   premium: number;
   quantity: number;
@@ -1400,12 +1436,16 @@ export interface StrategyPayoffPoint {
 export interface StrategyPayoffResponse {
   max_profit: number | string | null;
   max_loss: number | string | null;
+  max_profit_unlimited?: boolean;
+  max_loss_unlimited?: boolean;
   breakevens: number[];
   net_premium?: number | null;
   net_debit_credit?: number | null;
+  spot_grid?: number[];
+  expiry_payoff?: number[];
   payoff_curve?: StrategyPayoffPoint[];
   curve?: StrategyPayoffPoint[];
-  points?: StrategyPayoffPoint[];
+  points?: number | StrategyPayoffPoint[];
 }
 
 export interface LedgerTaxReportResponse {
@@ -1441,7 +1481,6 @@ export const derivativesApi = {
     symbol: string,
     params?: {
       expiry?: string;
-      spot?: number;
       risk_free_rate?: number;
     }
   ): Promise<DerivativesChainResponse> {
@@ -1466,29 +1505,46 @@ export const derivativesApi = {
 export const ledgerApi = {
   async getTaxReport(
     portfolioId: string | number,
-    params?: { fy?: string }
+    params?: { financial_year?: string; fy?: string; grandfathering_fmv?: string }
   ): Promise<LedgerTaxReportResponse> {
+    const queryParams: Record<string, string> = {};
+    const financialYear = params?.financial_year ?? params?.fy;
+    if (financialYear) {
+      queryParams.financial_year = financialYear;
+    }
+    if (params?.grandfathering_fmv) {
+      queryParams.grandfathering_fmv = params.grandfathering_fmv;
+    }
     const response = await apiClient.get(
-      `/ledger/portfolios/${encodeURIComponent(String(portfolioId))}/tax-report`,
-      { params }
+      `/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/tax-report`,
+      { params: Object.keys(queryParams).length > 0 ? queryParams : undefined }
     );
     return response.data;
   },
 
   async importCsv(
     portfolioId: string | number,
-    payload: { csv_content: string; broker?: string } | File
+    payload: { csv_content: string; broker_format?: string; broker?: string } | File,
+    brokerFormat?: string
   ): Promise<LedgerCsvImportResponse> {
-    const url = `/ledger/portfolios/${encodeURIComponent(String(portfolioId))}/import-csv`;
-    if (typeof File !== 'undefined' && payload instanceof File) {
+    const url = `/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/import-csv`;
+    if (!('csv_content' in payload)) {
       const formData = new FormData();
       formData.append('file', payload);
+      if (brokerFormat) {
+        formData.append('broker_format', brokerFormat);
+      }
       const response = await apiClient.post(url, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       return response.data;
     }
-    const response = await apiClient.post(url, payload);
+    const resolvedFormat = payload.broker_format ?? payload.broker ?? brokerFormat;
+    const wireBody: Record<string, string> = { csv_content: payload.csv_content };
+    if (resolvedFormat) {
+      wireBody.broker_format = resolvedFormat;
+    }
+    const response = await apiClient.post(url, wireBody);
     return response.data;
   },
 };

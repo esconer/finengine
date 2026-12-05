@@ -9,7 +9,15 @@ export default defineConfig({
         globals: true,
         environment: 'jsdom',
         pool: 'threads',
+        maxWorkers: 4,
         setupFiles: ['./src/test/setup.ts'],
+        exclude: [
+            '**/node_modules/**',
+            '**/dist/**',
+            '**/.next/**',
+            '**/e2e/**',
+            '**/*.spec.*',
+        ],
         coverage: {
             provider: 'v8',
             reporter: ['text', 'json', 'html'],

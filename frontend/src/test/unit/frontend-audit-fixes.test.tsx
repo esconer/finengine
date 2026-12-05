@@ -9,7 +9,7 @@ import {
 } from '@/lib/utils';
 import { formatRelativeTime } from '@/components/ui/LoadingState';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
-import apiClient, { portfolioApi, dataApi } from '@/lib/api';
+import apiClient, { portfolioApi, dataApi, ledgerApi, macroApi } from '@/lib/api';
 import PortfolioLedgerPage from '@/app/dashboard/ledger/page';
 
 describe('Numeric formatter edge cases (Infinity & negative scaling)', () => {
@@ -170,5 +170,35 @@ describe('PortfolioLedgerPage canonical backend wire contracts', () => {
     // Tax lot from `tax_lots` key rendered without crashing on absent holding_days/term_class
     expect(screen.getAllByText('M&M.NS').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByTestId('xirr-status-note').textContent).toContain('Cash flows: 1');
+  });
+});
+
+describe('Ledger & Macro API client wire contracts', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('routes ledgerApi tax-report and import-csv to /portfolio/portfolios/... with canonical param names', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { summary: {} } });
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({ data: { imported_count: 1 } });
+
+    await ledgerApi.getTaxReport('default', { fy: 'FY2024-25' });
+    expect(getSpy).toHaveBeenCalledWith('/portfolio/portfolios/default/tax-report', {
+      params: { financial_year: 'FY2024-25' },
+    });
+
+    await ledgerApi.importCsv('default', { csv_content: 'ticker,qty\nTCS.NS,1', broker: 'zerodha' });
+    expect(postSpy).toHaveBeenCalledWith('/portfolio/portfolios/default/import-csv', {
+      csv_content: 'ticker,qty\nTCS.NS,1',
+      broker_format: 'zerodha',
+    });
+  });
+
+  it('translates macroApi days/months into ISO start dates', async () => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockResolvedValue({ data: { count: 0, records: [] } });
+    await macroApi.getFxRates({ days: 30 });
+    expect(getSpy).toHaveBeenCalledWith('/macro/fx', {
+      params: { start: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) },
+    });
   });
 });

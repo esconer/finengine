@@ -41,7 +41,6 @@ import {
   type DerivativesChainResponse,
   type OptionChainStrikeRow,
   type OptionQuoteGreeks,
-  type StrategyLegInput,
   type StrategyPayoffResponse,
 } from '@/lib/api';
 import { exportToCsv, printTearSheet } from '@/lib/exportUtils';
@@ -131,6 +130,39 @@ function buildSplitChain(
 ): SplitStrikeRow[] {
   const byStrike = new Map<number, SplitStrikeRow>();
 
+  const rawCalls = Array.isArray(chainRes?.calls) ? chainRes.calls : [];
+  const rawPuts = Array.isArray(chainRes?.puts) ? chainRes.puts : [];
+
+  if (rawCalls.length > 0 || rawPuts.length > 0) {
+    const defaultExpiry = chainRes?.expiry ?? '';
+    for (const row of rawCalls) {
+      if (!isFiniteNum(row.strike)) continue;
+      const rowExpiry = row.expiry ?? defaultExpiry;
+      if (selectedExpiry !== 'ALL' && rowExpiry && rowExpiry !== selectedExpiry) continue;
+      const existing = byStrike.get(row.strike) ?? {
+        strike: row.strike,
+        expiry: rowExpiry,
+        call: { ...EMPTY_SIDE },
+        put: { ...EMPTY_SIDE },
+      };
+      existing.call = normalizeQuote(row);
+      byStrike.set(row.strike, existing);
+    }
+    for (const row of rawPuts) {
+      if (!isFiniteNum(row.strike)) continue;
+      const rowExpiry = row.expiry ?? defaultExpiry;
+      if (selectedExpiry !== 'ALL' && rowExpiry && rowExpiry !== selectedExpiry) continue;
+      const existing = byStrike.get(row.strike) ?? {
+        strike: row.strike,
+        expiry: rowExpiry,
+        call: { ...EMPTY_SIDE },
+        put: { ...EMPTY_SIDE },
+      };
+      existing.put = normalizeQuote(row);
+      byStrike.set(row.strike, existing);
+    }
+  }
+
   const rawChainRows: OptionChainStrikeRow[] =
     chainRes?.chain ?? chainRes?.strikes ?? chainRes?.option_chain ?? [];
 
@@ -192,8 +224,14 @@ function buildSplitChain(
   return Array.from(byStrike.values()).sort((a, b) => a.strike - b.strike);
 }
 
-interface EditableLeg extends StrategyLegInput {
+interface EditableLeg {
   id: string;
+  option_type: 'CE' | 'PE';
+  action: 'BUY' | 'SELL';
+  strike: number;
+  premium: number;
+  quantity: number;
+  lot_size?: number;
 }
 
 type StrategyPresetKey = 'LONG_STRADDLE' | 'BULL_CALL_SPREAD' | 'IRON_CONDOR';
@@ -364,7 +402,9 @@ function DerivativesDeskContent() {
     setError(null);
 
     const [chainOut, summaryOut] = await Promise.allSettled([
-      derivativesApi.getChain(sym, expiry && expiry !== 'ALL' ? { expiry } : undefined),
+      typeof derivativesApi.getChain === 'function'
+        ? derivativesApi.getChain(sym, expiry && expiry !== 'ALL' ? { expiry } : undefined)
+        : Promise.resolve(null),
       derivativesApi.getSummary(sym),
     ]);
 
@@ -566,7 +606,7 @@ function DerivativesDeskContent() {
         spot: strategySpot,
         legs: legs.map(({ option_type, action, strike, premium, quantity, lot_size }) => ({
           option_type,
-          action,
+          side: action === 'SELL' ? 'short' : 'long',
           strike,
           premium,
           quantity,
@@ -589,8 +629,31 @@ function DerivativesDeskContent() {
   }, [activeSymbol, strategySpot, legs]);
 
   const payoffChartData = useMemo(() => {
-    const raw = payoffRes?.payoff_curve ?? payoffRes?.curve ?? payoffRes?.points ?? [];
-    return raw
+    if (
+      Array.isArray(payoffRes?.spot_grid) &&
+      Array.isArray(payoffRes?.expiry_payoff) &&
+      payoffRes.spot_grid.length > 0 &&
+      payoffRes.spot_grid.length === payoffRes.expiry_payoff.length
+    ) {
+      const zipped: { price: number; pnl: number }[] = [];
+      for (let i = 0; i < payoffRes.spot_grid.length; i++) {
+        const price = payoffRes.spot_grid[i];
+        const pnl = payoffRes.expiry_payoff[i];
+        if (isFiniteNum(price) && isFiniteNum(pnl)) {
+          zipped.push({ price, pnl });
+        }
+      }
+      return zipped;
+    }
+
+    const rawCandidate = Array.isArray(payoffRes?.payoff_curve)
+      ? payoffRes.payoff_curve
+      : Array.isArray(payoffRes?.curve)
+      ? payoffRes.curve
+      : Array.isArray(payoffRes?.points)
+      ? payoffRes.points
+      : [];
+    return rawCandidate
       .map((pt) => {
         const price = isFiniteNum(pt.spot)
           ? pt.spot
@@ -1221,13 +1284,17 @@ function DerivativesDeskContent() {
               <div className="bg-slate-950 border border-slate-800 rounded-lg p-3">
                 <div className="text-[11px] font-mono uppercase text-slate-400">Max Profit</div>
                 <div className="text-base font-bold font-mono text-emerald-400 mt-1">
-                  {formatPayoffBound(payoffRes.max_profit)}
+                  {payoffRes.max_profit_unlimited
+                    ? 'Unlimited'
+                    : formatPayoffBound(payoffRes.max_profit)}
                 </div>
               </div>
               <div className="bg-slate-950 border border-slate-800 rounded-lg p-3">
                 <div className="text-[11px] font-mono uppercase text-slate-400">Max Loss</div>
                 <div className="text-base font-bold font-mono text-rose-400 mt-1">
-                  {formatPayoffBound(payoffRes.max_loss)}
+                  {payoffRes.max_loss_unlimited
+                    ? 'Unlimited'
+                    : formatPayoffBound(payoffRes.max_loss)}
                 </div>
               </div>
               <div className="bg-slate-950 border border-slate-800 rounded-lg p-3">

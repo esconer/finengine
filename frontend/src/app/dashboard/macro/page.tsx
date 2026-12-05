@@ -82,17 +82,17 @@ interface NormalizedFpiRow {
 
 function normalizeFxPoint(row: MacroFxPoint): NormalizedFxRow {
   return {
-    date: row.date,
-    usd_inr: row.usd_inr ?? row.USDINR ?? null,
-    eur_inr: row.eur_inr ?? row.EURINR ?? null,
-    gbp_inr: row.gbp_inr ?? row.GBPINR ?? null,
-    jpy_inr: row.jpy_inr ?? row.JPYINR ?? null,
+    date: row.date ?? row.Date ?? '',
+    usd_inr: row.usd_inr ?? row.usdinr ?? row.USDINR ?? null,
+    eur_inr: row.eur_inr ?? row.eurinr ?? row.EURINR ?? null,
+    gbp_inr: row.gbp_inr ?? row.gbpinr ?? row.GBPINR ?? null,
+    jpy_inr: row.jpy_inr ?? row.jpyinr ?? row.JPYINR ?? null,
   };
 }
 
 function normalizeRatePoint(row: MacroRatePoint): NormalizedRateRow {
   return {
-    date: row.date,
+    date: row.date ?? row.Date ?? '',
     india_10y_pct: row.india_10y_pct ?? row.India10Y_Pct ?? null,
     india_short_rate_pct: row.india_short_rate_pct ?? row.IndiaShortRate_Pct ?? null,
     rbi_repo_pct: row.rbi_repo_pct ?? row.RBIRepo_Pct ?? null,
@@ -101,17 +101,18 @@ function normalizeRatePoint(row: MacroRatePoint): NormalizedRateRow {
 }
 
 function normalizeFpiPoint(row: FpiMonthlyPoint): NormalizedFpiRow {
-  const equity = row.equity_net_cr ?? row.equity_cr ?? null;
-  const debt = row.debt_net_cr ?? row.debt_cr ?? null;
-  const hybrid = row.hybrid_net_cr ?? row.hybrid_cr ?? null;
+  const equity = row.equity_net_cr ?? row.Equity_Net_Cr ?? row.equity_cr ?? null;
+  const debt = row.debt_net_cr ?? row.Debt_Net_Cr ?? row.debt_cr ?? null;
+  const hybrid = row.hybrid_net_cr ?? row.Hybrid_Net_Cr ?? row.hybrid_cr ?? null;
   const total =
     row.total_net_cr ??
+    row.Total_Net_Cr ??
     row.total_cr ??
     (isFiniteNum(equity) || isFiniteNum(debt) || isFiniteNum(hybrid)
       ? (equity ?? 0) + (debt ?? 0) + (hybrid ?? 0)
       : null);
   return {
-    date: row.date,
+    date: row.date ?? row.Date ?? '',
     equity_net_cr: equity,
     debt_net_cr: debt,
     hybrid_net_cr: hybrid,
@@ -184,8 +185,8 @@ export default function MacroFxPage() {
   }, [fetchAll]);
 
   const fxSeries = useMemo<NormalizedFxRow[]>(() => {
-    const raw = fxRes?.series ?? fxRes?.rates ?? [];
-    return raw.map(normalizeFxPoint);
+    const raw = fxRes?.records ?? fxRes?.series ?? fxRes?.rates ?? [];
+    return raw.map(normalizeFxPoint).filter((r) => Boolean(r.date));
   }, [fxRes]);
 
   const latestFx = useMemo<NormalizedFxRow | null>(() => {
@@ -194,8 +195,8 @@ export default function MacroFxPage() {
   }, [fxRes, fxSeries]);
 
   const ratesSeries = useMemo<NormalizedRateRow[]>(() => {
-    const raw = ratesRes?.series ?? ratesRes?.rates ?? [];
-    return raw.map(normalizeRatePoint);
+    const raw = ratesRes?.records ?? ratesRes?.series ?? ratesRes?.rates ?? [];
+    return raw.map(normalizeRatePoint).filter((r) => Boolean(r.date));
   }, [ratesRes]);
 
   const latestRates = useMemo<NormalizedRateRow | null>(() => {
@@ -204,8 +205,8 @@ export default function MacroFxPage() {
   }, [ratesRes, ratesSeries]);
 
   const fpiSeries = useMemo<NormalizedFpiRow[]>(() => {
-    const raw = fpiRes?.series ?? fpiRes?.flows ?? [];
-    return raw.map(normalizeFpiPoint);
+    const raw = fpiRes?.records ?? fpiRes?.series ?? fpiRes?.flows ?? [];
+    return raw.map(normalizeFpiPoint).filter((r) => Boolean(r.date));
   }, [fpiRes]);
 
   const latestFpi = useMemo<NormalizedFpiRow | null>(() => {
@@ -386,7 +387,14 @@ export default function MacroFxPage() {
 
     printTearSheet('India Macro, FX & FPI Institutional Brief', sections, {
       subtitle: 'RBI Cross-Rates, Sovereign G-Sec Yields & NSDL FPI Net Flows',
-      asOf: fxRes?.as_of ?? ratesRes?.as_of ?? fpiRes?.as_of ?? undefined,
+      asOf:
+        fxRes?.as_of ??
+        ratesRes?.as_of ??
+        fpiRes?.as_of ??
+        latestFx?.date ??
+        latestRates?.date ??
+        latestFpi?.date ??
+        undefined,
     });
   };
 

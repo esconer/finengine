@@ -401,7 +401,7 @@ describe('optimize — an omitted weight is not a 0% position', () => {
     });
 
     render(<OptimizePage />);
-    fireEvent.click(screen.getByRole('button', { name: /Run/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Run HRP/i }));
 
     await waitFor(() => {
       expect(screen.getAllByText('A.NS').length).toBeGreaterThan(0);
@@ -434,7 +434,7 @@ describe('optimize — an omitted weight is not a 0% position', () => {
     });
 
     render(<OptimizePage />);
-    fireEvent.click(screen.getByRole('button', { name: /Run/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Run HRP/i }));
 
     await waitFor(() => {
       expect(screen.getAllByText('A.NS').length).toBeGreaterThan(0);

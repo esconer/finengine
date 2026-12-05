@@ -49,37 +49,33 @@ vi.mock('recharts', () => ({
 }));
 
 const sampleFxResponse: MacroFxResponse = {
-  data_status: 'available',
-  as_of: '2026-12-03',
   count: 2,
   latest: {
     date: '2026-12-03',
-    usd_inr: 84.42,
-    eur_inr: 89.15,
-    gbp_inr: 106.78,
-    jpy_inr: 0.5512,
+    usdinr: 84.42,
+    eurinr: 89.15,
+    gbpinr: 106.78,
+    jpyinr: 0.5512,
   },
-  series: [
+  records: [
     {
       date: '2026-12-02',
-      usd_inr: 84.3,
-      eur_inr: 88.95,
-      gbp_inr: 106.4,
-      jpy_inr: 0.549,
+      usdinr: 84.3,
+      eurinr: 88.95,
+      gbpinr: 106.4,
+      jpyinr: 0.549,
     },
     {
       date: '2026-12-03',
-      usd_inr: 84.42,
-      eur_inr: 89.15,
-      gbp_inr: 106.78,
-      jpy_inr: 0.5512,
+      usdinr: 84.42,
+      eurinr: 89.15,
+      gbpinr: 106.78,
+      jpyinr: 0.5512,
     },
   ],
 };
 
 const sampleRatesResponse: MacroRatesResponse = {
-  data_status: 'available',
-  as_of: '2026-12-03',
   count: 2,
   latest: {
     date: '2026-12-03',
@@ -88,7 +84,7 @@ const sampleRatesResponse: MacroRatesResponse = {
     rbi_repo_pct: 6.5,
     india_cpi_index: 194.2,
   },
-  series: [
+  records: [
     {
       date: '2026-11-01',
       india_10y_pct: 6.85,
@@ -107,30 +103,28 @@ const sampleRatesResponse: MacroRatesResponse = {
 };
 
 const sampleFpiResponse: FpiMonthlyResponse = {
-  data_status: 'available',
-  as_of: '2026-11',
   count: 2,
   latest: {
-    date: '2026-11',
-    equity_net_cr: 12500,
-    debt_net_cr: -4200,
-    hybrid_net_cr: 300,
-    total_net_cr: 8600,
+    Date: '2026-11',
+    Equity_Net_Cr: 12500,
+    Debt_Net_Cr: -4200,
+    Hybrid_Net_Cr: 300,
+    Total_Net_Cr: 8600,
   },
-  series: [
+  records: [
     {
-      date: '2026-10',
-      equity_net_cr: -9400,
-      debt_net_cr: 5100,
-      hybrid_net_cr: null,
-      total_net_cr: -4300,
+      Date: '2026-10',
+      Equity_Net_Cr: -9400,
+      Debt_Net_Cr: 5100,
+      Hybrid_Net_Cr: null,
+      Total_Net_Cr: -4300,
     },
     {
-      date: '2026-11',
-      equity_net_cr: 12500,
-      debt_net_cr: -4200,
-      hybrid_net_cr: 300,
-      total_net_cr: 8600,
+      Date: '2026-11',
+      Equity_Net_Cr: 12500,
+      Debt_Net_Cr: -4200,
+      Hybrid_Net_Cr: 300,
+      Total_Net_Cr: 8600,
     },
   ],
 };
@@ -231,21 +225,21 @@ describe('MacroFxPage', () => {
     expect(screen.queryByTestId('macro-fx-error')).toBeNull();
   });
 
-  it('renders empty state notices and keeps CSV export disabled when all series are empty', async () => {
+  it('renders empty state notices and keeps CSV export disabled when all records are empty', async () => {
     getFxRatesMock.mockResolvedValueOnce({
-      data_status: 'unavailable',
-      as_of: null,
-      series: [],
+      count: 0,
+      latest: null,
+      records: [],
     });
     getMacroRatesMock.mockResolvedValueOnce({
-      data_status: 'unavailable',
-      as_of: null,
-      series: [],
+      count: 0,
+      latest: null,
+      records: [],
     });
     getFpiMonthlyMock.mockResolvedValueOnce({
-      data_status: 'unavailable',
-      as_of: null,
-      series: [],
+      count: 0,
+      latest: null,
+      records: [],
     });
 
     render(<MacroFxPage />);

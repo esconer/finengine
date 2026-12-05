@@ -743,12 +743,18 @@ export default function StressTestingPage() {
       return;
     }
 
+    if (positions.length === 0) {
+      setMcResult(null);
+      setMcError('Add at least one holding to run correlated Monte Carlo stress testing.');
+      return;
+    }
+
     setMcLoading(true);
     setMcError(null);
     try {
-      const rawWeights = positions.length > 0
-        ? positions.map((p) => (typeof p.weight === 'number' && Number.isFinite(p.weight) && p.weight > 0 ? p.weight : 0))
-        : [0.4, 0.35, 0.25];
+      const rawWeights = positions.map((p) =>
+        typeof p.weight === 'number' && Number.isFinite(p.weight) && p.weight > 0 ? p.weight : 0
+      );
       const weightSum = rawWeights.reduce((acc, w) => acc + w, 0);
       const n = rawWeights.length;
       const weights = weightSum > 0
@@ -1479,13 +1485,15 @@ export default function StressTestingPage() {
             </div>
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
               Cholesky-correlated multi-asset GBM terminal return distribution across{' '}
-              {positions.length > 0 ? `${positions.length} portfolio holdings` : 'a 3-asset illustrative stress basket'}.
+              {positions.length > 0
+                ? `${positions.length} portfolio holdings`
+                : 'your portfolio holdings (add holdings to simulate)'}.
             </p>
           </div>
           <button
             type="button"
             onClick={runCorrelatedMcStress}
-            disabled={mcLoading}
+            disabled={mcLoading || positions.length === 0}
             className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-orange-600 hover:bg-orange-700 text-white rounded-lg transition-colors shadow-sm disabled:opacity-50 shrink-0"
           >
             <Play className={`w-3.5 h-3.5 ${mcLoading ? 'animate-pulse' : ''}`} />

@@ -5,11 +5,13 @@ import MutualFundsPage from '@/app/dashboard/mutual-funds/page';
 
 const searchMock = vi.fn();
 const getSchemeMock = vi.fn();
+const getMonthlyAumMock = vi.fn();
 
 vi.mock('@/lib/api', () => ({
   mutualFundsApi: {
     search: (...args: unknown[]) => searchMock(...args),
     getScheme: (...args: unknown[]) => getSchemeMock(...args),
+    getMonthlyAum: (...args: unknown[]) => getMonthlyAumMock(...args),
   },
 }));
 
@@ -27,6 +29,7 @@ vi.mock('recharts', async () => {
 describe('MutualFundsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    getMonthlyAumMock.mockResolvedValue({ count: 0, records: [] });
     searchMock.mockResolvedValue({
       data_status: 'available',
       as_of: '2026-12-03',
@@ -78,7 +81,7 @@ describe('MutualFundsPage', () => {
     expect(screen.getByText('₹84.56')).toBeDefined();
     expect(screen.getByText('UTI Nifty 50 Index Fund - Direct Plan - Growth')).toBeDefined();
     // Null NAV renders N/A, never ₹0.00
-    expect(screen.getByText('N/A')).toBeDefined();
+    expect(screen.getAllByText('N/A').length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByText('₹0.00')).toBeNull();
     expect(screen.queryByText('Active')).toBeNull();
   });
@@ -158,5 +161,26 @@ describe('MutualFundsPage', () => {
 
     expect(await screen.findByTestId('mf-unavailable')).toBeDefined();
     expect(screen.getByTestId('mf-as-of')).toHaveTextContent('As of: —');
+  });
+
+  it('normalizes PascalCase AMFI monthly AUM records from backend', async () => {
+    getMonthlyAumMock.mockResolvedValueOnce({
+      count: 1,
+      records: [
+        {
+          Date: '2026-11-30',
+          Category: 'Equity Schemes',
+          AUM_Cr: 3050000,
+          NetFlow_Cr: 35000,
+          Folios: 145000000,
+        },
+      ],
+    });
+
+    render(<MutualFundsPage />);
+
+    expect(await screen.findByText('Equity Schemes')).toBeDefined();
+    expect(screen.getByText('14,50,00,000')).toBeDefined();
+    expect(screen.getAllByText(/30\.50 L Cr/).length).toBeGreaterThanOrEqual(1);
   });
 });

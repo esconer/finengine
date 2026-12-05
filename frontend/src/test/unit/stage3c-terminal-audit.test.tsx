@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   apiGet: vi.fn(),
   getVolatilitySizing: vi.fn(),
   getDerivativesSummary: vi.fn(),
+  getDerivativesChain: vi.fn().mockResolvedValue(null),
   getTransactions: vi.fn(),
   getTaxLots: vi.fn(),
   getRealizedGains: vi.fn(),
@@ -169,6 +170,7 @@ vi.mock('@/lib/api', () => ({
   },
   derivativesApi: {
     getSummary: mocks.getDerivativesSummary,
+    getChain: mocks.getDerivativesChain,
   },
   lakeApi: {
     getHealth: mocks.lakeHealth,
@@ -177,6 +179,16 @@ vi.mock('@/lib/api', () => ({
   dataApi: {
     getConfig: vi.fn().mockResolvedValue({ primary_source: 'bfinance' }),
     clearCache: vi.fn().mockResolvedValue({ cleared: {}, total_rows_cleared: 0 }),
+  },
+  systemApi: {
+    getBackups: vi.fn().mockResolvedValue({ count: 0, backups: [] }),
+    triggerBackup: vi.fn(),
+    getBrokerWsStatus: vi.fn().mockResolvedValue({
+      provider: null,
+      enabled: false,
+      supported_providers: [],
+    }),
+    getMetrics: vi.fn().mockResolvedValue({}),
   },
 }));
 
@@ -334,6 +346,7 @@ describe('Stage 3C — Error & Retry States (clean Retry button, zero fabricated
   });
 
   it('Derivatives page surfaces fetch failure with inline Retry button', async () => {
+    mocks.getDerivativesChain.mockRejectedValueOnce(new Error('F&O feed unavailable'));
     mocks.getDerivativesSummary.mockRejectedValueOnce(new Error('F&O feed unavailable'));
     render(<DerivativesPage />);
     await waitFor(() => {

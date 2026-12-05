@@ -51,6 +51,16 @@ vi.mock('@/lib/api', () => ({
     getHealth: (...args: unknown[]) => getLakeHealthMock(...(args as [])),
     sync: (...args: unknown[]) => syncLakeMock(...(args as [])),
   },
+  systemApi: {
+    getBackups: vi.fn().mockResolvedValue({ count: 0, backups: [] }),
+    triggerBackup: vi.fn(),
+    getBrokerWsStatus: vi.fn().mockResolvedValue({
+      provider: null,
+      enabled: false,
+      supported_providers: [],
+    }),
+    getMetrics: vi.fn().mockResolvedValue({}),
+  },
 }));
 
 vi.mock('@/lib/store', () => ({

@@ -91,7 +91,7 @@ describe('DashboardErrorBoundary & DashboardSkeleton', () => {
     expect(status).toHaveAttribute('aria-busy', 'true');
     expect(status).toHaveAttribute('aria-label', 'Loading Pairs Trading');
     expect(screen.getByTestId('dashboard-skeleton')).toBeInTheDocument();
-    expect(screen.getByText(/Loading Pairs Trading/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Loading Pairs Trading/i).length).toBeGreaterThanOrEqual(1);
 
     rerender(<DashboardSkeleton />);
     expect(screen.getByRole('status')).toHaveAttribute(

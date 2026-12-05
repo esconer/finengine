@@ -7,7 +7,6 @@ import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
 import type {
     AmfiMonthlyAumResponse,
-    AmfiMonthlyAumRow,
     MutualFundDetailResponse,
     MutualFundSchemeSummary,
     MutualFundSearchResponse,
@@ -149,13 +148,32 @@ export default function MutualFundsPage() {
         loadMonthlyAum();
     }, [runSearch, loadMonthlyAum]);
 
-    const latestAumRows = useMemo<AmfiMonthlyAumRow[]>(() => {
-        const raw = aumData?.series ?? aumData?.records ?? aumData?.data ?? [];
+    const latestAumRows = useMemo(() => {
+        const raw = aumData?.records ?? aumData?.series ?? aumData?.data ?? [];
         if (raw.length === 0) return [];
-        const latestDate = aumData?.as_of ?? raw.reduce((max, r) => (r.date > max ? r.date : max), raw[0].date);
-        return raw
+        const normalized = raw
+            .map((r) => ({
+                date: r.date ?? r.Date ?? '',
+                category: r.category ?? r.Category ?? 'Uncategorized',
+                aum_cr: r.aum_cr ?? r.AUM_Cr ?? r.aaum_cr ?? r.NetAUM_Cr ?? null,
+                net_flow_cr:
+                    r.net_flow_cr ??
+                    r.NetFlow_Cr ??
+                    r.net_inflow_cr ??
+                    r.NetInflow_Cr ??
+                    null,
+                folios: r.folios ?? r.Folios ?? null,
+            }))
+            .filter((r) => Boolean(r.date));
+        if (normalized.length === 0) return [];
+        const latestDate =
+            aumData?.as_of ??
+            aumData?.latest?.date ??
+            aumData?.latest?.Date ??
+            normalized.reduce((max, r) => (r.date > max ? r.date : max), normalized[0].date);
+        return normalized
             .filter((r) => r.date === latestDate)
-            .sort((a, b) => ((b.aum_cr ?? b.aaum_cr ?? 0) - (a.aum_cr ?? a.aaum_cr ?? 0)));
+            .sort((a, b) => ((b.aum_cr ?? 0) - (a.aum_cr ?? 0)));
     }, [aumData]);
 
     const computedTotalAumCr = useMemo<number | null>(() => {
@@ -164,9 +182,8 @@ export default function MutualFundsPage() {
         let sum = 0;
         let hasAny = false;
         for (const row of latestAumRows) {
-            const val = row.aum_cr ?? row.aaum_cr;
-            if (isFiniteNum(val)) {
-                sum += val;
+            if (isFiniteNum(row.aum_cr)) {
+                sum += row.aum_cr;
                 hasAny = true;
             }
         }
@@ -179,9 +196,8 @@ export default function MutualFundsPage() {
         let sum = 0;
         let hasAny = false;
         for (const row of latestAumRows) {
-            const val = row.net_flow_cr ?? row.net_inflow_cr;
-            if (isFiniteNum(val)) {
-                sum += val;
+            if (isFiniteNum(row.net_flow_cr)) {
+                sum += row.net_flow_cr;
                 hasAny = true;
             }
         }
@@ -398,8 +414,8 @@ export default function MutualFundsPage() {
                                     </thead>
                                     <tbody className="divide-y divide-gray-200 dark:divide-gray-700 font-mono">
                                         {latestAumRows.slice(0, 10).map((row) => {
-                                            const aumVal = row.aum_cr ?? row.aaum_cr;
-                                            const flowVal = row.net_flow_cr ?? row.net_inflow_cr;
+                                            const aumVal = row.aum_cr;
+                                            const flowVal = row.net_flow_cr;
                                             return (
                                                 <tr key={`${row.date}-${row.category}`} className="hover:bg-gray-50 dark:hover:bg-gray-700/40">
                                                     <td className="py-2 px-3 font-sans font-medium text-gray-900 dark:text-gray-100">

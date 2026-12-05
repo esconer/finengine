@@ -147,7 +147,7 @@ const BUILTIN_PRESETS: readonly CommandPreset[] = [
     command: 'ALERTS',
     label: 'Local Alert Rules Manager',
     description: 'Price, drawdown & promoter pledge threshold alerts',
-    route: '/dashboard/alerts',
+    route: '/dashboard/alerts?tab=alerts',
     category: 'NEWS',
   },
   {
@@ -161,7 +161,7 @@ const BUILTIN_PRESETS: readonly CommandPreset[] = [
     command: 'LAKE',
     label: 'Local Data Lake Freshness & Sync',
     description: 'Inspect lake readiness, last refresh status & trigger sync',
-    route: '/dashboard/alerts',
+    route: '/dashboard/alerts?tab=lake',
     category: 'NEWS',
   },
 ];
@@ -178,7 +178,9 @@ const STANDALONE_ROUTES: Record<
   PORT: { route: '/dashboard', label: 'Portfolio Summary', category: 'PORTFOLIO' },
   SUMMARY: { route: '/dashboard', label: 'Portfolio Summary', category: 'PORTFOLIO' },
   LEDGER: { route: '/dashboard/ledger', label: 'Portfolio Ledger & Tax Lots', category: 'PORTFOLIO' },
-  TAX: { route: '/dashboard/ledger', label: 'Portfolio Ledger & Tax Report', category: 'PORTFOLIO' },
+  TAX: { route: '/dashboard/portfolio?action=tax', label: 'Indian Tax Report (STCG/LTCG)', category: 'PORTFOLIO' },
+  CORP: { route: '/dashboard/portfolio?action=corp-action', label: 'Corporate Actions (Split/Bonus/Demerger)', category: 'PORTFOLIO' },
+  IMPORT: { route: '/dashboard/portfolio?action=import', label: 'Import Broker Tradebook CSV', category: 'PORTFOLIO' },
   RISK: { route: '/dashboard/risk-studio', label: 'Risk Studio', category: 'ANALYTICS' },
   SCREENER: { route: '/dashboard/screener-studio', label: 'Screener Studio', category: 'ANALYTICS' },
   EQS: { route: '/dashboard/screener-studio', label: 'Equity Screener Studio', category: 'ANALYTICS' },
@@ -193,9 +195,9 @@ const STANDALONE_ROUTES: Record<
   FLOWS: { route: '/dashboard/india-flows', label: 'India Microstructure & Flows', category: 'ANALYTICS' },
   STRESS: { route: '/dashboard/stress-testing', label: 'Stress Testing', category: 'ANALYTICS' },
   NEWS: { route: '/dashboard/alerts', label: 'Filings, Deals & Alerts Wire', category: 'NEWS' },
-  ALERTS: { route: '/dashboard/alerts', label: 'Local Alert Rules Manager', category: 'NEWS' },
+  ALERTS: { route: '/dashboard/alerts?tab=alerts', label: 'Local Alert Rules Manager', category: 'NEWS' },
   FILINGS: { route: '/dashboard/alerts', label: 'Corporate Filings & Deals Wire', category: 'NEWS' },
-  LAKE: { route: '/dashboard/alerts', label: 'Local Data Lake Freshness & Sync', category: 'NEWS' },
+  LAKE: { route: '/dashboard/alerts?tab=lake', label: 'Local Data Lake Freshness & Sync', category: 'NEWS' },
   SETTINGS: { route: '/dashboard/settings', label: 'Terminal Settings', category: 'PORTFOLIO' },
 };
 

@@ -1356,7 +1356,12 @@ export interface FinancialStatementsResponse {
 
 // Macro / FX / FPI Monthly Types
 export interface MacroFxPoint {
-  date: string;
+  date?: string;
+  Date?: string;
+  usdinr?: number | null;
+  eurinr?: number | null;
+  gbpinr?: number | null;
+  jpyinr?: number | null;
   usd_inr?: number | null;
   eur_inr?: number | null;
   gbp_inr?: number | null;
@@ -1365,20 +1370,23 @@ export interface MacroFxPoint {
   EURINR?: number | null;
   GBPINR?: number | null;
   JPYINR?: number | null;
+  source?: string | null;
 }
 
 export interface MacroFxResponse {
-  data_status: string;
-  as_of: string | null;
+  data_status?: string;
+  as_of?: string | null;
   count?: number;
   source?: string | null;
   latest?: MacroFxPoint | null;
+  records?: MacroFxPoint[];
   series?: MacroFxPoint[];
   rates?: MacroFxPoint[];
 }
 
 export interface MacroRatePoint {
-  date: string;
+  date?: string;
+  Date?: string;
   india_10y_pct?: number | null;
   india_short_rate_pct?: number | null;
   rbi_repo_pct?: number | null;
@@ -1387,60 +1395,77 @@ export interface MacroRatePoint {
   IndiaShortRate_Pct?: number | null;
   RBIRepo_Pct?: number | null;
   IndiaCPI_Index?: number | null;
+  source?: string | null;
 }
 
 export interface MacroRatesResponse {
-  data_status: string;
-  as_of: string | null;
+  data_status?: string;
+  as_of?: string | null;
   count?: number;
   source?: string | null;
   latest?: MacroRatePoint | null;
+  records?: MacroRatePoint[];
   series?: MacroRatePoint[];
   rates?: MacroRatePoint[];
 }
 
 export interface FpiMonthlyPoint {
-  date: string;
+  date?: string;
+  Date?: string;
   equity_net_cr?: number | null;
   debt_net_cr?: number | null;
   hybrid_net_cr?: number | null;
   total_net_cr?: number | null;
+  Equity_Net_Cr?: number | null;
+  Debt_Net_Cr?: number | null;
+  Hybrid_Net_Cr?: number | null;
+  Total_Net_Cr?: number | null;
   equity_cr?: number | null;
   debt_cr?: number | null;
   hybrid_cr?: number | null;
   total_cr?: number | null;
+  source?: string | null;
 }
 
 export interface FpiMonthlyResponse {
-  data_status: string;
-  as_of: string | null;
+  data_status?: string;
+  as_of?: string | null;
   count?: number;
   source?: string | null;
   latest?: FpiMonthlyPoint | null;
+  records?: FpiMonthlyPoint[];
   series?: FpiMonthlyPoint[];
   flows?: FpiMonthlyPoint[];
 }
 
 // AMFI Monthly Industry AUM Types
 export interface AmfiMonthlyAumRow {
-  date: string;
-  category: string;
+  date?: string;
+  Date?: string;
+  category?: string;
+  Category?: string;
   aum_cr?: number | null;
+  AUM_Cr?: number | null;
   aaum_cr?: number | null;
+  NetAUM_Cr?: number | null;
   net_flow_cr?: number | null;
+  NetFlow_Cr?: number | null;
   net_inflow_cr?: number | null;
+  NetInflow_Cr?: number | null;
   folios?: number | null;
+  Folios?: number | null;
 }
 
 export interface AmfiMonthlyAumResponse {
-  data_status: string;
-  as_of: string | null;
+  data_status?: string;
+  as_of?: string | null;
   count?: number;
   source?: string | null;
+  latest?: AmfiMonthlyAumRow | null;
   total_aum_cr?: number | null;
   total_net_flow_cr?: number | null;
   categories?: string[];
-  series?: AmfiMonthlyAumRow[];
   records?: AmfiMonthlyAumRow[];
+  series?: AmfiMonthlyAumRow[];
   data?: AmfiMonthlyAumRow[];
 }

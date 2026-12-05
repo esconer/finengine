@@ -288,7 +288,7 @@ function PortfolioPageContent() {
       try {
         const res = await ledgerApi.getTaxReport(
           activePortfolioId,
-          fy === 'ALL' ? undefined : { fy }
+          fy === 'ALL' ? undefined : { financial_year: fy }
         );
         if (!isMountedRef.current) return;
         setTaxReport(normalizeTaxReport(res, fy));
@@ -461,14 +461,15 @@ function PortfolioPageContent() {
 
     setImportLoading(true);
     try {
+      const explicitFormat = brokerFormat !== 'auto' ? brokerFormat : undefined;
       const payload =
         selectedFile && !trimmed
           ? selectedFile
           : {
               csv_content: trimmed,
-              ...(brokerFormat !== 'auto' ? { broker: brokerFormat } : {}),
+              ...(explicitFormat ? { broker_format: explicitFormat } : {}),
             };
-      const res = await ledgerApi.importCsv(activePortfolioId, payload);
+      const res = await ledgerApi.importCsv(activePortfolioId, payload, explicitFormat);
       setImportResult(res);
       setBannerMessage(
         `Imported ${res.imported_count} trade(s) into portfolio "${activePortfolioId}" (${getImportSkippedCount(res)} skipped).`
@@ -533,7 +534,7 @@ function PortfolioPageContent() {
     setCaLoading(true);
     try {
       const response = await apiClient.post<CorporateActionResponse>(
-        `/ledger/portfolios/${encodeURIComponent(activePortfolioId)}/corporate-action`,
+        `/portfolio/portfolios/${encodeURIComponent(activePortfolioId)}/corporate-action`,
         body
       );
       setCaResult(response.data);

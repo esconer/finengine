@@ -33,6 +33,7 @@ import {
     Globe,
     Terminal,
     Bell,
+    Briefcase,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -218,6 +219,15 @@ export const navigation: NavigationItem[] = [
         title: 'Portfolio Ledger & Tax Lots',
         subtitle: 'Transaction blotter, FIFO tax lots, realized STCG/LTCG gains, and portfolio XIRR',
         mnemonic: 'LEDGER'
+    },
+    {
+        name: 'Tax & Corp Actions',
+        href: '/dashboard/portfolio',
+        icon: Briefcase,
+        description: 'Indian STCG/LTCG tax report, broker CSV import & corporate actions',
+        title: 'Portfolio & Institutional Ledger',
+        subtitle: 'Holdings, Indian capital gains tax report, CSV tradebook import & corporate actions',
+        mnemonic: 'TAX'
     },
     {
         name: 'Filings & Alerts',

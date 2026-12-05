@@ -155,8 +155,13 @@ function getRuleTypeLabel(ruleType: string): string {
 function AlertsTerminalInner() {
   const searchParams = useSearchParams();
   const initialTickerParam = (searchParams.get('ticker') || '').trim().toUpperCase();
+  const rawTabParam = (searchParams.get('tab') || '').trim().toLowerCase();
+  const initialTab: TerminalTab =
+    rawTabParam === 'alerts' || rawTabParam === 'lake' || rawTabParam === 'wire'
+      ? rawTabParam
+      : 'wire';
 
-  const [activeTab, setActiveTab] = useState<TerminalTab>('wire');
+  const [activeTab, setActiveTab] = useState<TerminalTab>(initialTab);
 
   // Wire state
   const [tickerInput, setTickerInput] = useState<string>(initialTickerParam);
@@ -198,14 +203,17 @@ function AlertsTerminalInner() {
 
   const wireSeqRef = useRef(0);
 
-  // Sync URL ?ticker= parameter when navigated from CommandBar (<TICKER> NEWS)
+  // Sync URL ?ticker= and ?tab= parameters when navigated from CommandBar
   useEffect(() => {
     const param = (searchParams.get('ticker') || '').trim().toUpperCase();
+    const tabParam = (searchParams.get('tab') || '').trim().toLowerCase();
     if (param) {
       setTickerInput(param);
       setAppliedTicker(param);
       setFormTicker(param);
       setActiveTab('wire');
+    } else if (tabParam === 'wire' || tabParam === 'alerts' || tabParam === 'lake') {
+      setActiveTab(tabParam);
     }
   }, [searchParams]);
 

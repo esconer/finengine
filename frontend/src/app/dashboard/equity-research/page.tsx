@@ -73,13 +73,19 @@ const formatInr = (
 function EquityResearchContent() {
   const searchParams = useSearchParams();
   const urlTicker = (searchParams.get('ticker') || 'RELIANCE').trim().toUpperCase();
+  const rawTab = (searchParams.get('tab') || '').trim().toLowerCase();
+  const validTab =
+    rawTab === 'overview' ||
+    rawTab === 'shareholding' ||
+    rawTab === 'concalls' ||
+    rawTab === 'financials' ||
+    rawTab === 'ai-dossier'
+      ? rawTab
+      : null;
+
   const [tickerInput, setTickerInput] = useState(urlTicker);
   const [activeTicker, setActiveTicker] = useState(urlTicker);
 
-  useEffect(() => {
-    setActiveTicker(urlTicker);
-    setTickerInput(urlTicker);
-  }, [urlTicker]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -94,7 +100,15 @@ function EquityResearchContent() {
 
   const [activeTab, setActiveTab] = useState<
     'overview' | 'shareholding' | 'concalls' | 'financials' | 'ai-dossier'
-  >('overview');
+  >(validTab ?? 'overview');
+
+  useEffect(() => {
+    setActiveTicker(urlTicker);
+    setTickerInput(urlTicker);
+    if (validTab) {
+      setActiveTab(validTab);
+    }
+  }, [urlTicker, validTab]);
   const [shareholdingFreq, setShareholdingFreq] = useState<'quarterly' | 'yearly'>('quarterly');
   const [financialStmt, setFinancialStmt] = useState<'income' | 'balance' | 'cashflow'>('income');
   const [financialFreq, setFinancialFreq] = useState<'annual' | 'quarterly'>('annual');
