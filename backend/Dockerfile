@@ -7,6 +7,11 @@ ENV UV_COMPILE_BYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 WORKDIR /app
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl git ca-certificates build-essential \
+    && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+    && rm -rf /var/lib/apt/lists/*
+ENV PATH="/root/.cargo/bin:${PATH}"
 RUN pip install uv==0.12.17
 
 # Only dependency metadata enters the dependency layer. No .env, database,
@@ -19,6 +24,8 @@ RUN pip install uv==0.12.17
 # a stale lock into a failed deploy is a worse outcome than installing it. Drift
 # is caught upstream in CI, once, not again on every image build.
 COPY pyproject.toml uv.lock README.md ./
+COPY crates/finengine-core/pyproject.toml crates/finengine-core/Cargo.toml ./crates/finengine-core/
+COPY crates/finengine-core/src/*.rs ./crates/finengine-core/src/
 RUN uv sync --frozen --no-dev --no-install-project
 
 FROM python:3.12-slim-bookworm AS production
@@ -43,6 +50,8 @@ COPY --from=builder /app/.venv /app/.venv
 # .env*, data/, logs/, backups/, coverage, and test artifacts cannot be copied.
 COPY --chown=appuser:appuser app/*.py ./app/
 COPY --chown=appuser:appuser app/api/*.py ./app/api/
+COPY --chown=appuser:appuser app/api/analytics_routes/*.py ./app/api/analytics_routes/
+COPY --chown=appuser:appuser app/core/*.py ./app/core/
 COPY --chown=appuser:appuser app/db/*.py ./app/db/
 COPY --chown=appuser:appuser app/models/*.py ./app/models/
 COPY --chown=appuser:appuser app/services/*.py ./app/services/

@@ -107,3 +107,15 @@ backups/
 
 # Rust build artifacts
 **/target/
+
+# Agent Customizations & Local Rules
+.claude/
+.clinerules/
+.gemini/
+.github/copilot-instructions.md
+.rules
+.vscode/mcp.json
+CLAUDE.md
+GEMINI.md
+.mcp.json
+opencode.json

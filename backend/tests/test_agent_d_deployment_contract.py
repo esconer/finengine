@@ -109,6 +109,9 @@ def test_backend_dockerfile_is_allowlisted_and_runtime_consistent():
     assert not re.search(r"\b(curl|wget)\b", text.split("HEALTHCHECK", 1)[1])
     for forbidden in ("COPY . ", "COPY backend/", "COPY app/ ", "COPY tests/", "COPY data/"):
         assert forbidden not in text
+    assert "app/core/*.py" in text
+    assert "app/api/analytics_routes/*.py" in text
+    assert "crates/finengine-core/src/*.rs" in text
     for line in copy_lines:
         assert any(
             token in line
@@ -118,6 +121,7 @@ def test_backend_dockerfile_is_allowlisted_and_runtime_consistent():
                 "README.md",
                 ".venv",
                 "*.py",
+                "*.rs",
                 "__init__.py",
                 "config.py",
                 "main.py",

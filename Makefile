@@ -25,7 +25,7 @@ test-backend:
 	cd $(ROOT_DIR)/backend && "$(PYTEST)" -q
 
 test-frontend:
-	@cd $(ROOT_DIR)/frontend && npm run test:run
+	@cd $(ROOT_DIR)/frontend && bun run test:run
 
 backup-db:
 	@unset PYTHONPATH && PYTHONDONTWRITEBYTECODE=1 \

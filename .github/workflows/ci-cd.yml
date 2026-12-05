@@ -75,6 +75,10 @@ jobs:
     # agree and fails the build on drift -- which is the one thing a CI job is
     # for. (backend/Dockerfile deliberately keeps `--frozen`; see the comment
     # there for why an image build must not fail on a lock check.)
+    - name: Verify Rust toolchain for finengine-core
+      run: |
+        rustc --version && cargo --version
+
     - name: Install dependencies
       working-directory: backend
       run: |
@@ -163,11 +167,6 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-    - name: Setup Node.js 20
-      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-      with:
-        node-version: '20'
-
     - name: Setup Bun
       uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
@@ -184,7 +183,7 @@ jobs:
 
     - name: Run frontend type checking
       working-directory: frontend
-      run: npx tsc --noEmit
+      run: bun x tsc --noEmit
 
     # Errors only, deliberately. `frontend/package.json`'s `lint` script is a
     # bare `eslint` with no --max-warnings, so this command exits non-zero on
@@ -198,7 +197,7 @@ jobs:
 
     - name: Run frontend unit & component tests
       working-directory: frontend
-      run: npx vitest run
+      run: bun run test:run
 
     - name: Build frontend
       working-directory: frontend

@@ -64,11 +64,11 @@ fi
 
 # 3. Verify frontend/node_modules
 if [ ! -d "$FRONTEND_DIR/node_modules" ]; then
-    if command -v npm >/dev/null 2>&1; then
-        echo "[run.sh] frontend/node_modules missing; running npm install..."
-        (cd "$FRONTEND_DIR" && npm install)
+    if command -v bun >/dev/null 2>&1; then
+        echo "[run.sh] frontend/node_modules missing; running bun install..."
+        (cd "$FRONTEND_DIR" && bun install)
     else
-        echo "[run.sh] ERROR: frontend/node_modules missing and npm is not installed." >&2
+        echo "[run.sh] ERROR: frontend/node_modules missing and bun is not installed." >&2
         exit 1
     fi
 fi
@@ -113,7 +113,7 @@ echo "[run.sh] Backend healthy at $HEALTH_URL"
 echo "[run.sh] Starting Next.js frontend..."
 (
     cd "$FRONTEND_DIR"
-    exec npm run dev
+    exec bun run dev
 ) &
 FRONTEND_PID=$!
 
