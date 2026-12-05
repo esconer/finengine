@@ -6,6 +6,7 @@ build-backend = "maturin"
 name = "finengine-core"
 version = "0.1.0"
 description = "Pure-math, zero-I/O, rayon-parallel Rust compute kernel for FinEngine"
+license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.12"
 
 [tool.maturin]

@@ -3,6 +3,7 @@ name = "backend"
 version = "0.1.0"
 description = "Daisy Risk Engine - FastAPI backend for financial risk analytics"
 readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.12"
 authors = [
     {name = "Daisy Risk Engine", email = "dev@example.com"}

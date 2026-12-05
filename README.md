@@ -88,3 +88,7 @@ CONTEXT.md  full system documentation
 - `CONTEXT.md` — system design, data flow, value proposition
 - `PROJECT.md` — project overview
 - `.scratch/backend-audit/00-INDEX.md` / `.scratch/frontend-audit/00-INDEX.md` — code audit findings
+
+## License
+
+Licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`). Third-party notices and adapted modules retain their respective upstream copyrights and compatible licenses (`Apache-2.0` for TauricResearch/TradingAgents-adapted modules, `SIL OFL 1.1` for bundled Noto fonts).
