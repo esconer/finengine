@@ -2585,7 +2585,7 @@ class TestTheSimulationOverflowIsReal:
         # simulated branch is not on the default path at all
         source = (
             Path(__file__).resolve().parents[1]
-            / "app" / "api" / "analytics.py"
+            / "app" / "api" / "analytics_routes" / "risk_overview.py"
         ).read_text(encoding="utf-8")
         assert "horizon: int = Query(default=1" in source, (
             "the forecast endpoint's default horizon is no longer 1, so the "

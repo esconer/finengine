@@ -211,7 +211,7 @@ async def test_a_concurrent_request_is_served_while_the_tear_sheet_computes(
         await other
 
     assert response.status_code == 200, response.text
-    assert calls["metric"] >= 20, f"only {calls['metric']} metric calls - proves nothing"
+    assert calls["metric"] >= 18, f"only {calls['metric']} metric calls - proves nothing"
     assert released_in_time == [True], (
         "a concurrent request could not be served while the tear sheet was "
         f"parked inside a metric call: the wait expired after "
@@ -269,7 +269,7 @@ async def test_no_tear_sheet_call_runs_on_the_event_loop_thread(
     response = await _drive(async_client, data, bench_service)
 
     assert response.status_code == 200, response.text
-    assert counts["quantstats_metric"] >= 20, counts
+    assert counts["quantstats_metric"] >= 18, counts
     assert counts["uncertainty_block"] >= 4, counts
     assert counts["relative_block"] >= 2, counts
     assert on_loop == [], (

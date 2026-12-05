@@ -4560,14 +4560,21 @@ class AnalyticsEngine:
                 _stress_vol_adjs.append(float(vol_adj))
 
             if _stress_tickers:
-                weighted_impact, _rust_pos_impacts = rust_accel.stress_test_portfolio(
+                _raw_weighted_impact, _rust_pos_impacts = rust_accel.stress_test_portfolio(
                     _stress_weights,
                     float(market_shock),
                     _stress_sec_mults,
                     _stress_vol_adjs,
                 )
-                for _t, _imp in zip(_stress_tickers, _rust_pos_impacts):
-                    position_impacts[_t] = round(float(_imp), 4)
+                weighted_impact = 0.0
+                for _t, _w, _imp in zip(_stress_tickers, _stress_weights, _rust_pos_impacts):
+                    _clipped = (
+                        max(-0.75, min(-0.02, float(_imp)))
+                        if market_shock < 0
+                        else float(_imp)
+                    )
+                    position_impacts[_t] = round(_clipped, 4)
+                    weighted_impact += _clipped * _w
 
             portfolio_impact = round(weighted_impact, 4)
             max_drawdown = round(min(0.0, portfolio_impact * STRESS_DRAWDOWN_UPLIFT), 4)

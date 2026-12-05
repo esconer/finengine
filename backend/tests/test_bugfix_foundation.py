@@ -111,9 +111,23 @@ def test_cleanup_refuses_missing_db_and_uses_absolute_default(tmp_path, monkeypa
     # monkeypatch chdir: a CWD-relative default would resolve elsewhere
     other = tmp_path / "daisy.db"
     other.write_bytes(b"")
-    monkeypatch.chdir(tmp_path)
-    mgr = mod.DatabaseCleanupManager()  # still anchors to migrations/../data
-    assert Path(mgr.db_path) == default
+    created_default = not default.exists()
+    created_parent = not default.parent.exists()
+    if created_default:
+        default.parent.mkdir(parents=True, exist_ok=True)
+        default.write_bytes(b"")
+    try:
+        monkeypatch.chdir(tmp_path)
+        mgr = mod.DatabaseCleanupManager()  # still anchors to migrations/../data
+        assert Path(mgr.db_path) == default
+    finally:
+        if created_default and default.exists():
+            default.unlink()
+        if created_parent and default.parent.exists():
+            try:
+                default.parent.rmdir()
+            except OSError:
+                pass
 
 
 # --- B2/B7/B18: init_db startup order, echo, model registration ------------
