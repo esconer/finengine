@@ -110,17 +110,6 @@ function formatWeightPct(val: number | null | undefined): string {
   return `${val.toFixed(2)}%`;
 }
 
-function extractPortfolioLabel(entry: Record<string, unknown>, fallbackIndex: number): string {
-  const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : null;
-  const owner = typeof entry.owner === 'string' && entry.owner.trim() ? entry.owner.trim() : null;
-  const pid = entry.portfolio_id ?? entry.id;
-  if (name && owner) return `${name} (${owner})`;
-  if (name) return name;
-  if (owner) return owner;
-  if (pid !== undefined && pid !== null) return `Portfolio #${String(pid)}`;
-  return `Account ${fallbackIndex + 1}`;
-}
-
 function normalizeTaxReport(raw: LedgerTaxReportResponse, fallbackFy: string): NormalizedTaxSummary {
   const root = asRecord(raw);
   const summary = asRecord(raw.summary);
@@ -1416,20 +1405,23 @@ function PortfolioPageContent() {
                       const mv = toFiniteNumber(acct.total_market_value);
                       const cost = toFiniteNumber(acct.total_cost_basis);
                       const pnl = toFiniteNumber(acct.unrealized_pnl);
-                      const pnlPct = toFiniteNumber(acct.unrealized_pnl_pct);
+                      const pnlPct =
+                        toFiniteNumber(acct.unrealized_pnl_pct) ??
+                        (pnl !== null && cost !== null && cost > 0 ? (pnl / cost) * 100 : null);
+                      const familyWeight = toFiniteNumber(acct.weight_in_family_pct);
                       return (
                         <div
-                          key={String(acct.portfolio_id ?? acct.id ?? idx)}
-                          data-testid={`family-portfolio-card-${acct.portfolio_id ?? acct.id ?? idx}`}
+                          key={String(acct.id ?? idx)}
+                          data-testid={`family-portfolio-card-${acct.id ?? idx}`}
                           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                              {acct.name || `Portfolio #${acct.portfolio_id ?? acct.id ?? idx + 1}`}
+                              {acct.name || `Portfolio #${acct.id ?? idx + 1}`}
                             </span>
-                            {acct.owner && (
+                            {familyWeight !== null && (
                               <span className="px-2 py-0.5 text-[11px] font-medium rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                                {acct.owner}
+                                {formatWeightPct(familyWeight)}
                               </span>
                             )}
                           </div>
@@ -1524,9 +1516,11 @@ function PortfolioPageContent() {
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
                         {familyData.overlapping_tickers.map((overlap) => {
-                          const mv = toFiniteNumber(overlap.total_market_value);
-                          const accountLabels = Array.isArray(overlap.portfolios)
-                            ? overlap.portfolios.map((p, i) => extractPortfolioLabel(asRecord(p), i))
+                          const mv = toFiniteNumber(overlap.market_value);
+                          const accountLabels = Array.isArray(overlap.held_in_portfolios)
+                            ? overlap.held_in_portfolios.filter(
+                                (name): name is string => typeof name === 'string' && name.trim().length > 0
+                              )
                             : [];
                           return (
                             <tr key={overlap.ticker} className="hover:bg-amber-50/40 dark:hover:bg-amber-950/20">
@@ -1587,20 +1581,15 @@ function PortfolioPageContent() {
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
                         {familyData.consolidated_holdings.map((h) => {
-                          const buy = toFiniteNumber(h.weighted_avg_buy_price);
+                          const buy = toFiniteNumber(h.weighted_avg_cost);
                           const ltp = toFiniteNumber(h.last_price);
-                          const mv = toFiniteNumber(h.total_market_value);
+                          const mv = toFiniteNumber(h.market_value);
                           const pnl = toFiniteNumber(h.unrealized_pnl);
                           const wt = toFiniteNumber(h.weight_pct);
                           return (
                             <tr key={h.ticker} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                               <td className="py-2.5 px-4 font-sans">
                                 <div className="font-semibold text-slate-900 dark:text-white">{h.ticker}</div>
-                                {h.custom_name && (
-                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                    {h.custom_name}
-                                  </div>
-                                )}
                               </td>
                               <td className="py-2.5 px-4 font-sans text-slate-600 dark:text-slate-400">
                                 {h.sector || 'N/A'}

@@ -712,49 +712,48 @@ export const portfolioApi = {
 };
 
 export interface FamilyConsolidatedPortfolioSummary {
-  portfolio_id?: number;
-  id?: number;
-  name?: string;
-  owner?: string | null;
-  position_count?: number;
+  id: number;
+  name: string;
+  position_count: number;
+  priced_position_count?: number;
+  unpriced_position_count?: number;
   total_cost_basis?: number | null;
   total_market_value?: number | null;
   unrealized_pnl?: number | null;
   unrealized_pnl_pct?: number | null;
-  [key: string]: unknown;
+  weight_in_family_pct?: number | null;
 }
 
 export interface FamilyConsolidatedHolding {
   ticker: string;
-  custom_name?: string | null;
   sector?: string | null;
   total_quantity?: number;
-  weighted_avg_buy_price?: number | null;
-  last_price?: number | null;
+  weighted_avg_cost?: number | null;
   total_cost_basis?: number | null;
-  total_market_value?: number | null;
+  last_price?: number | null;
+  market_value?: number | null;
   unrealized_pnl?: number | null;
-  unrealized_pnl_pct?: number | null;
   weight_pct?: number | null;
+  held_in_portfolios?: string[];
   portfolio_count?: number;
-  portfolios?: Array<Record<string, unknown>>;
-  [key: string]: unknown;
 }
 
 export interface FamilyOverlappingTicker {
   ticker: string;
+  sector?: string | null;
   portfolio_count?: number;
-  portfolios?: Array<Record<string, unknown>>;
-  total_market_value?: number | null;
-  [key: string]: unknown;
+  held_in_portfolios?: string[];
+  total_quantity?: number;
+  market_value?: number | null;
+  combined_weight_pct?: number | null;
 }
 
 export interface FamilySectorAllocationItem {
   sector: string;
+  holding_count?: number;
+  tickers?: string[];
   market_value?: number | null;
   weight_pct?: number | null;
-  position_count?: number;
-  [key: string]: unknown;
 }
 
 export interface FamilyConsolidatedResponse {

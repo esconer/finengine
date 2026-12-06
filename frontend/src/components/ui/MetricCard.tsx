@@ -116,13 +116,11 @@ export const MetricCard: React.FC<MetricCardProps> = ({
       data-testid="metric-card"
       className={`bg-white dark:bg-gray-800 rounded-lg shadow-md p-6 border border-gray-200 dark:border-gray-700 ${className}`}
     >
-      <div className="flex items-center justify-between mb-4">
-        <span className="inline-flex items-center gap-1.5">
-          <h3 className="text-sm font-medium text-gray-600 dark:text-gray-400">{title}</h3>
-          {helpKey && <MetricHelp metricKey={helpKey} reading={helpReading} />}
-        </span>
+      <div className="flex items-center gap-1.5 mb-4">
+        <h3 className="text-sm font-medium text-gray-600 dark:text-gray-400">{title}</h3>
+        {helpKey && <MetricHelp metricKey={helpKey} reading={helpReading} />}
         {Icon && (
-          <Icon className="h-5 w-5 text-gray-500 dark:text-gray-400" />
+          <Icon className="h-5 w-5 text-gray-500 dark:text-gray-400 ml-auto shrink-0" />
         )}
       </div>
       

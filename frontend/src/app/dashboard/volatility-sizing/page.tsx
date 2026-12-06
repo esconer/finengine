@@ -1721,13 +1721,13 @@ export default function VolatilitySizingPage() {
             </p>
             <div className="flex flex-wrap items-center mt-4 gap-3">
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-teal-100 text-xs font-medium border border-white/10">
-                Target Vol: <span className="font-bold text-slate-900 dark:text-white ml-1">{formatPercentage(targetVolatility)}</span>
+                Target Vol: <span className="font-bold text-white ml-1">{formatPercentage(targetVolatility)}</span>
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-teal-100 text-xs font-medium border border-white/10">
-                Model: <span className="font-bold text-slate-900 dark:text-white ml-1">{selectedModel}</span>
+                Model: <span className="font-bold text-white ml-1">{selectedModel}</span>
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-teal-100 text-xs font-medium border border-white/10">
-                Est. Portfolio Vol: <span className="font-bold text-slate-900 dark:text-white ml-1">{sizingData?.current_volatility ? formatPercentage(sizingData.current_volatility) : 'N/A'}</span>
+                Est. Portfolio Vol: <span className="font-bold text-white ml-1">{sizingData?.current_volatility ? formatPercentage(sizingData.current_volatility) : 'N/A'}</span>
               </div>
             </div>
           </div>

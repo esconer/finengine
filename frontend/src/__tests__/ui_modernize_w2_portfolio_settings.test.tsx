@@ -156,67 +156,80 @@ const sampleFamilyComplete = {
   valuation_complete: true,
   portfolios: [
     {
-      portfolio_id: 1,
+      id: 1,
       name: 'Self Demat',
-      owner: 'Self',
       position_count: 2,
+      priced_position_count: 2,
+      unpriced_position_count: 0,
       total_cost_basis: 250000,
       total_market_value: 320000,
       unrealized_pnl: 70000,
-      unrealized_pnl_pct: 28.0,
+      weight_in_family_pct: 51.2,
     },
     {
-      portfolio_id: 2,
+      id: 2,
       name: 'Spouse Demat',
-      owner: 'Spouse',
       position_count: 2,
+      priced_position_count: 2,
+      unpriced_position_count: 0,
       total_cost_basis: 150000,
       total_market_value: 185000,
       unrealized_pnl: 35000,
-      unrealized_pnl_pct: 23.33,
+      weight_in_family_pct: 29.6,
     },
     {
-      portfolio_id: 3,
+      id: 3,
       name: 'Family HUF',
-      owner: 'HUF',
       position_count: 1,
+      priced_position_count: 1,
+      unpriced_position_count: 0,
       total_cost_basis: 100000,
       total_market_value: 120000,
       unrealized_pnl: 20000,
-      unrealized_pnl_pct: 20.0,
+      weight_in_family_pct: 19.2,
     },
   ],
   consolidated_holdings: [
     {
       ticker: 'HDFCBANK.NS',
-      custom_name: 'HDFC Bank',
       sector: 'Financial Services',
       total_quantity: 200,
-      weighted_avg_buy_price: 1500,
-      last_price: 1800,
+      weighted_avg_cost: 1500,
       total_cost_basis: 300000,
-      total_market_value: 360000,
+      last_price: 1800,
+      market_value: 360000,
       unrealized_pnl: 60000,
-      unrealized_pnl_pct: 20.0,
       weight_pct: 57.6,
+      held_in_portfolios: ['Self Demat', 'Spouse Demat', 'Family HUF'],
       portfolio_count: 3,
     },
   ],
   overlapping_tickers: [
     {
       ticker: 'HDFCBANK.NS',
+      sector: 'Financial Services',
       portfolio_count: 3,
-      portfolios: [
-        { portfolio_id: 1, name: 'Self Demat', owner: 'Self' },
-        { portfolio_id: 2, name: 'Spouse Demat', owner: 'Spouse' },
-        { portfolio_id: 3, name: 'Family HUF', owner: 'HUF' },
-      ],
-      total_market_value: 360000,
+      held_in_portfolios: ['Self Demat', 'Spouse Demat', 'Family HUF'],
+      total_quantity: 200,
+      market_value: 360000,
+      combined_weight_pct: 57.6,
     },
   ],
   sector_allocation: [
-    { sector: 'Financial Services', market_value: 360000, weight_pct: 57.6, position_count: 3 },
-    { sector: 'IT', market_value: 265000, weight_pct: 42.4, position_count: 2 },
+    {
+      sector: 'Financial Services',
+      holding_count: 3,
+      tickers: ['HDFCBANK.NS'],
+      market_value: 360000,
+      weight_pct: 57.6,
+    },
+    {
+      sector: 'IT',
+      holding_count: 2,
+      tickers: ['TCS.NS', 'INFY.NS'],
+      market_value: 265000,
+      weight_pct: 42.4,
+    },
   ],
 };
 
@@ -317,13 +330,16 @@ describe('W2 Portfolio & Settings Modernization', () => {
       expect(within(panel).getByTestId('family-portfolio-count')).toHaveTextContent('3');
       expect(within(panel).getByTestId('family-unrealized-pnl-pct')).toHaveTextContent('+25.00%');
       expect(within(panel).getByTestId('family-portfolio-card-1')).toHaveTextContent('Self Demat');
+      expect(within(panel).getByTestId('family-portfolio-card-1')).toHaveTextContent('+28.00%');
       expect(within(panel).getByTestId('family-portfolio-card-3')).toHaveTextContent('Family HUF');
 
       const overlapSection = within(panel).getByTestId('overlapping-tickers-section');
       expect(overlapSection).toHaveTextContent('Overlapping Stocks Across Accounts (1)');
       expect(overlapSection).toHaveTextContent('HDFCBANK.NS');
-      expect(overlapSection).toHaveTextContent('Self Demat (Self), Spouse Demat (Spouse), Family HUF (HUF)');
+      expect(overlapSection).toHaveTextContent('Self Demat, Spouse Demat, Family HUF');
+      expect(overlapSection).toHaveTextContent('₹3,60,000.00');
 
+      expect(within(panel).getByText('₹1,500.00')).toBeInTheDocument();
       expect(within(panel).getByTestId('family-sector-allocation')).toHaveTextContent('Financial Services');
     });
 

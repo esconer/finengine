@@ -5,7 +5,7 @@
 
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { X, Plus, Loader, CheckCircle2, AlertCircle, Search } from 'lucide-react';
 import { PortfolioCreateRequest, Currency } from '@/types';
 import { portfolioApi, dataApi } from '@/lib/api';
@@ -54,6 +54,7 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
   const [fetchError, setFetchError] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [quotePreview, setQuotePreview] = useState<QuotePreviewState | null>(null);
+  const verifySeqRef = useRef(0);
 
   const fetchTotalPortfolioValue = useCallback(async () => {
     try {
@@ -98,9 +99,13 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
       // weight effect early-returns until `portfolioLoaded`, but a lingering
       // value is a measurement about a book this modal never asked about.
       setTotalPortfolioValue(null);
+      verifySeqRef.current += 1;
       setIsVerifying(false);
       setQuotePreview(null);
     }
+    return () => {
+      verifySeqRef.current += 1;
+    };
   }, [isOpen, currency]);
 
   // An EMPTY book is a measurement, an UNKNOWN total is not.
@@ -145,6 +150,7 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
       return;
     }
 
+    const seq = ++verifySeqRef.current;
     setIsVerifying(true);
     setQuotePreview(null);
     try {
@@ -152,6 +158,7 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
         dataApi.validateTicker(trimmed),
         dataApi.getStockQuote(trimmed),
       ]);
+      if (seq !== verifySeqRef.current) return;
 
       const validation =
         validationResult.status === 'fulfilled' ? validationResult.value : null;
@@ -177,9 +184,12 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
         });
       }
     } catch {
+      if (seq !== verifySeqRef.current) return;
       setQuotePreview({ error: 'Could not verify ticker or fetch live quote' });
     } finally {
-      setIsVerifying(false);
+      if (seq === verifySeqRef.current) {
+        setIsVerifying(false);
+      }
     }
   };
 
@@ -262,6 +272,8 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
         // Listing identity, not the display currency, determines native region.
         updatedFormData.region = 'US';
       }
+      verifySeqRef.current += 1;
+      setIsVerifying(false);
       setQuotePreview(null);
     }
     setFormData(updatedFormData);

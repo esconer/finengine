@@ -324,7 +324,7 @@ function HelpBtn({
  * columns publish is what makes `row.original` non-optional at compile time
  * instead of a runtime `undefined` → `NaN%` (UA-01, 358fb49).
  */
-interface ForecastPositionRow {
+type ForecastPositionRow = {
   ticker: string;
   volatility_forecast: number | null;
   var_forecast: number | null;
@@ -333,7 +333,7 @@ interface ForecastPositionRow {
   data_points: number | null;
   /** Calibrated band: 'High' | 'Medium' | 'Low' | 'N/A'. */
   risk_level: string;
-}
+};
 
 interface ForecastData {
   model: string;

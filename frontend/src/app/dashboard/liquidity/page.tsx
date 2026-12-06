@@ -17,7 +17,7 @@ import { analyticsApi } from '@/lib/api';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import * as appStore from '@/lib/store';
 const { usePortfolioStore } = appStore;
-import { escapeCsvCell } from '@/lib/utils';
+import { downloadCsv, rowsToCsv } from '@/lib/exportCsv';
 import {
   Droplets,
   Clock,
@@ -457,24 +457,17 @@ export default function LiquidityPage() {
   // CSV Export
   const handleExportCSV = () => {
     if (!positionData.length) return;
-    const headers = ['Ticker', 'Liquidity Score', 'Category', 'Avg Volume (30D)', 'Market Cap (INR)', 'Bid-Ask Spread (%)', 'Liquidation Time (Days)'];
-    const rows = positionData.map(p => [
-      p.ticker,
-      p.score != null ? p.score.toFixed(1) : 'N/A',
-      p.category ?? 'N/A',
-      p.volume_30d,
-      p.market_cap ?? 'N/A',
-      p.bid_ask_spread != null ? (p.bid_ask_spread * 100).toFixed(2) + '%' : 'N/A',
-      p.liquidation_days ?? 'N/A'
-    ].map(escapeCsvCell));
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.map(escapeCsvCell).join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `portfolio_liquidity_${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const rows = positionData.map((p) => ({
+      Ticker: p.ticker,
+      'Liquidity Score': p.score != null ? p.score.toFixed(1) : 'N/A',
+      Category: p.category ?? 'N/A',
+      'Avg Volume (30D)': p.volume_30d,
+      'Market Cap (INR)': p.market_cap ?? 'N/A',
+      'Bid-Ask Spread (%)': p.bid_ask_spread != null ? `${(p.bid_ask_spread * 100).toFixed(2)}%` : 'N/A',
+      'Liquidation Time (Days)': p.liquidation_days ?? 'N/A',
+    }));
+    const csvContent = rowsToCsv(rows);
+    downloadCsv(csvContent, `portfolio_liquidity_${new Date().toISOString().split('T')[0]}.csv`);
   };
 
   const overallScore: number | null = liquidityData?.overall_score ?? null;
@@ -794,14 +787,14 @@ export default function LiquidityPage() {
                 {loading && liquidityData === null ? (
                   <span className="inline-block w-12 h-4 ml-1 align-middle bg-white/20 rounded animate-pulse" aria-label="Loading overall score" />
                 ) : (
-                  <span className="font-bold text-slate-900 dark:text-white ml-1">{formatScore(overallScore)}</span>
+                  <span className="font-bold text-white ml-1">{formatScore(overallScore)}</span>
                 )}
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-cyan-100 text-xs font-medium border border-white/10">
-                Risk Level: <span className="font-bold text-slate-900 dark:text-white ml-1">{liquidityData?.risk_level || 'N/A'}</span>
+                Risk Level: <span className="font-bold text-white ml-1">{liquidityData?.risk_level || 'N/A'}</span>
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-cyan-100 text-xs font-medium border border-white/10">
-                Est. Liquidation: <span className="font-bold text-slate-900 dark:text-white ml-1">{liquidityData?.liquidation_time_days ? `${liquidityData.liquidation_time_days} days` : 'N/A'}</span>
+                Est. Liquidation: <span className="font-bold text-white ml-1">{liquidityData?.liquidation_time_days ? `${liquidityData.liquidation_time_days} days` : 'N/A'}</span>
               </div>
             </div>
           </div>

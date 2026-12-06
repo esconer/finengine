@@ -1279,7 +1279,7 @@ function DerivativesDeskContent() {
                         className={`py-1.5 px-3 text-center font-bold border-r border-slate-200 dark:border-slate-800 ${
                           isAtm
                             ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
-                            : 'bg-slate-50/90 dark:bg-slate-950/80 text-white'
+                            : 'bg-slate-50/90 dark:bg-slate-950/80 text-slate-900 dark:text-white'
                         }`}
                       >
                         {formatInr(row.strike)}

@@ -116,6 +116,12 @@ describe('Wave 8 — exportCsv.ts Bundle Split & Formula-Injection Protection', 
     expect(escapeCsvCell('+1+1')).toBe('"\'+1+1"');
     expect(escapeCsvCell('-2+3')).toBe('"\'-2+3"');
     expect(escapeCsvCell('@HYPERLINK("http://evil")')).toBe('"\'@HYPERLINK(""http://evil"")"');
+    expect(escapeCsvCell('\n=1+1')).toBe('"\'\n=1+1"');
+    expect(escapeCsvCell('\r=SUM(A1)')).toBe('"\'\r=SUM(A1)"');
+    expect(escapeCsvCell(' =SUM(A1)')).toBe('"\' =SUM(A1)"');
+    expect(escapeCsvCell('  +1+1')).toBe('"\'  +1+1"');
+    expect(escapeCsvCell('\t-2+3')).toBe('"\'\t-2+3"');
+    expect(escapeCsvCell('  @HYPERLINK("http://evil")')).toBe('"\'  @HYPERLINK(""http://evil"")"');
     expect(escapeCsvCell('RELIANCE, "NSE"')).toBe('"RELIANCE, ""NSE"""');
     expect(escapeCsvCell(null)).toBe('""');
   });

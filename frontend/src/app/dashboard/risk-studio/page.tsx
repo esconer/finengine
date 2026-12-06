@@ -673,7 +673,7 @@ export default function RiskStudioPage() {
                 MULTI-MODEL SUITE
               </span>
             </div>
-            <p className="text-slate-700 dark:text-slate-300 max-w-2xl text-sm leading-relaxed">
+            <p className="text-slate-200 max-w-2xl text-sm leading-relaxed">
               Consolidated institutional risk canvas uniting Euler risk attribution, Extreme Value Theory (EVT-POT), Student-t Copula tail dependence, and Volatility Cones.
             </p>
           </div>
@@ -689,9 +689,9 @@ export default function RiskStudioPage() {
             <button
               onClick={handleRefresh}
               disabled={refreshing}
-              className="flex items-center space-x-2 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-indigo-600 hover:bg-indigo-500 rounded-xl transition disabled:opacity-50 shadow-md"
+              className="flex items-center space-x-2 px-4 py-2 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-xl transition disabled:opacity-50 shadow-md"
             >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-slate-900 dark:text-white' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-white' : ''}`} />
               <span>Refresh Studio</span>
             </button>
           </div>

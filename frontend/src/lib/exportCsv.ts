@@ -7,23 +7,24 @@
 
 export interface CsvExportableData {
   title: string;
-  data: any[];
+  data: Record<string, unknown>[];
   columns?: string[];
   metadata?: {
     generatedAt: string;
-    filters?: Record<string, any>;
-    summary?: Record<string, any>;
+    filters?: Record<string, unknown>;
+    summary?: Record<string, unknown>;
   };
 }
 
 /**
  * Escape a single CSV cell with OWASP CSV/Formula Injection protection.
- * Neutralizes cells starting with =, +, -, @, CR, or TAB by prefixing `'`,
- * then wraps in RFC-4180 double quotes with doubled interior quotes.
+ * Neutralizes cells starting with =, +, -, @, CR, LF, TAB, or leading whitespace
+ * followed by =, +, -, @ by prefixing `'`, then wraps in RFC-4180 double quotes
+ * with doubled interior quotes.
  */
 export function escapeCsvCell(value: unknown): string {
   let s = value === null || value === undefined ? '' : String(value);
-  if (/^[=+\-@\r\t]/.test(s)) {
+  if (/^(?:[=+\-@\t\r\n]|\s+[=+\-@])/.test(s)) {
     s = `'${s}`;
   }
   return `"${s.replace(/"/g, '""')}"`;
@@ -67,7 +68,7 @@ export function downloadCsv(csvContent: string, filename: string): void {
  * Drop-in zero-dependency CSVExporter compatible with legacy `@/lib/export` callers.
  */
 export class CSVExporter {
-  static exportToCSV(data: any[], filename: string): void {
+  static exportToCSV(data: readonly Record<string, unknown>[], filename: string): void {
     if (!data.length) return;
     const csvContent = rowsToCsv(data);
     downloadCsv(csvContent, filename);

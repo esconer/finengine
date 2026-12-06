@@ -649,13 +649,13 @@ export default function TearSheetPage() {
             {data && (
               <div className="flex flex-wrap items-center mt-4 gap-3">
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-emerald-100 text-xs font-medium border border-white/10">
-                  Window: <span className="font-bold text-slate-900 dark:text-white ml-1">{data.window.start} → {data.window.end}</span>
+                  Window: <span className="font-bold text-white ml-1">{data.window.start} → {data.window.end}</span>
                 </div>
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-emerald-100 text-xs font-medium border border-white/10">
-                  Holdings: <span className="font-bold text-slate-900 dark:text-white ml-1">{Object.keys(data.holdings).length} active</span>
+                  Holdings: <span className="font-bold text-white ml-1">{Object.keys(data.holdings).length} active</span>
                 </div>
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-emerald-100 text-xs font-medium border border-white/10">
-                  Benchmark: <span className="font-bold text-slate-900 dark:text-white ml-1">NIFTY 50 (^NSEI)</span>
+                  Benchmark: <span className="font-bold text-white ml-1">NIFTY 50 (^NSEI)</span>
                 </div>
                 {data.history_coverage?.truncated && (
                   <div
@@ -663,7 +663,7 @@ export default function TearSheetPage() {
                     className="bg-amber-500/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-amber-100 text-xs font-medium border border-amber-300/20"
                     title={bookStartClaim}
                   >
-                    Holding history: <span className="font-bold text-slate-900 dark:text-white ml-1">{data.history_coverage.covered_days}d {bookStartLabel ?? `since ${data.history_coverage.effective_start}`}</span>
+                    Holding history: <span className="font-bold text-white ml-1">{data.history_coverage.covered_days}d {bookStartLabel ?? `since ${data.history_coverage.effective_start}`}</span>
                   </div>
                 )}
               </div>

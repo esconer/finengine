@@ -506,10 +506,10 @@ export default function RiskContributionPage() {
             {data && (
               <div className="flex flex-wrap items-center mt-4 gap-3">
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-rose-100 text-xs font-medium border border-white/10">
-                  Window: <span className="font-bold text-slate-900 dark:text-white ml-1">{data.window.start} → {data.window.end}</span>
+                  Window: <span className="font-bold text-white ml-1">{data.window.start} → {data.window.end}</span>
                 </div>
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-rose-100 text-xs font-medium border border-white/10">
-                  Model: <span className="font-bold text-slate-900 dark:text-white ml-1">Euler Analytic + Tail CVaR</span>
+                  Model: <span className="font-bold text-white ml-1">Euler Analytic + Tail CVaR</span>
                 </div>
               </div>
             )}

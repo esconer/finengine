@@ -803,10 +803,12 @@ export default function MutualFundsPage() {
                                                     </span>
                                                 </div>
                                                 <div className="h-2 rounded-full bg-gray-100 dark:bg-gray-700 overflow-hidden">
-                                                    <div
-                                                        className="h-full bg-blue-600 rounded-full"
-                                                        style={{ width: `${Math.min(100, Math.max(2, sec.weight_pct))}%` }}
-                                                    />
+                                                    {isFiniteNum(sec.weight_pct) && (
+                                                        <div
+                                                            className="h-full bg-blue-600 rounded-full"
+                                                            style={{ width: `${Math.min(100, Math.max(2, sec.weight_pct))}%` }}
+                                                        />
+                                                    )}
                                                 </div>
                                             </div>
                                         ))}
