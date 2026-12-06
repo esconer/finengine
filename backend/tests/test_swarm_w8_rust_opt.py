@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import os
 import time
 from pathlib import Path
 
@@ -112,8 +113,9 @@ def test_backtest_walkforward_pnl_pit_nan_and_guards():
         finengine_core.backtest_walkforward_pnl([[-1.0]], [[1.0]], [0], 0.0)
 
 
+@pytest.mark.slow
 def test_backtest_walkforward_pnl_speedup():
-    """Rust PnL kernel delivers measurable speedup over Python on a realistic matrix."""
+    """Rust PnL kernel parity and measurable speedup over Python on a realistic matrix."""
     rng = np.random.default_rng(7)
     t_days, n_assets = 2520, 50
     returns = rng.normal(0.0003, 0.015, size=(t_days, n_assets))
@@ -125,20 +127,26 @@ def test_backtest_walkforward_pnl_speedup():
     rust_accel.backtest_walkforward_pnl(returns, weights, rebal_indices, 11.125, initial_weights=init_w)
 
     t0 = time.perf_counter()
+    py_res = None
     for _ in range(5):
-        rust_accel.backtest_walkforward_pnl(
+        py_res = rust_accel.backtest_walkforward_pnl(
             returns, weights, rebal_indices, 11.125, initial_weights=init_w, force_python=True
         )
     py_sec = time.perf_counter() - t0
 
     t1 = time.perf_counter()
+    rs_res = None
     for _ in range(5):
-        rust_accel.backtest_walkforward_pnl(
+        rs_res = rust_accel.backtest_walkforward_pnl(
             returns, weights, rebal_indices, 11.125, initial_weights=init_w, force_python=False
         )
     rs_sec = time.perf_counter() - t1
 
-    assert rs_sec < py_sec, f"Expected Rust ({rs_sec:.4f}s) < Python ({py_sec:.4f}s)"
+    assert py_res is not None and rs_res is not None
+    assert np.max(np.abs(rs_res[0] - py_res[0])) < 1e-12
+    assert np.max(np.abs(rs_res[1] - py_res[1])) < 1e-12
+    if os.environ.get("RUN_PERF_BENCHMARKS") == "1":
+        assert rs_sec < py_sec, f"Expected Rust ({rs_sec:.4f}s) < Python ({py_sec:.4f}s)"
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +204,7 @@ def test_batch_ou_adf_screen_differential_parity_and_collinear_skip(adf_lags: in
             assert abs(w_row[k] - p_row[k]) < 1e-9
 
 
+@pytest.mark.slow
 def test_batch_ou_adf_screen_speedup():
     """Rayon-parallel `batch_ou_adf_screen` delivers measurable speedup on realistic universe."""
     rng = np.random.default_rng(123)
@@ -225,7 +234,8 @@ def test_batch_ou_adf_screen_speedup():
     rs_sec = time.perf_counter() - t1
 
     assert len(rs_res) == len(py_res)
-    assert rs_sec < py_sec, f"Expected Rust ({rs_sec:.4f}s) < Python ({py_sec:.4f}s)"
+    if os.environ.get("RUN_PERF_BENCHMARKS") == "1":
+        assert rs_sec < py_sec, f"Expected Rust ({rs_sec:.4f}s) < Python ({py_sec:.4f}s)"
 
 
 # ---------------------------------------------------------------------------

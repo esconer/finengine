@@ -163,6 +163,16 @@ class TestTheStatusIsChecked:
         with pytest.raises(ValueError, match="solver failed"):
             _min_vol(np.eye(3) * 0.04)
 
+    def test_the_black_litterman_path_no_longer_bypasses_the_check(self):
+        """It called `prob.solve` directly. Pinned on the source, because a
+        bypass is invisible to a behavioural test until the one path that uses
+        it happens to fail."""
+        src = inspect.getsource(_black_litterman_solved)
+        assert "prob.solve(" not in src, (
+            "_black_litterman_solved bypasses the checked helper again"
+        )
+        assert src.count("_solve(prob, log)") == 1
+
     def test_the_black_litterman_refusal_is_labelled_not_published(self, monkeypatch):
         """The tangency weights are refused; the record publishes the `_min_vol`
         fallback under a path name that says the tangency answer was not used."""
@@ -212,6 +222,13 @@ class TestTheStatusIsChecked:
         assert clip["applied"] is False
         assert np.isfinite(weights).all()
         assert (weights >= 0).all()
+
+    def test_the_non_finite_value_guard_is_still_there(self, monkeypatch):
+        """A status check is not a replacement for the value check. `-inf` is
+        finite-looking to a status, and `np.clip(-inf, 0, None)` is 0.0."""
+        src = inspect.getsource(_black_litterman_solved)
+        assert "np.isfinite(y.value).all()" in src
+        assert "np.isnan(y.value)" not in src
 
 
 

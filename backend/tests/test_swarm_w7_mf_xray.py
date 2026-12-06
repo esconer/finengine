@@ -439,3 +439,76 @@ async def test_fastapi_get_portfolio_xray_route_and_404(
     finally:
         main_module.app.dependency_overrides.pop(get_db_session, None)
         lake.close()
+
+
+@pytest.mark.asyncio
+async def test_portfolio_id_xray_resolves_equity_isin_and_skips_cost_basis_mv(
+    test_db: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    lake = _seed_mf_lake(tmp_path)
+    lake.resolve = lambda q: SimpleNamespace(
+        isin="INE002A01018" if "RELIANCE" in str(q).upper() else None
+    )
+
+    try:
+        test_db.add_all(
+            [
+                PortfolioPosition(
+                    ticker="RELIANCE.NS",
+                    custom_name="Reliance Industries Ltd",
+                    weight=0.50,
+                    quantity=40.0,
+                    buy_price=2400.0,
+                    last_price=2500.0,
+                    market_value=100_000.0,
+                    sector="Energy",
+                    industry="Oil & Gas",
+                    region="IN",
+                ),
+                # Unpriced position with only buy_price must NOT be valued at cost basis
+                PortfolioPosition(
+                    ticker="UNPRICED.NS",
+                    custom_name="Unpriced Corp",
+                    weight=0.0,
+                    quantity=10.0,
+                    buy_price=500.0,
+                    last_price=None,
+                    market_value=None,
+                    sector="Other",
+                    industry="Other",
+                    region="IN",
+                ),
+                PortfolioPosition(
+                    ticker="122639",
+                    custom_name="PPFAS Flexi Cap Direct",
+                    weight=0.50,
+                    quantity=1000.0,
+                    buy_price=90.0,
+                    last_price=100.0,
+                    market_value=100_000.0,
+                    sector="Mutual Fund",
+                    industry="Flexi Cap",
+                    region="IN",
+                ),
+            ]
+        )
+        await test_db.commit()
+
+        xray = await compute_portfolio_id_xray(test_db, "default", lake=lake)
+        assert xray["direct_equity_value_inr"] == pytest.approx(100_000.0)
+        assert xray["mutual_fund_value_inr"] == pytest.approx(100_000.0)
+        assert xray["total_value_inr"] == pytest.approx(200_000.0)
+
+        rel = next(
+            h for h in xray["lookthrough_holdings"] if h["isin"] == "INE002A01018"
+        )
+        assert rel["direct_value_inr"] == pytest.approx(100_000.0)
+        assert rel["mf_value_inr"] == pytest.approx(5_000.0)
+        assert rel["total_value_inr"] == pytest.approx(105_000.0)
+
+        assert any("UNPRICED.NS" in w for w in xray["warnings"])
+    finally:
+        lake.close()

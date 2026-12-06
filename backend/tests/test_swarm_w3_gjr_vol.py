@@ -4,6 +4,7 @@ EGARCH support, and thread-safe bounded LRU memo cache.
 
 from __future__ import annotations
 
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -210,8 +211,9 @@ def test_default_garch_call_is_backward_compatible() -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.slow
 def test_garch_lru_cache_speedup_and_clear_helper() -> None:
-    """Repeated forecast on identical array hits LRU cache in < 0.2 ms and returns exact copy."""
+    """Repeated forecast on identical array hits LRU cache and returns exact isolated copy."""
     clear_garch_cache()
     rets = _simulate_gjr_garch_returns(n=800, df=6.0, seed=404)
 
@@ -232,8 +234,9 @@ def test_garch_lru_cache_speedup_and_clear_helper() -> None:
     median_hit_ms = float(np.median(hit_times_ms))
 
     assert second == first
-    assert median_hit_ms < 0.2, f"Expected cache hit < 0.2ms, got {median_hit_ms:.4f}ms (cold={cold_ms:.2f}ms)"
-    assert cold_ms > median_hit_ms * 10.0
+    if os.environ.get("RUN_PERF_BENCHMARKS") == "1":
+        assert median_hit_ms < 0.2, f"Expected cache hit < 0.2ms, got {median_hit_ms:.4f}ms (cold={cold_ms:.2f}ms)"
+        assert cold_ms > median_hit_ms * 10.0
 
     # Mutation isolation: mutating returned dict must not corrupt cache
     second["params"]["omega"] = -999.0

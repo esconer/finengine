@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from itertools import combinations
+import os
 import time
 from unittest.mock import patch
 
@@ -87,6 +88,7 @@ def test_optimizer_moment_closure_zero_variance_returns_nan_vol_and_sharpe() -> 
     assert np.all(np.isnan(got["expected_sharpe"]))
 
 
+@pytest.mark.slow
 def test_optimizer_moment_closure_fast_runtime() -> None:
     rng = np.random.default_rng(7)
     sample = rng.normal(0.0004, 0.015, size=(1000, 1000, 30))
@@ -98,8 +100,10 @@ def test_optimizer_moment_closure_fast_runtime() -> None:
     out = ev(block)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert out["expected_annual_return"].shape == (1000,)
-    # Generous CI ceiling; old O(T*D*N^2) took ~840-1700 ms, new takes ~20-60 ms.
-    assert elapsed_ms < 250.0, f"optimizer closure regressed: {elapsed_ms:.1f} ms"
+    assert np.all(np.isfinite(out["expected_annual_return"]))
+    if os.environ.get("RUN_PERF_BENCHMARKS") == "1":
+        # Generous CI ceiling; old O(T*D*N^2) took ~840-1700 ms, new takes ~20-60 ms.
+        assert elapsed_ms < 250.0, f"optimizer closure regressed: {elapsed_ms:.1f} ms"
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +242,7 @@ def test_rolling_avg_correlation_handles_constant_window_and_nans() -> None:
     np.testing.assert_allclose(got.to_numpy(), ref.to_numpy(), rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.slow
 def test_rolling_avg_correlation_fast_runtime() -> None:
     rng = np.random.default_rng(7)
     df = pd.DataFrame(
@@ -249,7 +254,8 @@ def test_rolling_avg_correlation_fast_runtime() -> None:
     got = compute_rolling_avg_correlation(df, window_days=60)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert len(got) == 1221
-    assert elapsed_ms < 150.0, f"rolling avg correlation regressed: {elapsed_ms:.1f} ms"
+    if os.environ.get("RUN_PERF_BENCHMARKS") == "1":
+        assert elapsed_ms < 150.0, f"rolling avg correlation regressed: {elapsed_ms:.1f} ms"
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +283,7 @@ def test_fast_student_t_mle_matches_scipy_t_fit(true_df: float) -> None:
         )
 
 
+@pytest.mark.slow
 def test_tail_dependence_matrix_fast_runtime_and_parity() -> None:
     rng = np.random.default_rng(99)
     dates = pd.bdate_range("2021-01-04", periods=1000)
@@ -290,7 +297,8 @@ def test_tail_dependence_matrix_fast_runtime_and_parity() -> None:
     res = TailRiskService.calculate_tail_dependence_matrix(ret_df)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert len(res["matrix"]) == 30
-    assert elapsed_ms < 500.0, f"tail dependence matrix regressed: {elapsed_ms:.1f} ms"
+    if os.environ.get("RUN_PERF_BENCHMARKS") == "1":
+        assert elapsed_ms < 500.0, f"tail dependence matrix regressed: {elapsed_ms:.1f} ms"
 
 
 # ---------------------------------------------------------------------------

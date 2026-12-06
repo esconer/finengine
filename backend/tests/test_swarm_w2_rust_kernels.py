@@ -274,3 +274,27 @@ class TestAnalyticsEngineWiringAndOffload:
         assert len(observed_tids) == 8
         for name, tid in observed_tids.items():
             assert tid != main_tid, f"{name} ran on event-loop thread instead of worker thread"
+
+
+class TestBacktestWalkforwardPnlGuards:
+    @pytest.mark.parametrize("cost_bps", [10_000.0, 15_000.0])
+    def test_cost_penalty_ge_one_raises_consistently_in_rust_and_python(
+        self, cost_bps: float
+    ) -> None:
+        returns = np.array([[0.02]], dtype=np.float64)
+        target_weights = np.array([[1.0]], dtype=np.float64)
+        initial_weights = np.array([0.0], dtype=np.float64)
+
+        for force_python in (False, True):
+            with pytest.raises(
+                ValueError, match="non-positive/non-finite simulated wealth"
+            ):
+                rust_accel.backtest_walkforward_pnl(
+                    returns,
+                    target_weights,
+                    [0],
+                    cost_bps=cost_bps,
+                    initial_weights=initial_weights,
+                    force_python=force_python,
+                )
+

@@ -271,6 +271,51 @@ class TestFamilyPortfolioConsolidation:
             app.dependency_overrides.pop(get_db_session, None)
             asyncio.run(engine.dispose())
 
+    @pytest.mark.asyncio
+    async def test_mixed_priced_overlapping_legs_and_priced_cost_pnl_pct(self, tmp_path: Path):
+        engine, session_factory = await _make_temp_async_session(tmp_path)
+        try:
+            async with session_factory() as db:
+                p1 = await create_family_portfolio(db, "Self")
+                p2 = await create_family_portfolio(db, "Spouse")
+
+                # Self: RELIANCE priced @ 2500 (cost 2000), PRIVCO unpriced (cost 500)
+                await add_family_position(
+                    db, p1.id, "RELIANCE.NS", 10, buy_price=2000.0, last_price=2500.0, sector="Energy"
+                )
+                await add_family_position(
+                    db, p1.id, "PRIVCO", 10, buy_price=500.0, last_price=None, sector=None
+                )
+                # Spouse: RELIANCE unpriced (cost 2200) -> inherits known unit price 2500
+                await add_family_position(
+                    db, p2.id, "RELIANCE.NS", 10, buy_price=2200.0, last_price=None, sector="Energy"
+                )
+                await db.commit()
+
+                view = await build_family_consolidated_view(db)
+                assert view["total_market_value"] == pytest.approx(50_000.0, abs=0.01)
+                # Family PnL = (25k-20k) + (25k-22k) = 8k over priced cost 42k (excludes PRIVCO 5k)
+                assert view["unrealized_pnl"] == pytest.approx(8_000.0, abs=0.01)
+                assert view["unrealized_pnl_pct"] == pytest.approx((8000.0 / 42000.0) * 100.0, abs=1e-3)
+
+                pfs = {p["name"]: p for p in view["portfolios"]}
+                assert pfs["Self"]["unrealized_pnl_pct"] == pytest.approx(25.0, abs=0.01)
+                assert pfs["Spouse"]["total_market_value"] == pytest.approx(25_000.0, abs=0.01)
+                assert pfs["Spouse"]["unrealized_pnl_pct"] == pytest.approx(
+                    round((3000.0 / 22000.0) * 100.0, 2), abs=0.01
+                )
+
+                holdings = {h["ticker"]: h for h in view["consolidated_holdings"]}
+                assert holdings["RELIANCE.NS"]["market_value"] == pytest.approx(50_000.0, abs=0.01)
+                assert holdings["RELIANCE.NS"]["weight_pct"] == pytest.approx(100.0, abs=0.01)
+                assert holdings["PRIVCO"]["market_value"] is None
+
+                sectors = {s["sector"]: s for s in view["sector_allocation"]}
+                assert sectors["Energy"]["market_value"] == pytest.approx(50_000.0, abs=0.01)
+                assert sectors["Energy"]["weight_pct"] == pytest.approx(100.0, abs=0.01)
+        finally:
+            await engine.dispose()
+
 
 class TestSQLiteMaintenanceOps:
     def test_run_sqlite_maintenance_on_wal_database(self, tmp_path: Path):

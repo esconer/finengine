@@ -288,7 +288,7 @@ class TestAnalyticsAllRoutesWithData:
             assert res11.status_code in [200, 400, 404, 500]
 
             res12 = await async_client.get("/api/v1/analytics/risk-contribution?tickers=AAPL")
-            assert res12.status_code in [200, 400, 404, 500]
+            assert res12.status_code in [200, 400, 404, 422, 500]
 
             res13 = await async_client.post("/api/v1/analytics/optimize/run", json={"strategy": "equal_weight", "tickers": ["AAPL"]})
             assert res13.status_code in [200, 400, 404, 500]

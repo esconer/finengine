@@ -474,7 +474,7 @@ class TestVolConeLookbackIsNotDiscarded:
         source = inspect.getsource(analytics_mod.get_volatility_cone)
         assert 'timedelta(days=lookback_days)' in source
         assert "start, end, data_service" in source
-        assert "VolatilityService.calculate_volatility_cone, port_ret" in source
+        assert "VolatilityService.calculate_volatility_cone(port_ret)" in source
 
     def test_no_lookback_field_was_added_to_the_cone_payload(self):
         """The rejected fix would have published `lookback_days` here. It is

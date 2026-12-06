@@ -427,3 +427,68 @@ M & M,BUY,2,5000.00,BSE,GRW103,12-01-2024 12:00 PM,Executed
     assert parsed_gen["parsed_count"] == 2
     assert parsed_gen["skipped_duplicates"] == 1
     assert [r["taxes"] for r in parsed_gen["rows"]] == [0.0, 12.5]
+
+
+def test_derivatives_iv_surface_isolates_latest_trade_date():
+    from app.services.derivatives_service import _extract_atm_iv_from_surface
+
+    rows = [
+        {"trade_date": "2026-04-01", "dte_days": 30, "atm_iv": 14.0},
+        {"trade_date": "2026-04-10", "dte_days": 25, "atm_iv": 19.5},
+        {"trade_date": "2026-04-10", "dte_days": 60, "atm_iv": 21.0},
+    ]
+    iv = _extract_atm_iv_from_surface(rows, dte_days=30)
+    assert iv == pytest.approx(0.195)
+
+
+def test_screener_parquet_supports_datalake_schema_and_fails_closed(tmp_path):
+    from app.services.screener_service import query_screener_parquet
+
+    pq_path = tmp_path / "market_screener_latest.parquet"
+    pd.DataFrame(
+        [
+            {
+                "Symbol": "TCS",
+                "Close": 3850.0,
+                "MarketCap_Cr": 1400000.0,
+                "PE": 28.5,
+                "ROCE_Pct": 55.0,
+                "ROE_Pct": 45.0,
+                "BookValue_Cr": 95000.0,
+            },
+            {
+                "Symbol": "LOWROCE",
+                "Close": 120.0,
+                "MarketCap_Cr": 2000.0,
+                "PE": 12.0,
+                "ROCE_Pct": 5.0,
+                "ROE_Pct": 4.0,
+                "BookValue_Cr": 1500.0,
+            },
+        ]
+    ).to_parquet(pq_path, index=False)
+
+    res = query_screener_parquet(
+        pq_path,
+        min_roce=20.0,
+        min_roe=20.0,
+        max_pe=35.0,
+        min_mcap_cr=5000.0,
+        universe=["TCS", "LOWROCE"],
+    )
+    assert len(res) == 1
+    assert res[0]["symbol"] == "TCS"
+    assert res[0]["price"] == pytest.approx(3850.0)
+    assert res[0]["roce_pct"] == pytest.approx(55.0)
+    assert res[0]["roe_pct"] == pytest.approx(45.0)
+    assert res[0]["book_value"] == pytest.approx(95000.0)
+
+    with pytest.raises(ValueError, match="min_div_yield"):
+        query_screener_parquet(pq_path, min_div_yield=2.0)
+
+
+def test_cointegration_service_module_docstring_preserved():
+    from app.services import cointegration_service
+
+    assert cointegration_service.__doc__ is not None
+    assert "Cointegration Pairs Scanner Service" in cointegration_service.__doc__

@@ -310,8 +310,8 @@ def test_tear_sheet_ratio_restatements_reproduce_quantstats_exactly():
     suite = quantstats_ratio_statistics(settings.risk_free_rate)
     block_input = series.to_numpy().reshape(-1, 1, 1)
     expected = {
-        "sharpe": qs.stats.sharpe(series, rf=0.02),
-        "sortino": qs.stats.sortino(series, rf=0.02),
+        "sharpe": qs.stats.sharpe(series, rf=settings.risk_free_rate),
+        "sortino": qs.stats.sortino(series, rf=settings.risk_free_rate),
         "calmar": qs.stats.calmar(series),
         "omega": qs.stats.omega(series),
         "tail_ratio": qs.stats.tail_ratio(series),
@@ -354,8 +354,8 @@ def test_market_model_restatement_reproduces_beta_and_alpha_exactly():
 def test_tear_sheet_publishes_a_real_interval_for_every_headline_ratio():
     series = _series()
     published = {
-        "sharpe": round(float(qs.stats.sharpe(series, rf=0.02)), 6),
-        "sortino": round(float(qs.stats.sortino(series, rf=0.02)), 6),
+        "sharpe": round(float(qs.stats.sharpe(series, rf=settings.risk_free_rate)), 6),
+        "sortino": round(float(qs.stats.sortino(series, rf=settings.risk_free_rate)), 6),
         "calmar": round(float(qs.stats.calmar(series)), 6),
         "omega": round(float(qs.stats.omega(series)), 6),
     }
@@ -916,7 +916,7 @@ def test_a_statistic_that_does_not_reproduce_the_published_point_is_withheld():
     series = _series()
     published = {
         # a Sharpe the series does not have, to two decimal places
-        "sharpe": round(float(qs.stats.sharpe(series, rf=0.02)), 6) + 0.25,
+        "sharpe": round(float(qs.stats.sharpe(series, rf=settings.risk_free_rate)), 6) + 0.25,
         "omega": round(float(qs.stats.omega(series)), 6),
     }
     block = _tear_sheet_uncertainty(series, published, scope="unit test")
@@ -1042,7 +1042,7 @@ def _engine_block(seed: int = 3, extra_seed: int = 0):
 def test_block_publishes_the_design_that_produced_its_numbers():
     series, published, _ = _engine_block()
     block = measure_estimate_uncertainty(
-        series.to_numpy(), engine_risk_statistics(0.02),
+        series.to_numpy(), engine_risk_statistics(settings.risk_free_rate),
         {"sharpe_ratio": published["sharpe_ratio"]}, scope="unit test",
     )
     assert block["bootstrap_resamples"] == UNCERTAINTY_BOOTSTRAP_RESAMPLES
@@ -1071,12 +1071,12 @@ def test_block_publishes_the_design_that_produced_its_numbers():
 def test_a_different_seed_moves_the_band_so_it_is_a_measurement_not_a_constant():
     series, published, _ = _engine_block()
     first = measure_estimate_uncertainty(
-        series.to_numpy(), engine_risk_statistics(0.02),
+        series.to_numpy(), engine_risk_statistics(settings.risk_free_rate),
         {"sharpe_ratio": published["sharpe_ratio"]}, scope="t",
         seed=UNCERTAINTY_BOOTSTRAP_SEED,
     )["estimates"]["sharpe_ratio"]["conf_int"]
     second = measure_estimate_uncertainty(
-        series.to_numpy(), engine_risk_statistics(0.02),
+        series.to_numpy(), engine_risk_statistics(settings.risk_free_rate),
         {"sharpe_ratio": published["sharpe_ratio"]}, scope="t",
         seed=UNCERTAINTY_BOOTSTRAP_SEED + 1,
     )["estimates"]["sharpe_ratio"]["conf_int"]

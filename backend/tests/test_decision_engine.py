@@ -846,3 +846,321 @@ def test_evaluate_trade_sell_fifo_tax_and_oversell(decision_test_env):
     b_over = r_over.json()
     assert b_over["oversell_warning"] is True
     assert any("exceeds held quantity" in w for w in b_over["warnings"])
+
+
+def test_action_plan_risk_budget_cash_reserve_and_unpriced_gate(decision_test_env):
+    client, session_factory, mock_ds = decision_test_env
+    # Give all 3 priced assets distinct volatile histories (>15% vol)
+    mock_ds.frames["VOLA.NS"] = _make_ohlcv_df(1000.0, drift=0.0005, vol=0.025, seed=11)
+    mock_ds.frames["VOLB.NS"] = _make_ohlcv_df(1000.0, drift=0.0004, vol=0.024, seed=22)
+    mock_ds.frames["VOLC.NS"] = _make_ohlcv_df(1000.0, drift=0.0003, vol=0.023, seed=33)
+
+    async def _seed():
+        async with session_factory() as db:
+            db.add_all(
+                [
+                    PortfolioPosition(
+                        weight=0.33,
+                        ticker="VOLA.NS",
+                        quantity=100,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=100_000.0,
+                        sector="Energy",
+                    ),
+                    PortfolioPosition(
+                        weight=0.33,
+                        ticker="VOLB.NS",
+                        quantity=100,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=100_000.0,
+                        sector="IT",
+                    ),
+                    PortfolioPosition(
+                        weight=0.34,
+                        ticker="VOLC.NS",
+                        quantity=100,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=100_000.0,
+                        sector="Financials",
+                    ),
+                    # Unpriced holding gets 0 target weight -> must NOT block risk_budget scaling
+                    PortfolioPosition(
+                        weight=0.0,
+                        ticker="NOPRICE.NS",
+                        quantity=10,
+                        buy_price=100.0,
+                        last_price=None,
+                        market_value=None,
+                        sector="Other",
+                    ),
+                ]
+            )
+            await db.commit()
+
+    asyncio.run(_seed())
+
+    resp = client.post(
+        "/api/v1/decisions/action-plan",
+        json={
+            "target_method": "equal_weight",
+            "max_single_weight": 0.40,
+            "risk_budget_pct": 8.0,
+            "tax_aware": False,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["summary"]["recommended_cash_reserve_pct"] > 0.0
+    assert not any("Risk-budget scaling" in w for w in body["data_quality_warnings"])
+
+    proj = body["before_after_projection"]
+    before = proj["before"]
+    after = proj["after"]
+    assert after["annualized_volatility_pct"] < before["annualized_volatility_pct"]
+    assert after["annualized_volatility_pct"] <= 8.5
+    assert after["max_single_weight_pct"] < before["max_single_weight_pct"]
+    assert after["top_sector_weight_pct"] < before["top_sector_weight_pct"]
+
+
+def test_action_plan_risk_budget_warns_when_target_lacks_cov(decision_test_env):
+    client, session_factory, mock_ds = decision_test_env
+    mock_ds.frames["COVA.NS"] = _make_ohlcv_df(1000.0, drift=0.0005, vol=0.02, seed=44)
+    mock_ds.frames["COVB.NS"] = _make_ohlcv_df(1000.0, drift=0.0004, vol=0.02, seed=55)
+    mock_ds.frames["NOCOV.NS"] = pd.DataFrame()
+
+    async def _seed():
+        async with session_factory() as db:
+            db.add_all(
+                [
+                    PortfolioPosition(
+                        weight=0.34,
+                        ticker="COVA.NS",
+                        quantity=100,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=100_000.0,
+                        sector="Energy",
+                    ),
+                    PortfolioPosition(
+                        weight=0.33,
+                        ticker="COVB.NS",
+                        quantity=100,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=100_000.0,
+                        sector="IT",
+                    ),
+                    PortfolioPosition(
+                        weight=0.33,
+                        ticker="NOCOV.NS",
+                        quantity=100,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=100_000.0,
+                        sector="FMCG",
+                    ),
+                ]
+            )
+            await db.commit()
+
+    asyncio.run(_seed())
+
+    resp = client.post(
+        "/api/v1/decisions/action-plan",
+        json={
+            "target_method": "equal_weight",
+            "max_single_weight": 0.40,
+            "risk_budget_pct": 8.0,
+            "tax_aware": False,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["summary"]["recommended_cash_reserve_pct"] == 0.0
+    assert any("Risk-budget scaling" in w and "NOCOV.NS" in w for w in body["data_quality_warnings"])
+
+
+def test_action_plan_reconciles_harvest_with_wait_sell_and_trim(decision_test_env, monkeypatch):
+    client, session_factory, mock_ds = decision_test_env
+    today = date.today()
+    cliff_dt = datetime.combine(today - timedelta(days=350), datetime.min.time())
+
+    # 3 tickers:
+    # - WAIT.NS: 30% overweight with STCG cliff -> WAIT_FOR_LTCG
+    # - TRIM.NS: 50% overweight with LTCG lots -> TRIM (30% -> 25% = 50 shares)
+    # - HOLD1.NS / HOLD2.NS: fill remaining weight
+    mock_ds.frames["WAIT.NS"] = _make_ohlcv_df(1000.0, seed=61)
+    mock_ds.frames["TRIM.NS"] = _make_ohlcv_df(1000.0, seed=62)
+    mock_ds.frames["SELLME.NS"] = _make_ohlcv_df(1000.0, seed=63)
+    mock_ds.frames["HOLD1.NS"] = _make_ohlcv_df(1000.0, seed=64)
+    mock_ds.frames["HOLD2.NS"] = _make_ohlcv_df(1000.0, seed=65)
+
+    async def _seed():
+        async with session_factory() as db:
+            db.add_all(
+                [
+                    PortfolioPosition(
+                        weight=0.25,
+                        ticker="WAIT.NS",
+                        quantity=250,
+                        buy_price=500.0,
+                        last_price=1000.0,
+                        market_value=250_000.0,
+                        sector="Energy",
+                    ),
+                    PortfolioPosition(
+                        weight=0.40,
+                        ticker="TRIM.NS",
+                        quantity=400,
+                        buy_price=500.0,
+                        last_price=1000.0,
+                        market_value=400_000.0,
+                        sector="IT",
+                    ),
+                    PortfolioPosition(
+                        weight=0.10,
+                        ticker="SELLME.NS",
+                        quantity=100,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=100_000.0,
+                        sector="FMCG",
+                    ),
+                    PortfolioPosition(
+                        weight=0.125,
+                        ticker="HOLD1.NS",
+                        quantity=125,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=125_000.0,
+                        sector="Auto",
+                    ),
+                    PortfolioPosition(
+                        weight=0.125,
+                        ticker="HOLD2.NS",
+                        quantity=125,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=125_000.0,
+                        sector="Pharma",
+                    ),
+                    TaxLot(
+                        buy_transaction_id=1,
+                        ticker="WAIT.NS",
+                        acquired_date=cliff_dt,
+                        original_quantity=250.0,
+                        remaining_quantity=250.0,
+                        unit_cost=500.0,
+                        unit_cost_net=500.0,
+                        currency="INR",
+                        status="OPEN",
+                    ),
+                ]
+            )
+            await db.commit()
+
+    asyncio.run(_seed())
+
+    def _fake_opt(*_args, **_kwargs):
+        return {
+            "weights": {
+                "WAIT.NS": 0.15,
+                "TRIM.NS": 0.25,
+                "SELLME.NS": 0.0,
+                "HOLD1.NS": 0.30,
+                "HOLD2.NS": 0.30,
+            }
+        }
+
+    async def _fake_harvest(*_args, **_kwargs):
+        return {
+            "ltcg_exemption_used_inr": 0.0,
+            "ltcg_125k_harvest_plan": [
+                {
+                    "ticker": "WAIT.NS",
+                    "quantity_to_harvest": 50,
+                    "current_price_inr": 1000.0,
+                    "trade_value_inr": 50_000.0,
+                    "harvested_gain_inr": 25_000.0,
+                    "estimated_tax_saved_inr": 3_125.0,
+                    "round_trip_statutory_cost_inr": 120.0,
+                    "net_benefit_inr": 3_005.0,
+                },
+                {
+                    "ticker": "SELLME.NS",
+                    "quantity_to_harvest": 80,
+                    "current_price_inr": 1000.0,
+                    "trade_value_inr": 80_000.0,
+                    "harvested_gain_inr": 40_000.0,
+                    "estimated_tax_saved_inr": 5_000.0,
+                    "round_trip_statutory_cost_inr": 190.0,
+                    "net_benefit_inr": 4_810.0,
+                },
+                {
+                    "ticker": "TRIM.NS",
+                    "quantity_to_harvest": 250,
+                    "current_price_inr": 1000.0,
+                    "trade_value_inr": 250_000.0,
+                    "harvested_gain_inr": 100_000.0,
+                    "estimated_tax_saved_inr": 12_500.0,
+                    "round_trip_statutory_cost_inr": 600.0,
+                    "net_benefit_inr": 11_900.0,
+                },
+            ],
+            "tax_loss_harvest_candidates": [
+                {
+                    "ticker": "WAIT.NS",
+                    "loss_class": "STCL",
+                    "quantity": 40,
+                    "current_price_inr": 1000.0,
+                    "unrealized_loss_inr": -10_000.0,
+                    "estimated_tax_saved_inr": 2_000.0,
+                },
+                {
+                    "ticker": "SELLME.NS",
+                    "loss_class": "STCL",
+                    "quantity": 40,
+                    "current_price_inr": 1000.0,
+                    "unrealized_loss_inr": -10_000.0,
+                    "estimated_tax_saved_inr": 2_000.0,
+                },
+            ],
+        }
+
+    from app.services import decision_engine_service as de_mod
+
+    monkeypatch.setattr(de_mod, "optimize_portfolio", _fake_opt)
+    monkeypatch.setattr(de_mod, "analyze_tax_harvest", _fake_harvest)
+
+    resp = client.post(
+        "/api/v1/decisions/action-plan",
+        json={
+            "target_method": "max_sharpe",
+            "max_single_weight": 0.35,
+            "tax_aware": True,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    tickets = body["tickets"]
+
+    wait_actions = [t["action"] for t in tickets if t["ticker"] == "WAIT.NS"]
+    assert "WAIT_FOR_LTCG" in wait_actions
+    assert "HARVEST_LTCG" not in wait_actions
+    assert "HARVEST_STCL" not in wait_actions
+
+    sell_actions = [t["action"] for t in tickets if t["ticker"] == "SELLME.NS"]
+    assert "SELL" in sell_actions
+    assert "HARVEST_LTCG" not in sell_actions
+    assert "HARVEST_STCL" not in sell_actions
+
+    trim_tickets = [t for t in tickets if t["ticker"] == "TRIM.NS" and t["action"] == "TRIM"]
+    trim_harvest = [t for t in tickets if t["ticker"] == "TRIM.NS" and t["action"] == "HARVEST_LTCG"]
+    assert len(trim_tickets) == 1
+    assert len(trim_harvest) == 1
+    trim_shares = trim_tickets[0]["recommended_shares"]
+    assert trim_harvest[0]["recommended_shares"] == 250 - trim_shares
+    assert trim_harvest[0]["recommended_shares"] <= 400 - trim_shares

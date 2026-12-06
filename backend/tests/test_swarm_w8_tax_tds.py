@@ -381,3 +381,82 @@ async def test_itr2_export_and_tds_summary_http_routes(
         params={"fy": "not-a-fy"},
     )
     assert bad_resp.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_itr2_resolves_isin_via_lake_resolve_without_2018_parquet(ledger_db: AsyncSession):
+    from types import SimpleNamespace
+
+    class _MockResolveLake:
+        lake_dir = None
+
+        def resolve(self, query: str):
+            if "ZOMATO" in str(query).upper():
+                return SimpleNamespace(isin="INE758T01015")
+            return SimpleNamespace(isin=None)
+
+        def fmv_2018(self, _tokens):
+            return {}
+
+    await record_transaction(
+        ledger_db,
+        {"ticker": "ZOMATO.NS", "txn_type": "BUY", "trade_date": "2022-05-01", "quantity": 100, "price": 60.0},
+    )
+    await record_transaction(
+        ledger_db,
+        {"ticker": "ZOMATO.NS", "txn_type": "SELL", "trade_date": "2025-08-15", "quantity": 100, "price": 260.0},
+    )
+
+    report = await generate_itr2_schedule_cg(
+        ledger_db, portfolio_id=1, fy="2025-26", lake=_MockResolveLake()
+    )
+    assert len(report["schedule_112a_rows"]) == 1
+    assert report["schedule_112a_rows"][0]["isin"] == "INE758T01015"
+
+
+@pytest.mark.asyncio
+async def test_analyze_tax_harvest_scopes_family_portfolio_and_rejects_unknown(ledger_db: AsyncSession):
+    from datetime import date
+    from app.models.database import PortfolioPosition
+    from app.services.family_portfolio_service import add_family_position, create_family_portfolio
+    from app.services.ledger_service import LedgerValidationError, analyze_tax_harvest
+
+    # Primary portfolio holds TCS.NS; open lots exist for TCS.NS (10) and RELIANCE.NS (25)
+    ledger_db.add(
+        PortfolioPosition(
+            ticker="TCS.NS",
+            weight=1.0,
+            quantity=10.0,
+            buy_price=3000.0,
+            last_price=4000.0,
+            market_value=40_000.0,
+            sector="IT",
+        )
+    )
+    await ledger_db.commit()
+
+    await record_transaction(
+        ledger_db,
+        {"ticker": "TCS.NS", "txn_type": "BUY", "trade_date": "2022-01-10", "quantity": 10, "price": 3000.0},
+    )
+    await record_transaction(
+        ledger_db,
+        {"ticker": "RELIANCE.NS", "txn_type": "BUY", "trade_date": "2022-01-10", "quantity": 25, "price": 1500.0},
+    )
+
+    # Family portfolio (id > 1) holds only 10 shares of RELIANCE.NS
+    await create_family_portfolio(ledger_db, "Self")
+    fam = await create_family_portfolio(ledger_db, "Spouse")
+    assert fam.id > 1
+    await add_family_position(
+        ledger_db, fam.id, "RELIANCE.NS", quantity=10.0, buy_price=1500.0, last_price=2800.0, sector="Energy"
+    )
+    await ledger_db.commit()
+
+    rep = await analyze_tax_harvest(ledger_db, portfolio_id=fam.id, as_of_date=date(2025, 8, 1))
+    harvest_tickers = [item["ticker"] for item in rep["ltcg_125k_harvest_plan"]]
+    assert harvest_tickers == ["RELIANCE.NS"]
+    assert rep["ltcg_125k_harvest_plan"][0]["available_quantity"] == pytest.approx(10.0)
+
+    with pytest.raises(LedgerValidationError, match="Unknown family portfolio_id"):
+        await analyze_tax_harvest(ledger_db, portfolio_id=999999, as_of_date=date(2025, 8, 1))
