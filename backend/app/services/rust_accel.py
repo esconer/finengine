@@ -2970,6 +2970,9 @@ def kendall_tau_corr_matrix(
 # ---------------------------------------------------------------------------
 
 
+_WEALTH_EPS = 1.0e-12
+
+
 def _backtest_walkforward_pnl_python(
     returns_2d: np.ndarray,
     weights_2d: np.ndarray,
@@ -3033,12 +3036,12 @@ def _backtest_walkforward_pnl_python(
             gross_ret = float(current_weights @ row)
             day_ret = (1.0 - cost_penalty) * (1.0 + gross_ret) - 1.0 if t == t_start else gross_ret
             denom = 1.0 + gross_ret
-            if not np.isfinite(denom) or denom <= 1e-12 or not np.isfinite(day_ret):
+            if not np.isfinite(denom) or denom <= _WEALTH_EPS or not np.isfinite(day_ret):
                 raise ValueError("backtest encountered non-positive/non-finite simulated wealth")
 
             current_weights = current_weights * (1.0 + row) / denom
             wealth *= 1.0 + day_ret
-            if not np.isfinite(wealth):
+            if not np.isfinite(wealth) or wealth <= _WEALTH_EPS:
                 raise ValueError("backtest encountered non-positive/non-finite simulated wealth")
             daily_returns[out_idx] = day_ret
             equity_curve[out_idx] = wealth

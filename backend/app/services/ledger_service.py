@@ -1754,12 +1754,42 @@ async def analyze_tax_harvest(
         max(0.0, ltcg_exemption_limit_inr - max(0.0, float(fy_realized_ltcg_inr))), 2
     )
 
-    pos_res = await db.execute(select(PortfolioPosition))
     price_by_ticker: Dict[str, float] = {}
-    for pos in pos_res.scalars().all():
-        lp = float(pos.last_price or 0.0)
-        if math.isfinite(lp) and lp > 0.0:
-            price_by_ticker[canonical_ticker(pos.ticker)] = lp
+    held_qty_by_ticker: Optional[Dict[str, float]] = None
+    if portfolio_id in (None, 0, 1):
+        pos_res = await db.execute(select(PortfolioPosition))
+        for pos in pos_res.scalars().all():
+            lp = float(pos.last_price or 0.0)
+            if math.isfinite(lp) and lp > 0.0:
+                price_by_ticker[canonical_ticker(pos.ticker)] = lp
+    else:
+        from app.services.family_portfolio_service import (
+            FamilyPortfolio,
+            FamilyPosition,
+            ensure_family_portfolio_tables,
+        )
+
+        await ensure_family_portfolio_tables(db)
+        pf_row = (
+            await db.execute(
+                select(FamilyPortfolio).where(FamilyPortfolio.id == portfolio_id)
+            )
+        ).scalar_one_or_none()
+        if pf_row is None:
+            raise LedgerValidationError(f"Unknown family portfolio_id: {portfolio_id}")
+
+        pos_res = await db.execute(
+            select(FamilyPosition).where(FamilyPosition.portfolio_id == portfolio_id)
+        )
+        held_qty_by_ticker = {}
+        for pos in pos_res.scalars().all():
+            tk = canonical_ticker(pos.ticker)
+            qty_pos = float(pos.quantity or 0.0)
+            lp = float(pos.last_price or 0.0)
+            if math.isfinite(qty_pos) and qty_pos > _QTY_EPS:
+                held_qty_by_ticker[tk] = held_qty_by_ticker.get(tk, 0.0) + qty_pos
+            if math.isfinite(lp) and lp > 0.0:
+                price_by_ticker[tk] = lp
 
     lot_res = await db.execute(
         select(TaxLot)
@@ -1767,6 +1797,12 @@ async def analyze_tax_harvest(
         .order_by(TaxLot.acquired_date.asc(), TaxLot.id.asc())
     )
     open_lots = lot_res.scalars().all()
+    if held_qty_by_ticker is not None:
+        open_lots = [
+            lot
+            for lot in open_lots
+            if held_qty_by_ticker.get(canonical_ticker(lot.ticker), 0.0) > _QTY_EPS
+        ]
 
     ltcg_cliff_alerts: List[Dict[str, Any]] = []
     ltcg_125k_harvest_plan: List[Dict[str, Any]] = []
@@ -1782,6 +1818,12 @@ async def analyze_tax_harvest(
             continue
 
         qty = float(lot.remaining_quantity)
+        if held_qty_by_ticker is not None:
+            rem_held = held_qty_by_ticker.get(tk, 0.0)
+            if rem_held <= _QTY_EPS:
+                continue
+            qty = min(qty, rem_held)
+            held_qty_by_ticker[tk] = max(0.0, rem_held - qty)
         unit_cost = float(lot.unit_cost)
         buy_date = (
             lot.acquired_date.date()

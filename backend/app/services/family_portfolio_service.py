@@ -375,6 +375,28 @@ async def build_family_consolidated_view(
     if not portfolio_bundles:
         return _empty_family_view()
 
+    # Propagate known per-ticker unit prices across legs of the same canonical
+    # ticker so mixed priced/unpriced overlapping holdings stay consistent
+    # across portfolios, consolidated_holdings, and sector_allocation.
+    known_unit_price: dict[str, float] = {}
+    for _, _, positions in portfolio_bundles:
+        for m in positions:
+            if m["unit_price"] is not None and m["ticker"] not in known_unit_price:
+                known_unit_price[m["ticker"]] = m["unit_price"]
+
+    for _, _, positions in portfolio_bundles:
+        for m in positions:
+            if m["unit_price"] is None:
+                inferred_px = known_unit_price.get(m["ticker"])
+                if inferred_px is not None:
+                    m["unit_price"] = inferred_px
+                    m["market_value"] = m["quantity"] * inferred_px
+                    m["unrealized_pnl"] = (
+                        m["market_value"] - m["cost_basis"]
+                        if m["cost_basis"] is not None
+                        else None
+                    )
+
     # First pass: compute per-portfolio rollups and accumulate consolidated tickers.
     portfolio_rows: list[dict[str, Any]] = []
     ticker_acc: dict[str, dict[str, Any]] = {}
@@ -385,6 +407,7 @@ async def build_family_consolidated_view(
     family_has_mv = False
     family_cost_sum = 0.0
     family_has_cost = False
+    family_priced_cost_sum = 0.0
     family_pnl_sum = 0.0
     family_has_pnl = False
 
@@ -397,6 +420,7 @@ async def build_family_consolidated_view(
         pf_unpriced_count = 0
         pf_cost_sum = 0.0
         pf_cost_count = 0
+        pf_priced_cost_sum = 0.0
         pf_pnl_sum = 0.0
         pf_pnl_count = 0
 
@@ -421,6 +445,8 @@ async def build_family_consolidated_view(
             if pnl is not None:
                 pf_pnl_sum += pnl
                 pf_pnl_count += 1
+                if cost is not None:
+                    pf_priced_cost_sum += cost
 
             bucket = ticker_acc.get(tkr)
             if bucket is None:
@@ -459,6 +485,11 @@ async def build_family_consolidated_view(
         pf_total_mv = round(pf_mv_sum, 2) if pf_priced_count > 0 else None
         pf_total_cost = round(pf_cost_sum, 2) if pf_cost_count > 0 else None
         pf_unrealized_pnl = round(pf_pnl_sum, 2) if pf_pnl_count > 0 else None
+        pf_unrealized_pnl_pct = (
+            round((pf_pnl_sum / pf_priced_cost_sum) * 100.0, 2)
+            if (pf_pnl_count > 0 and pf_priced_cost_sum > 0.0)
+            else None
+        )
 
         if pf_priced_count > 0:
             family_mv_sum += pf_mv_sum
@@ -469,6 +500,7 @@ async def build_family_consolidated_view(
         if pf_pnl_count > 0:
             family_pnl_sum += pf_pnl_sum
             family_has_pnl = True
+            family_priced_cost_sum += pf_priced_cost_sum
 
         portfolio_rows.append(
             {
@@ -480,6 +512,7 @@ async def build_family_consolidated_view(
                 "total_cost_basis": pf_total_cost,
                 "total_market_value": pf_total_mv,
                 "unrealized_pnl": pf_unrealized_pnl,
+                "unrealized_pnl_pct": pf_unrealized_pnl_pct,
                 "weight_in_family_pct": None,  # Populated once family total MV is known.
                 "_raw_mv": pf_mv_sum if pf_priced_count > 0 else None,
             }
@@ -610,8 +643,8 @@ async def build_family_consolidated_view(
     family_total_mv = round(family_mv_sum, 2) if family_has_mv else None
     family_unrealized_pnl = round(family_pnl_sum, 2) if family_has_pnl else None
     family_unrealized_pnl_pct = (
-        round((family_pnl_sum / family_cost_sum) * 100.0, 4)
-        if (family_has_pnl and family_has_cost and family_cost_sum > 0.0)
+        round((family_pnl_sum / family_priced_cost_sum) * 100.0, 4)
+        if (family_has_pnl and family_priced_cost_sum > 0.0)
         else None
     )
 

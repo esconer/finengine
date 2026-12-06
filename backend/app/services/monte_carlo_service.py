@@ -614,9 +614,9 @@ def _resolve_macro_assumptions(
     lake_client = lake
     if lake_client is None:
         try:
-            from bfinance.lake import LakeClient
+            from bfinance.lake.client import default_lake
 
-            lake_client = LakeClient()
+            lake_client = default_lake()
         except Exception:
             lake_client = None
 

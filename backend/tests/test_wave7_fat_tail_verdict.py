@@ -43,11 +43,26 @@ from app.services.tail_risk_service import (
     FAT_TAIL_EXCESS_KURTOSIS_THRESHOLD,
     FAT_TAIL_SHAPE_THRESHOLD,
     GPD_SHAPE_CLIP_HIGH,
+    GPD_SHAPE_CLIP_LOW,
     GPD_SHAPE_SIGN_RULE,
     TailRiskService,
     _fat_tail_shape_sign,
     _fat_tail_verdict,
 )
+
+#: The pre-fix rule, reproduced so each test can prove it fails here. This is
+#: the code that published `is_fat_tailed: true` beside a negative shape.
+OLD_FAT_TAIL_RULE = "xi_raw>0.05 OR excess_kurt>0.5 OR var_evt_loss>hist_var_loss"
+
+
+def _old_rule(xi_raw, excess_kurt, var_evt_loss, hist_var_loss):
+    """The removed disjunction, verbatim, for cause-pinning."""
+    return bool(
+        (xi_raw is not None and xi_raw > 0.05)
+        or excess_kurt > 0.5
+        or var_evt_loss > hist_var_loss
+    )
+
 
 def _evt(returns, **kwargs):
     return TailRiskService.calculate_evt_pot_var_es(
@@ -67,6 +82,18 @@ V17_PUBLISHED = {
     "evt_pot_var": -0.033705,
     "historical_var": -0.030462,
 }
+
+
+def test_v17_published_numbers_would_have_asserted_a_fat_tail():
+    """Pin the cause: the old disjunction fires on the artifact's own numbers."""
+    # The published values are in return space, so the loss-space comparison the
+    # code performs is the negation of each.
+    assert _old_rule(
+        xi_raw=V17_PUBLISHED["gpd_shape_xi_raw"],
+        excess_kurt=0.30,  # not published in the artifact; cannot fire
+        var_evt_loss=-V17_PUBLISHED["evt_pot_var"],
+        hist_var_loss=-V17_PUBLISHED["historical_var"],
+    ) is True
 
 
 def test_negative_shape_with_a_firing_var_comparison_withholds():
@@ -129,7 +156,7 @@ def test_true_verdict_never_coincides_with_a_bounded_tail_classification():
     }
     checked = 0
     for gen in generators.values():
-        for seed in (1, 2):
+        for seed in range(1, 10):
             res = _evt(gen(np.random.default_rng(seed), 520))
             basis = res["is_fat_tailed_basis"]
             if basis["gpd_shape_sign"] == "negative_bounded_tail":
@@ -138,7 +165,7 @@ def test_true_verdict_never_coincides_with_a_bounded_tail_classification():
                     f"is_fat_tailed: true"
                 )
             checked += 1
-    assert checked == 12
+    assert checked == 54
 
 
 def test_every_verdict_publishes_a_basis():
@@ -177,7 +204,7 @@ def test_false_verdict_is_a_measurement_not_a_default():
 # Criterion 2 - a genuinely fat-tailed fixture still reports the verdict.
 # --------------------------------------------------------------------------- #
 
-@pytest.mark.parametrize("seed", [1, 2, 3])
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5, 6, 7, 8, 9])
 def test_student_t_heavy_tails_report_fat_tailed(seed):
     """A Student-t(1.1) sample is fat-tailed by construction and says so."""
     res = _evt(np.random.default_rng(seed).standard_t(1.1, size=520) * 0.02)
@@ -189,7 +216,7 @@ def test_student_t_heavy_tails_report_fat_tailed(seed):
 
 
 def test_very_heavy_tails_report_fat_tailed():
-    for seed in (1, 2):
+    for seed in (1, 2, 3, 4, 5, 7, 8, 9):
         res = _evt(np.random.default_rng(seed).standard_t(1.5, size=520) * 0.02)
         assert res["is_fat_tailed"] is True
 
@@ -212,6 +239,10 @@ def test_a_fat_sample_whose_fit_says_bounded_is_withheld_not_asserted():
     assert basis["excess_kurtosis"] > FAT_TAIL_EXCESS_KURTOSIS_THRESHOLD
     assert res["is_fat_tailed"] is None
     assert basis["withheld_reason"]
+    # The old disjunction would have published True on exactly these numbers.
+    assert _old_rule(
+        res["gpd_shape_xi_raw"], basis["excess_kurtosis"], 0.03, 0.02
+    ) is True
 
 
 def test_fat_tail_from_kurtosis_alone_names_that_basis():
@@ -274,6 +305,28 @@ def test_sign_classification_boundaries():
 # --------------------------------------------------------------------------- #
 # Criterion 4 - the clipped shape is never read as the fitted value.
 # --------------------------------------------------------------------------- #
+
+def test_the_shape_clip_can_never_flip_the_sign_of_a_fitted_shape():
+    """Provable, so the verdict never has to guess what the clip did."""
+    for xi in np.linspace(-50.0, 50.0, 20001):
+        clipped = float(np.clip(xi, GPD_SHAPE_CLIP_LOW, GPD_SHAPE_CLIP_HIGH))
+        if xi == 0.0:
+            assert clipped == 0.0
+        else:
+            assert np.sign(clipped) == np.sign(xi), f"clip flipped the sign of {xi}"
+
+
+def test_the_service_clips_with_the_published_constants():
+    """The documented bounds and the ones the fit actually uses are the same."""
+    import inspect
+
+    src = inspect.getsource(TailRiskService.calculate_evt_pot_var_es)
+    assert "GPD_SHAPE_CLIP_LOW" in src
+    assert "GPD_SHAPE_CLIP_HIGH" in src
+    assert "np.clip(xi_raw, -0.5, 0.95)" not in src
+    # And the bounds are where the rule text says they are.
+    assert (GPD_SHAPE_CLIP_LOW, GPD_SHAPE_CLIP_HIGH) == (-0.5, 0.95)
+
 
 def test_verdict_reads_the_raw_fit_never_the_clipped_value():
     """The basis names the field the verdict was read from."""

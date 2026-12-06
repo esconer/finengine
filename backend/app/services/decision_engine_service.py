@@ -1431,8 +1431,12 @@ async def _estimate_portfolio_stats(
         w_vec = np.array([float(weights_map.get(tk, 0.0)) for tk in assets], dtype=float)
         if float(np.sum(w_vec)) > 1e-9:
             moments = _moments(mu, cov, w_vec, risk_free_rate)
+            ret = _finite(moments.get("expected_annual_return"))
             vol = _finite(moments.get("expected_annual_volatility"))
             sharpe = _finite(moments.get("expected_sharpe"))
+            cash_weight = max(0.0, 1.0 - sum(positive_w.values()))
+            if cash_weight > 1e-9 and ret is not None and vol is not None and vol > 0.0:
+                sharpe = (ret + cash_weight * risk_free_rate - risk_free_rate) / vol
             if vol is not None:
                 ann_vol_pct = round(vol * 100.0, 2)
             if sharpe is not None:
@@ -1663,14 +1667,32 @@ async def build_action_plan(
 
     # Optional risk budget scaling on covariance-aligned assets
     recommended_cash_reserve_pct = 0.0
-    if req.risk_budget_pct is not None and cov_mat is not None and len(cov_assets) == n_pos:
-        asset_idx = [tickers.index(tk) for tk in cov_assets]
-        aligned_proj = proj_vec[asset_idx]
-        scaled_aligned, recommended_cash_reserve_pct = apply_risk_budget_scaling(
-            aligned_proj, cov_mat, req.risk_budget_pct
-        )
-        for pos_i, val in zip(asset_idx, scaled_aligned):
-            proj_vec[pos_i] = val
+    if req.risk_budget_pct is not None:
+        cov_asset_set = set(cov_assets)
+        positive_target_tickers = [
+            tk for tk, w_val in zip(tickers, proj_vec) if float(w_val) > 1e-12
+        ]
+        missing_cov_targets = [
+            tk for tk in positive_target_tickers if tk not in cov_asset_set
+        ]
+        if cov_mat is None or len(cov_assets) == 0:
+            data_quality_warnings.append(
+                f"Risk-budget scaling ({req.risk_budget_pct:.1f}%) skipped: "
+                "insufficient covariance history across holdings."
+            )
+        elif missing_cov_targets:
+            data_quality_warnings.append(
+                f"Risk-budget scaling ({req.risk_budget_pct:.1f}%) skipped: "
+                f"target holdings missing covariance history ({', '.join(missing_cov_targets)})."
+            )
+        elif positive_target_tickers:
+            asset_idx = [tickers.index(tk) for tk in cov_assets]
+            aligned_proj = proj_vec[asset_idx]
+            scaled_aligned, recommended_cash_reserve_pct = apply_risk_budget_scaling(
+                aligned_proj, cov_mat, req.risk_budget_pct
+            )
+            for pos_i, val in zip(asset_idx, scaled_aligned):
+                proj_vec[pos_i] = val
 
     target_weights = {tk: float(w) for tk, w in zip(tickers, proj_vec)}
 
@@ -1990,7 +2012,39 @@ async def build_action_plan(
             }
         )
 
-    # Append Tax Harvest Tickets (HARVEST_LTCG & HARVEST_STCL)
+    # Append Tax Harvest Tickets (HARVEST_LTCG & HARVEST_STCL), reconciled
+    # against rebalance tickets on the same ticker (SELL / WAIT_FOR_LTCG / TRIM).
+    rebalance_by_ticker: Dict[str, Dict[str, Any]] = {t["ticker"]: t for t in tickets}
+    remaining_trim_by_ticker: Dict[str, int] = {
+        tk: int(t.get("recommended_shares") or 0)
+        for tk, t in rebalance_by_ticker.items()
+        if t.get("action") == "TRIM" and int(t.get("recommended_shares") or 0) > 0
+    }
+    remaining_held_by_ticker: Dict[str, int] = {
+        tk: max(
+            0,
+            int(math.floor(float(pos_by_ticker[tk]["quantity"])))
+            - remaining_trim_by_ticker.get(tk, 0),
+        )
+        for tk in pos_by_ticker
+    }
+
+    def _consume_harvest_shares(ticker: str, orig_qty: int) -> int:
+        if orig_qty <= 0:
+            return 0
+        reb = rebalance_by_ticker.get(ticker)
+        if reb is not None and reb.get("action") in {"SELL", "WAIT_FOR_LTCG"}:
+            return 0
+        trim_left = remaining_trim_by_ticker.get(ticker, 0)
+        consumed = min(orig_qty, trim_left)
+        if consumed > 0:
+            remaining_trim_by_ticker[ticker] = trim_left - consumed
+        net_qty = orig_qty - consumed
+        if ticker in remaining_held_by_ticker:
+            net_qty = min(net_qty, remaining_held_by_ticker[ticker])
+            remaining_held_by_ticker[ticker] -= net_qty
+        return max(0, net_qty)
+
     harvest_count = 0
     if harvest_data is not None:
         for h_item in harvest_data.get("ltcg_125k_harvest_plan") or []:
@@ -1998,12 +2052,29 @@ async def build_action_plan(
             if net_ben <= 0.0:
                 continue
             tk = h_item["ticker"]
-            qty_h = int(math.floor(float(h_item.get("quantity_to_harvest") or 0.0)))
+            orig_qty_h = int(math.floor(float(h_item.get("quantity_to_harvest") or 0.0)))
+            qty_h = _consume_harvest_shares(tk, orig_qty_h)
             if qty_h <= 0:
                 continue
             trade_val = float(h_item.get("trade_value_inr") or 0.0)
             rt_cost = float(h_item.get("round_trip_statutory_cost_inr") or 0.0)
             tax_saved = float(h_item.get("estimated_tax_saved_inr") or 0.0)
+            harvested_gain = float(h_item.get("harvested_gain_inr") or 0.0)
+            price_h = _finite_pos(h_item.get("current_price_inr"))
+            if qty_h < orig_qty_h:
+                ratio = qty_h / orig_qty_h
+                unit_px = price_h or (trade_val / orig_qty_h if orig_qty_h > 0 else 0.0)
+                if unit_px <= 0.0:
+                    continue
+                trade_val = round(qty_h * unit_px, 2)
+                harvested_gain = round(harvested_gain * ratio, 2)
+                tax_saved = round(tax_saved * ratio, 2)
+                buy_c = quote_indian_leg_cost(True, trade_val, today, req.brokerage_pct)["total_inr"]
+                sell_c = quote_indian_leg_cost(False, trade_val, today, req.brokerage_pct)["total_inr"]
+                rt_cost = round(buy_c + sell_c, 2)
+                net_ben = round(tax_saved - rt_cost, 2)
+                if net_ben <= 0.0:
+                    continue
             curr_w_pct = round(current_weights.get(tk, 0.0) * 100.0, 2)
             tgt_w_pct = round(target_weights.get(tk, 0.0) * 100.0, 2)
             priority = "high" if is_final_fy_quarter else "medium"
@@ -2029,7 +2100,7 @@ async def build_action_plan(
                     "estimated_tax_if_executed_now_inr": None,
                     "estimated_statutory_cost_inr": round(rt_cost, 2),
                     "net_benefit_rationale": (
-                        f"Harvests {_format_inr(h_item.get('harvested_gain_inr', 0))} within "
+                        f"Harvests {_format_inr(harvested_gain)} within "
                         f"₹1.25L Sec 112A exemption: saves {_format_inr(tax_saved)} tax "
                         f"vs {_format_inr(rt_cost)} round-trip cost (net {_format_inr(net_ben)})."
                     ),
@@ -2061,15 +2132,22 @@ async def build_action_plan(
             if abs_loss < 2500.0:
                 continue
             tk = loss_item["ticker"]
-            qty_l = int(math.floor(float(loss_item.get("quantity") or 0.0)))
+            orig_qty_l = int(math.floor(float(loss_item.get("quantity") or 0.0)))
+            qty_l = _consume_harvest_shares(tk, orig_qty_l)
             price_l = _finite_pos(loss_item.get("current_price_inr"))
             if qty_l <= 0 or price_l is None:
                 continue
+            tax_saved = float(loss_item.get("estimated_tax_saved_inr") or 0.0)
+            if qty_l < orig_qty_l:
+                ratio = qty_l / orig_qty_l
+                abs_loss = round(abs_loss * ratio, 2)
+                tax_saved = round(tax_saved * ratio, 2)
+                if abs_loss < 2500.0:
+                    continue
             trade_val = round(qty_l * price_l, 2)
             buy_c = quote_indian_leg_cost(True, trade_val, today, req.brokerage_pct)["total_inr"]
             sell_c = quote_indian_leg_cost(False, trade_val, today, req.brokerage_pct)["total_inr"]
             rt_cost = round(buy_c + sell_c, 2)
-            tax_saved = float(loss_item.get("estimated_tax_saved_inr") or 0.0)
             if tax_saved <= rt_cost:
                 continue
             net_ben = round(tax_saved - rt_cost, 2)
@@ -2129,8 +2207,12 @@ async def build_action_plan(
 
     # Before vs. After Projection on IDENTICAL aligned return sample (PA-2)
     after_total_val = sum(after_values.values())
-    if after_total_val > 0.0:
-        after_weights = {tk: after_values[tk] / after_total_val for tk in tickers}
+    after_capital_denom = max(
+        after_total_val,
+        portfolio_value_inr + max(0.0, float(req.fresh_cash_inr)),
+    )
+    if after_capital_denom > 0.0 and after_total_val > 0.0:
+        after_weights = {tk: after_values[tk] / after_capital_denom for tk in tickers}
     else:
         after_weights = dict(current_weights)
 

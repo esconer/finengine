@@ -216,7 +216,7 @@ pub(crate) fn backtest_walkforward_pnl_impl(
             }
 
             wealth *= 1.0 + day_ret;
-            if !wealth.is_finite() {
+            if !wealth.is_finite() || wealth <= WEALTH_EPS {
                 return Err(
                     "backtest encountered non-positive/non-finite simulated wealth".to_string(),
                 );
@@ -435,5 +435,29 @@ mod tests {
         );
         // -100% wipeout triggers non-positive wealth guard
         assert!(backtest_walkforward_pnl_impl(&[-1.0], 1, 1, &[1.0], 1, &[0], 0.0, None).is_err());
+    }
+
+    #[test]
+    fn test_walkforward_pnl_excessive_cost_penalty_guard() {
+        // turnover = 0.5 * |1.0 - 0.0| = 0.5 => cost_penalty = cost_bps / 10000.0
+        // At cost_bps = 10000.0 (cost_penalty == 1.0) and 15000.0 (cost_penalty == 1.5),
+        // post-cost wealth drops to <= 0.0 and must error cleanly.
+        for cost_bps in [10_000.0, 15_000.0] {
+            let err = backtest_walkforward_pnl_impl(
+                &[0.02],
+                1,
+                1,
+                &[1.0],
+                1,
+                &[0],
+                cost_bps,
+                Some(&[0.0]),
+            )
+            .expect_err("cost_penalty >= 1.0 must fail non-positive wealth guard");
+            assert!(
+                err.contains("non-positive/non-finite simulated wealth"),
+                "unexpected error: {err}"
+            );
+        }
     }
 }

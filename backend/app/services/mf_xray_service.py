@@ -8,6 +8,7 @@ lake data is missing; records explicit entries in ``warnings`` instead.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import re
 from collections import defaultdict
@@ -297,6 +298,8 @@ def compute_portfolio_xray(
 
         isin = _normalize_isin(_extract_field(eq, "isin"))
         symbol = _safe_str(_extract_field(eq, "symbol", "ticker"))
+        if isin is None and symbol is not None:
+            isin = _resolve_equity_isin(symbol, resolved_lake)
         name = _safe_str(_extract_field(eq, "name", "instrument_name")) or symbol or isin or f"Equity-{idx + 1}"
         sector = _safe_str(_extract_field(eq, "sector")) or "Unknown"
 
@@ -582,6 +585,33 @@ def compute_portfolio_xray(
     }
 
 
+def _resolve_equity_isin(symbol: Optional[str], lake: Any) -> Optional[str]:
+    """Best-effort ISIN resolution for a direct equity ticker via ``lake.resolve()``."""
+    cleaned = _safe_str(symbol)
+    if not cleaned:
+        return None
+    upper_cleaned = cleaned.upper()
+    if _EQUITY_ISIN_RE.match(upper_cleaned):
+        return upper_cleaned
+    if lake is None:
+        return None
+    resolve_fn = getattr(lake, "resolve", None)
+    if not callable(resolve_fn):
+        return None
+    candidates = [cleaned]
+    if "." in cleaned:
+        candidates.append(cleaned.split(".", 1)[0])
+    for query in candidates:
+        try:
+            ident = resolve_fn(query)
+            resolved = _normalize_isin(getattr(ident, "isin", None))
+            if resolved is not None and _EQUITY_ISIN_RE.match(resolved):
+                return resolved
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
 def _position_value_inr(pos: PortfolioPosition) -> float:
     mv = _safe_float(pos.market_value)
     if mv is not None and mv > 0:
@@ -590,9 +620,6 @@ def _position_value_inr(pos: PortfolioPosition) -> float:
     qty = _safe_float(pos.quantity)
     if price is not None and price > 0 and qty is not None and qty > 0:
         return price * qty
-    buy_price = _safe_float(pos.buy_price)
-    if buy_price is not None and buy_price > 0 and qty is not None and qty > 0:
-        return buy_price * qty
     return 0.0
 
 
@@ -640,12 +667,15 @@ async def compute_portfolio_id_xray(
 
     direct_equities: List[Dict[str, Any]] = []
     mutual_funds: List[Dict[str, Any]] = []
+    skipped_unpriced: List[str] = []
 
     for pos in positions:
+        ticker = (_safe_str(pos.ticker) or "").upper()
         val_inr = _position_value_inr(pos)
         if val_inr <= 0:
+            if ticker:
+                skipped_unpriced.append(ticker)
             continue
-        ticker = (_safe_str(pos.ticker) or "").upper()
         name = _safe_str(pos.custom_name) or ticker
         if _is_mutual_fund_position(pos):
             is_isin = bool(_AMFI_ISIN_RE.match(ticker) or ticker.startswith("INF"))
@@ -669,12 +699,17 @@ async def compute_portfolio_id_xray(
                 }
             )
 
-    xray = compute_portfolio_xray(
+    xray = await asyncio.to_thread(
+        compute_portfolio_xray,
         direct_equities,
         mutual_funds,
         lake=lake,
         expected_cagr_pct=expected_cagr_pct,
     )
+    for unpriced_tk in skipped_unpriced:
+        xray["warnings"].append(
+            f"Skipped unpriced position '{unpriced_tk}': missing market_value and positive last_price (cost basis not substituted)."
+        )
     if not positions:
         xray["warnings"].append(f"Portfolio '{cleaned_id}' has no saved holdings.")
     xray["portfolio_id"] = cleaned_id

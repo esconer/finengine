@@ -17,6 +17,7 @@ Local-first, fail-closed implementation:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import math
@@ -142,7 +143,19 @@ def _resolve_isin_from_lake(symbol: str, *, lake: Any = None) -> Optional[str]:
 
     base_symbol = cleaned.split(".")[0]
 
-    # Try lake.resolve_isin if available
+    # Try lake.resolve(symbol).isin first (bfinance LakeClient v3 API)
+    resolve_obj_fn = getattr(client, "resolve", None)
+    if callable(resolve_obj_fn):
+        for candidate_query in (cleaned, base_symbol):
+            try:
+                ident = resolve_obj_fn(candidate_query)
+                isin_attr = getattr(ident, "isin", None)
+                if isinstance(isin_attr, str) and _ISIN_RE.match(isin_attr.strip().upper()):
+                    return isin_attr.strip().upper()
+            except Exception:
+                pass
+
+    # Fallback: try lake.resolve_isin if provided by a mock/adapter
     resolve_fn = getattr(client, "resolve_isin", None)
     if callable(resolve_fn):
         try:
@@ -263,7 +276,9 @@ async def generate_itr2_schedule_cg(
                 missing_fmv_symbols.add(symbol)
 
             if symbol not in isin_cache:
-                isin_cache[symbol] = _resolve_isin_from_lake(symbol, lake=lake)
+                isin_cache[symbol] = await asyncio.to_thread(
+                    _resolve_isin_from_lake, symbol, lake=lake
+                )
 
             schedule_112a_rows.append(
                 {

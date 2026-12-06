@@ -8486,6 +8486,7 @@ from app.api.analytics_routes import (  # noqa: E402, F401
     get_regime,
     run_monte_carlo,
     get_correlation_stability,
+    get_tail_risk_and_copula,
     screen_pairs_fast,
     get_india_institutional_flows,
     get_delivery_anomalies,
@@ -8505,22 +8506,9 @@ from app.api.analytics_routes import (  # noqa: E402, F401
     get_tear_sheet,
 )
 
-from app.api import analytics_routes as _analytics_routes  # noqa: E402
-from app.api.analytics_routes.stress_volatility import (  # noqa: E402, F401
-    get_tail_risk_and_copula,
-)
-
-# Keep package-level re-export synchronized with the upgraded tail-dependence handler.
-_analytics_routes.get_tail_risk_and_copula = get_tail_risk_and_copula
-
-_factor_regime_filtered_router = APIRouter()
-for _route in factor_regime_router.routes:
-    if getattr(_route, "path", None) not in {"/tail-dependence", "/tails"}:
-        _factor_regime_filtered_router.routes.append(_route)
-
 router.include_router(concentration_liquidity_router)
 router.include_router(stress_volatility_router)
-router.include_router(_factor_regime_filtered_router)
+router.include_router(factor_regime_router)
 router.include_router(india_market_router)
 router.include_router(optimization_backtest_router)
 router.include_router(risk_contribution_router)

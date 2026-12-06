@@ -792,10 +792,19 @@ def _extract_atm_iv_from_surface(
     """Extract ATM IV (decimal) from the latest date and nearest tenor in an IV surface."""
     if not rows:
         return None
-    dated_rows = [r for r in rows if r.get("date") is not None]
+    def _row_date(rec: Dict[str, Any]) -> Any:
+        val = rec.get("trade_date") or rec.get("date") or rec.get("Date")
+        if val is None or val == "" or val != val:
+            return None
+        if str(val).strip().lower() in {"nat", "nan", "none"}:
+            return None
+        return val
+
+    dated_rows = [(r, _row_date(r)) for r in rows]
+    dated_rows = [(r, dt) for r, dt in dated_rows if dt is not None]
     if dated_rows:
-        latest_date = max(str(r["date"]) for r in dated_rows)
-        candidates = [r for r in dated_rows if str(r["date"]) == latest_date]
+        latest_date = max(str(dt) for _, dt in dated_rows)
+        candidates = [r for r, dt in dated_rows if str(dt) == latest_date]
     else:
         candidates = list(rows)
 

@@ -1,4 +1,3 @@
-import inspect
 """
 Cointegration Pairs Scanner Service
 Implements Engle-Granger two-step test, Johansen rank test, OLS hedge ratio estimation,
@@ -6,6 +5,7 @@ Ornstein-Uhlenbeck (OU) mean-reversion speed/half-life, spread z-scores, and cac
 """
 
 import asyncio
+import inspect
 import os
 import warnings
 from collections import OrderedDict

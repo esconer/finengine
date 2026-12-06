@@ -12,6 +12,7 @@ from app.api.analytics_routes.stress_volatility import (
     run_correlated_monte_carlo_stress,
     get_volatility_sizing,
     get_volatility_cone,
+    get_tail_risk_and_copula,
 )
 from app.api.analytics_routes.factor_regime import (
     router as factor_regime_router,
@@ -19,7 +20,6 @@ from app.api.analytics_routes.factor_regime import (
     get_regime,
     run_monte_carlo,
     get_correlation_stability,
-    get_tail_risk_and_copula,
     screen_pairs_fast,
 )
 from app.api.analytics_routes.india_market import (

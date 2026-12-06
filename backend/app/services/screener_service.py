@@ -11,7 +11,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 import pandas as pd
 
 import bfinance as bf
@@ -77,6 +77,31 @@ def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
         return default
 
 
+def _first_finite_float(
+    row: Mapping[str, Any],
+    *keys: str,
+    default: Optional[float] = None,
+) -> Optional[float]:
+    for key in keys:
+        if key in row:
+            val = _safe_float(row.get(key), None)
+            if val is not None:
+                return val
+    return default
+
+
+def _first_nonempty_str(row: Mapping[str, Any], *keys: str, default: str = "") -> str:
+    for key in keys:
+        if key in row:
+            raw = row.get(key)
+            if raw is None or (isinstance(raw, float) and math.isnan(raw)):
+                continue
+            text = str(raw).strip()
+            if text:
+                return text
+    return default
+
+
 def _dataframe_to_screen_records(
     df: pd.DataFrame,
     *,
@@ -89,22 +114,44 @@ def _dataframe_to_screen_records(
     records = df.to_dict("records")
     results: List[Dict[str, Any]] = []
     for row in records:
-        sym = str(row.get("Symbol", ""))
+        sym = _first_nonempty_str(row, "Symbol")
         item: Dict[str, Any] = {
             "symbol": sym,
             "ticker": _screen_ticker(sym),
-            "name": str(row.get("Name", sym)),
-            "price": _safe_float(row.get("Price"), 0.0),
-            "market_cap_cr": _safe_float(row.get("MarketCap_Cr"), 0.0),
-            "pe_ratio": _safe_float(row.get("PE"), None),
-            "roce_pct": _safe_float(row.get("ROCE_%"), None),
-            "roe_pct": _safe_float(row.get("ROE_%"), None),
-            "dividend_yield_pct": _safe_float(row.get("DivYield_%"), None),
+            "name": _first_nonempty_str(row, "Name", default=sym),
+            "price": _first_finite_float(row, "Price", "Close", default=0.0),
+            "market_cap_cr": _first_finite_float(row, "MarketCap_Cr", default=0.0),
+            "pe_ratio": _first_finite_float(row, "PE", default=None),
+            "roce_pct": _first_finite_float(row, "ROCE_%", "ROCE_Pct", default=None),
+            "roe_pct": _first_finite_float(row, "ROE_%", "ROE_Pct", default=None),
+            "dividend_yield_pct": _first_finite_float(
+                row, "DivYield_%", "DivYield_Pct", default=None
+            ),
         }
         if include_book_value:
-            item["book_value"] = _safe_float(row.get("BookValue"), None)
+            item["book_value"] = _first_finite_float(
+                row, "BookValue", "BookValue_Cr", default=None
+            )
         results.append(item)
     return results
+
+
+def _quote_duckdb_ident(col: str) -> str:
+    return '"' + col.replace('"', '""') + '"'
+
+
+def _resolve_screener_column(
+    available_cols: set[str],
+    candidates: Tuple[str, ...],
+    filter_name: str,
+) -> str:
+    for col in candidates:
+        if col in available_cols:
+            return _quote_duckdb_ident(col)
+    raise ValueError(
+        f"Screener parquet schema missing required column for '{filter_name}' "
+        f"(expected one of {', '.join(candidates)})"
+    )
 
 
 def query_screener_parquet(
@@ -125,39 +172,60 @@ def query_screener_parquet(
 
     import duckdb
 
-    clauses: List[str] = ["1 = 1"]
-    params: List[Any] = [str(path)]
-    if min_roce is not None:
-        clauses.append('"ROCE_%" IS NOT NULL AND "ROCE_%" >= ?')
-        params.append(float(min_roce))
-    if min_roe is not None:
-        clauses.append('"ROE_%" IS NOT NULL AND "ROE_%" >= ?')
-        params.append(float(min_roe))
-    if max_pe is not None:
-        clauses.append('"PE" IS NOT NULL AND "PE" > 0 AND "PE" <= ?')
-        params.append(float(max_pe))
-    if min_mcap_cr is not None:
-        clauses.append('"MarketCap_Cr" IS NOT NULL AND "MarketCap_Cr" >= ?')
-        params.append(float(min_mcap_cr))
-    if min_div_yield is not None:
-        clauses.append('"DivYield_%" IS NOT NULL AND "DivYield_%" >= ?')
-        params.append(float(min_div_yield))
-    if universe:
-        norm_univ = [str(u).upper().strip() for u in universe]
-        placeholders = ", ".join(["?"] * len(norm_univ))
-        clauses.append(f'UPPER(TRIM(CAST("Symbol" AS VARCHAR))) IN ({placeholders})')
-        params.extend(norm_univ)
-
-    limit_val = max(1, int(max_stocks or 50))
-    params.append(limit_val)
-
-    sql = (
-        f"SELECT * FROM read_parquet(?) "
-        f"WHERE {' AND '.join(clauses)} "
-        f"LIMIT ?"
-    )
     con = duckdb.connect(database=":memory:")
     try:
+        desc_rows = con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?)", [str(path)]
+        ).fetchall()
+        available_cols = {str(row[0]) for row in desc_rows}
+
+        clauses: List[str] = ["1 = 1"]
+        params: List[Any] = [str(path)]
+        if min_roce is not None:
+            roce_col = _resolve_screener_column(
+                available_cols, ("ROCE_%", "ROCE_Pct"), "min_roce"
+            )
+            clauses.append(f"{roce_col} IS NOT NULL AND {roce_col} >= ?")
+            params.append(float(min_roce))
+        if min_roe is not None:
+            roe_col = _resolve_screener_column(
+                available_cols, ("ROE_%", "ROE_Pct"), "min_roe"
+            )
+            clauses.append(f"{roe_col} IS NOT NULL AND {roe_col} >= ?")
+            params.append(float(min_roe))
+        if max_pe is not None:
+            pe_col = _resolve_screener_column(available_cols, ("PE",), "max_pe")
+            clauses.append(f"{pe_col} IS NOT NULL AND {pe_col} > 0 AND {pe_col} <= ?")
+            params.append(float(max_pe))
+        if min_mcap_cr is not None:
+            mcap_col = _resolve_screener_column(
+                available_cols, ("MarketCap_Cr",), "min_mcap_cr"
+            )
+            clauses.append(f"{mcap_col} IS NOT NULL AND {mcap_col} >= ?")
+            params.append(float(min_mcap_cr))
+        if min_div_yield is not None:
+            div_col = _resolve_screener_column(
+                available_cols, ("DivYield_%", "DivYield_Pct"), "min_div_yield"
+            )
+            clauses.append(f"{div_col} IS NOT NULL AND {div_col} >= ?")
+            params.append(float(min_div_yield))
+        if universe:
+            sym_col = _resolve_screener_column(
+                available_cols, ("Symbol",), "universe"
+            )
+            norm_univ = [str(u).upper().strip() for u in universe]
+            placeholders = ", ".join(["?"] * len(norm_univ))
+            clauses.append(f"UPPER(TRIM(CAST({sym_col} AS VARCHAR))) IN ({placeholders})")
+            params.extend(norm_univ)
+
+        limit_val = max(1, int(max_stocks or 50))
+        params.append(limit_val)
+
+        sql = (
+            f"SELECT * FROM read_parquet(?) "
+            f"WHERE {' AND '.join(clauses)} "
+            f"LIMIT ?"
+        )
         df = con.execute(sql, params).df()
     finally:
         con.close()
