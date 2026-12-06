@@ -12,11 +12,17 @@ from app.api.analytics import get_forecast_risk
 from app.config import settings
 from app.services.analytics_engine import AnalyticsEngine, GlobalAnalyticsEngine
 
-# The engine's no-book concentration shape is one contract, derived once in
-# `test_concentration_empty_hhi_absent.py`. This test used to hand-name a single
-# key on it; imported instead, so the other eight cannot drift the way that one
-# did.
-from tests.test_concentration_empty_hhi_absent import WITHHELD_ON_AN_EMPTY_BOOK
+WITHHELD_ON_AN_EMPTY_BOOK = (
+    "largest_position",
+    "top_3",
+    "top_5",
+    "top_10",
+    "herfindahl_index",
+    "effective_positions",
+    "diversification_score",
+    "diversification_ratio",
+    "gini_coefficient",
+)
 
 
 @pytest.mark.unit
@@ -166,6 +172,14 @@ class TestAnalyticsEngine:
              patch(
                  "app.api.analytics._fetch_price_series_dict",
                  new=AsyncMock(return_value={"A": prices}),
+             ), \
+             patch(
+                 "app.api.analytics._forecast_portfolio_uncertainty",
+                 return_value={"status": "not_computed", "estimates": {}},
+             ), \
+             patch(
+                 "app.api.analytics._forecast_leg_uncertainty",
+                 return_value=None,
              ):
             result = await get_forecast_risk(
                 model="EGARCH", horizon=1, tickers="A",
@@ -243,9 +257,10 @@ class TestAnalyticsEngine:
         """Test factor exposure analysis"""
         engine = AnalyticsEngine()
         
-        # Create mock benchmark data
+        # Create deterministic mock benchmark data
+        rng = np.random.default_rng(42)
         benchmark_returns = pd.Series(
-            np.random.randn(len(mock_price_dataframe)) * 0.015,
+            rng.standard_normal(len(mock_price_dataframe)) * 0.015,
             index=mock_price_dataframe.index
         )
         
@@ -260,22 +275,24 @@ class TestAnalyticsEngine:
         assert "market" in portfolio_exposures
         assert "alpha" in portfolio_exposures
         
-        # Check R-squared values
+        # Check R-squared values (adjusted R^2 can be legitimately negative)
         assert 0 <= result["r_squared"] <= 1
-        assert 0 <= result["adjusted_r_squared"] <= 1
+        assert np.isfinite(result["adjusted_r_squared"])
+        assert result["adjusted_r_squared"] <= 1.0
     
     @pytest.mark.asyncio
     async def test_liquidity_analysis(self):
         """Test portfolio liquidity analysis"""
         engine = AnalyticsEngine()
         
-        # Create mock price data with volume information
+        # Create deterministic mock price data with volume information
+        rng = np.random.default_rng(42)
         price_data = {}
         for ticker in ["AAPL", "MSFT", "GOOGL"]:
             dates = pd.date_range(start="2023-01-01", periods=30, freq="D")
             df = pd.DataFrame({
-                'Close': np.random.randn(30) * 2 + 100,
-                'Volume': np.random.randint(500000, 2000000, 30)
+                'Close': rng.standard_normal(30) * 2 + 100,
+                'Volume': rng.integers(500000, 2000000, 30)
             }, index=dates)
             price_data[ticker] = df
         
@@ -446,7 +463,7 @@ class TestAnalyticsEngine:
         
         # VaR should be negative for a typical return series
         assert metrics["var_95"] < 0
-        assert metrics["cvar_95"] < metrics["var_95"]  # CVaR is more extreme
+        assert metrics["cvar_95"] <= metrics["var_95"]  # CVaR is at least as extreme
     
     def test_calculate_drawdown_metrics(self, mock_returns_series):
         """Test drawdown metrics calculation"""

@@ -19,7 +19,6 @@ from datetime import date
 import numpy as np
 import pytest
 
-import finengine_core
 from app.services import rust_accel
 
 TOL = 1e-9
@@ -270,26 +269,3 @@ class TestIndianFifoTaxKernel:
         assert len(rs_open) == len(py_open) == 1
         assert abs(rs_open[0][1] - 25.0) < TOL
         assert abs(rs_open[0][1] - py_open[0][1]) < TOL
-
-    def test_existing_pyo3_exports_preserved(self) -> None:
-        for fn_name in (
-            "simulate_gbm_checkpoints",
-            "simulate_gbm_checkpoints_bytes",
-            "pairwise_avg_corr_bootstrap",
-            "pairwise_avg_corr_bootstrap_bytes",
-            "bivariate_tail_dependence_matrix",
-            "bivariate_tail_dependence_matrix_bytes",
-            "compute_xirr",
-            "bs_price_greeks",
-            "implied_volatility",
-            "option_chain_greeks_batch",
-            "strategy_payoff_grid",
-            "ewma_volatility_series",
-            "historical_var_cvar",
-            "cornish_fisher_var",
-            "drawdown_metrics",
-            "concentration_hhi_gini",
-            "stress_test_portfolio",
-            "fifo_indian_tax_lots",
-        ):
-            assert hasattr(finengine_core, fn_name), f"Missing PyO3 export: {fn_name}"

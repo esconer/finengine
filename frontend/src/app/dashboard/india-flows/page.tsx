@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { RefreshCw, Zap, AlertCircle } from 'lucide-react';
 import api from '@/lib/api';
+import { useUIStore } from '@/lib/store';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 
 // Ticket 08 (V3-15): the India page is a composite of three heterogeneous
 // components.  Local types only — `frontend/src/types/index.ts` is owned by
@@ -80,6 +83,7 @@ function asOfLabel(label: string, value?: string | null) {
 }
 
 export default function IndiaFlowsPage() {
+    const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [flows, setFlows] = useState<FlowRow[]>([]);
@@ -191,6 +195,33 @@ export default function IndiaFlowsPage() {
                 </div>
             )}
 
+            {/* Decision Clarity: Microstructure Takeaway Strip */}
+            {!loading && !error && (
+                <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+                    <div className="text-amber-950 dark:text-amber-100 space-y-0.5 tabular-nums">
+                        <div className="font-bold text-amber-800 dark:text-amber-300">India Microstructure Takeaway</div>
+                        <p>
+                            Monitor institutional FII/DII flow divergence alongside 10% ADV exit tranches to avoid slippage on lower-liquidity NSE names.
+                            {!isProMode && ' Switch to Pro Mode for detailed delivery-anomaly Z-scores and 20% ADV participation bounds.'}
+                        </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Link
+                            href="/dashboard/liquidity"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold transition-colors"
+                        >
+                            <span>Open Full Liquidity Analysis</span>
+                        </Link>
+                        <Link
+                            href="/dashboard/action-center"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                        >
+                            <span>Open Action Center</span>
+                        </Link>
+                    </div>
+                </div>
+            )}
+
             {/* FII/DII Institutional Net Flows — market-wide, not per holding */}
             {!loading && !error && (
                 <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
@@ -229,7 +260,7 @@ export default function IndiaFlowsPage() {
                                 </div>
                             ) : (
                                 <div className="overflow-x-auto">
-                                    <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400">
+                                    <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400 tabular-nums">
                                         <thead className="bg-gray-50 dark:bg-gray-700/50 text-xs uppercase text-gray-700 dark:text-gray-300">
                                             <tr>
                                                 <th className="px-4 py-3">Date</th>
@@ -276,8 +307,9 @@ export default function IndiaFlowsPage() {
             {/* Delivery Anomalies — symbol-scoped over the requested roster */}
             <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
-                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                    <h3 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
                         Delivery % Spikes &amp; Institutional Accumulation Alerts
+                        <MetricHelp metricKey="delivery_spike" />
                     </h3>
                     <span className="text-xs text-gray-400 dark:text-gray-500" data-testid="delivery-as-of">
                         {deliveryAsOfText}
@@ -299,7 +331,7 @@ export default function IndiaFlowsPage() {
                     </div>
                 ) : anomalies.length > 0 ? (
                     <div className="overflow-x-auto">
-                        <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400">
+                        <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400 tabular-nums">
                             <thead className="bg-gray-50 dark:bg-gray-700/50 text-xs uppercase text-gray-700 dark:text-gray-300">
                                 <tr>
                                     <th className="px-4 py-3">Symbol</th>
@@ -370,7 +402,7 @@ export default function IndiaFlowsPage() {
                                 </p>
                             )}
                             <div className="overflow-x-auto">
-                                <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400">
+                                <table className="w-full text-left text-sm text-gray-500 dark:text-gray-400 tabular-nums">
                                     <thead className="bg-gray-50 dark:bg-gray-700/50 text-xs uppercase text-gray-700 dark:text-gray-300">
                                         <tr>
                                             <th className="px-4 py-3">Holding</th>

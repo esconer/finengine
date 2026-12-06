@@ -461,10 +461,39 @@ class SuccessResponse(BaseModel):
 
 
 # Bulk Operations
+class BulkAddPositionItem(PortfolioPositionBase):
+    """Bulk-add position item where weight may be omitted and auto-derived from quantity * buy_price."""
+    weight: Optional[float] = Field(
+        default=None, gt=0, le=1, allow_inf_nan=False,
+        description="Optional portfolio weight (0-1); auto-derived from quantity * buy_price when omitted",
+    )
+
+    @field_validator("weight")
+    @classmethod
+    def weight_must_be_valid(cls, v):
+        if v is None:
+            return None
+        if not math.isfinite(float(v)) or not (0 < v <= 1):
+            raise ValueError("Weight must be finite and between 0 and 1 (exclusive of 0, inclusive of 1)")
+        return v
+
+
 class BulkAddRequest(BaseModel):
     """Schema for bulk portfolio add"""
-    positions: List[PortfolioPositionBase]
+    positions: List[BulkAddPositionItem]
     auto_normalize: bool = True
+
+    @field_validator("positions", mode="before")
+    @classmethod
+    def coerce_position_items(cls, value: Any) -> Any:
+        if not isinstance(value, (list, tuple)):
+            return value
+        return [
+            item.model_dump()
+            if isinstance(item, PortfolioPositionBase) and not isinstance(item, BulkAddPositionItem)
+            else item
+            for item in value
+        ]
 
 
 class BulkAddResponse(BaseModel):

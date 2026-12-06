@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import Link from 'next/link';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { MetricCard } from '@/components/ui/MetricCard';
@@ -13,7 +14,8 @@ import {
   sectionCoverage,
 } from '@/components/provenance/SectionProvenance';
 import { analyticsApi, portfolioApi } from '@/lib/api';
-import { usePortfolioStore, useAnalyticsStore } from '@/lib/store';
+import * as appStore from '@/lib/store';
+const { usePortfolioStore } = appStore;
 import { escapeCsvCell, formatCurrency as formatAmount } from '@/lib/utils';
 import type {
   VolatilitySizingResponse,
@@ -215,11 +217,11 @@ function HelpExplainerModal({
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
         overlayClassName="bg-black/60 backdrop-blur-sm"
-        className="max-w-xl gap-0 sm:rounded-xl bg-slate-900 dark:bg-slate-900 border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-100 max-h-[90vh] overflow-y-auto"
+        className="max-w-xl gap-0 sm:rounded-xl bg-white dark:bg-slate-900 dark:bg-slate-900 border-slate-300 dark:border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto"
       >
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+          className="absolute top-4 right-4 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           aria-label="Close explainer"
         >
           <X className="w-5 h-5" />
@@ -229,30 +231,30 @@ function HelpExplainerModal({
           <div className="p-2 bg-teal-500/20 text-teal-400 rounded-lg">
             <Info className="w-6 h-6" />
           </div>
-          <DialogTitle className="text-xl font-bold leading-normal text-white">{info.title}</DialogTitle>
+          <DialogTitle className="text-xl font-bold leading-normal text-slate-900 dark:text-white">{info.title}</DialogTitle>
         </div>
 
         <div className="space-y-4 text-sm leading-relaxed">
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-teal-400 uppercase tracking-wider mb-1">What This Means</h4>
-            <p className="text-slate-200">{info.what}</p>
+            <p className="text-slate-800 dark:text-slate-200">{info.what}</p>
           </div>
 
           <div
-            className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60"
+            className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60"
           >
             <h4 className="text-xs font-semibold text-teal-400 uppercase tracking-wider mb-1">How It Is Inferred</h4>
-            <p className="text-slate-300">{howInferred}</p>
+            <p className="text-slate-700 dark:text-slate-300">{howInferred}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-teal-400 uppercase tracking-wider mb-1">Why It Is Important</h4>
-            <p className="text-slate-300">{info.whyImportant}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.whyImportant}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-teal-400 uppercase tracking-wider mb-1">How To Interpret</h4>
-            <p className="text-slate-300">{info.howToInfer}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howToInfer}</p>
           </div>
 
           {/* The measured box. It used to be a static string under a
@@ -262,9 +264,9 @@ function HelpExplainerModal({
             plausible figure. */}
           <div
             data-testid="explainer-measured"
-            className="bg-teal-950/40 p-3 rounded-lg border border-teal-800/50 text-teal-200 text-xs font-medium"
+            className="bg-teal-50 dark:bg-teal-950/40 p-3 rounded-lg border border-teal-200 dark:border-teal-800/50 text-teal-900 dark:text-teal-200 text-xs font-medium"
           >
-            📊 <span className="font-semibold text-teal-300">Measured On This Book:</span>
+            📊 <span className="font-semibold text-teal-700 dark:text-teal-300">Measured On This Book:</span>
             {measured && measured.lines.length > 0 ? (
               <ul className="mt-1 space-y-0.5 list-disc list-inside font-mono">
                 {measured.lines.map((line) => (
@@ -299,7 +301,7 @@ function HelpBtn({ onClick, label }: { onClick: () => void; label?: string }) {
         e.stopPropagation();
         onClick();
       }}
-      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-teal-400 rounded-full hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-teal-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
       title={label || 'Click to understand this metric'}
       aria-label={label || 'Explainer info'}
     >
@@ -521,10 +523,10 @@ type PositionSizing = {
 }
 
 const TRADE_TONES: Record<TradeView['tone'], string> = {
-  ok: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40',
-  warn: 'bg-amber-500/20 text-amber-300 border border-amber-500/40',
-  bad: 'bg-rose-500/20 text-rose-300 border border-rose-500/40',
-  muted: 'bg-slate-700/40 text-slate-300 border border-slate-600/40',
+  ok: 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/40',
+  warn: 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/40',
+  bad: 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/40',
+  muted: 'bg-slate-700/40 text-slate-700 dark:text-slate-300 border border-slate-600/40',
 };
 
 const TRADE_REASON_TEXT: Record<string, string> = {
@@ -669,15 +671,17 @@ function actionOf(change: number | null): ActionView {
     };
   }
   if (change > 0.005) {
-    return { label: 'Buy', colorClass: 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' };
+    return { label: 'Buy', colorClass: 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/40' };
   }
   if (change < -0.005) {
-    return { label: 'Sell', colorClass: 'bg-rose-500/20 text-rose-300 border border-rose-500/40' };
+    return { label: 'Sell', colorClass: 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/40' };
   }
-  return { label: 'Hold', colorClass: 'bg-slate-700/40 text-slate-300 border border-slate-600/40' };
+  return { label: 'Hold', colorClass: 'bg-slate-700/40 text-slate-700 dark:text-slate-300 border border-slate-600/40' };
 }
 
 export default function VolatilitySizingPage() {
+  const uiStoreHook = Object.prototype.hasOwnProperty.call(appStore, 'useUIStore') ? appStore.useUIStore : null;
+  const isProMode = typeof uiStoreHook === 'function' ? uiStoreHook((st) => st?.experienceMode) === 'pro' : false;
   const [sizingData, setSizingData] = useState<VolatilitySizingData | null>(null);
   const [selectedModel, setSelectedModel] = useState('EWMA');
   const [targetVolatility, setTargetVolatility] = useState(0.15);
@@ -840,7 +844,7 @@ export default function VolatilitySizingPage() {
     try {
       const result = await portfolioApi.rebalancePortfolio(sizingData.recommended_weights, false);
       setRebalanceSuccessMsg(result.message || 'Portfolio rebalancing executed successfully!');
-      try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
+      try { appStore.useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
       await fetchPortfolio();
       await fetchSizingData();
       if (rebalanceCloseTimer.current) clearTimeout(rebalanceCloseTimer.current);
@@ -955,7 +959,7 @@ export default function VolatilitySizingPage() {
       cell: ({ row }) => {
         const data = row.original;
         return (
-          <div className="font-semibold text-slate-100">
+          <div className="font-semibold text-slate-900 dark:text-slate-100">
             {data.ticker}
           </div>
         );
@@ -972,7 +976,7 @@ export default function VolatilitySizingPage() {
       cell: ({ row }) => {
         const data = row.original;
         return (
-          <div className="text-slate-200 font-mono">
+          <div className="text-slate-800 dark:text-slate-200 font-mono">
             {formatPercentage(data.current_weight)}
           </div>
         );
@@ -989,7 +993,7 @@ export default function VolatilitySizingPage() {
       cell: ({ row }) => {
         const data = row.original;
         return (
-          <div className="text-teal-300 font-mono font-semibold">
+          <div className="text-teal-700 dark:text-teal-300 font-mono tabular-nums font-semibold">
             {formatPercentage(data.recommended_weight)}
           </div>
         );
@@ -1008,7 +1012,7 @@ export default function VolatilitySizingPage() {
         const risk = getVolRiskLabel(data.volatility);
         return (
           <div className="flex items-center space-x-2">
-            <span className="text-slate-200 font-mono font-medium">
+            <span className="text-slate-800 dark:text-slate-200 font-mono font-medium">
               {formatPercentage(data.volatility)}
             </span>
             <span className={`px-2 py-0.5 text-xs rounded-full border ${risk.color}`}>
@@ -1047,7 +1051,7 @@ export default function VolatilitySizingPage() {
       cell: ({ row }) => {
         const data = row.original;
         return (
-          <div className="text-slate-200 font-mono">
+          <div className="text-slate-800 dark:text-slate-200 font-mono">
             {formatAmount(data.amount_delta, sizingCurrency ?? 'INR')}
           </div>
         );
@@ -1065,7 +1069,7 @@ export default function VolatilitySizingPage() {
         const data = row.original;
         // N/A, never 0: a leg without a whole-share instruction has no count.
         return (
-          <div className="text-slate-200 font-mono">
+          <div className="text-slate-800 dark:text-slate-200 font-mono">
             {data.shares_delta === null ? NOT_AVAILABLE : formatShares(data.shares_delta)}
           </div>
         );
@@ -1305,13 +1309,13 @@ export default function VolatilitySizingPage() {
       {sizingData && (sizingData.error || sizingData.data_status === 'unavailable') && (
         <div
           data-testid="sizing-error-banner"
-          className="bg-amber-950/30 border border-amber-800/50 rounded-xl p-4 text-xs text-amber-200 flex items-start space-x-2"
+          className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl p-4 text-xs text-amber-900 dark:text-amber-200 flex items-start space-x-2"
         >
           <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-400" />
           <div>
             <span className="font-bold">Volatility sizing unavailable: </span>
             {sizingData.error || 'The engine reported no measured sizing result.'}
-            <span className="block mt-1 text-amber-300/80">
+            <span className="block mt-1 text-amber-700 dark:text-amber-300/80">
               Weights, notionals, and share counts below are N/A — no value was inferred.
             </span>
           </div>
@@ -1324,14 +1328,14 @@ export default function VolatilitySizingPage() {
           data-testid="exposure-banner"
           className={`rounded-xl p-4 text-xs border ${
             execution.financingRequired
-              ? 'bg-rose-950/30 border-rose-800/50 text-rose-200'
-              : 'bg-slate-900 border-slate-800 text-slate-300'
+              ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/50 text-rose-800 dark:text-rose-200'
+              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
           }`}
         >
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
             <span>
               <span className="text-slate-400">Gross exposure: </span>
-              <span className="font-mono font-bold text-white">{formatWeight(execution.grossExposure)}</span>
+              <span className="font-mono font-bold text-slate-900 dark:text-white">{formatWeight(execution.grossExposure)}</span>
             </span>
             <span>
               <span className="text-slate-400">Net cash: </span>
@@ -1345,8 +1349,8 @@ export default function VolatilitySizingPage() {
               <span
                 className={`font-mono font-bold ${
                   execution.netCashWeight === null ? 'text-slate-400'
-                    : execution.netCashWeight < 0 ? 'text-rose-300'
-                      : 'text-emerald-300'
+                    : execution.netCashWeight < 0 ? 'text-rose-700 dark:text-rose-300'
+                      : 'text-emerald-700 dark:text-emerald-300'
                 }`}
               >
                 {formatWeight(execution.netCashWeight)}
@@ -1354,7 +1358,7 @@ export default function VolatilitySizingPage() {
             </span>
             <span>
               <span className="text-slate-400">Financing: </span>
-              <span className="font-mono font-bold text-white">
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
                 {execution.financingRequired
                   ? `${formatAmount(execution.financing.amount, execution.financing.currency ?? 'INR')} (${formatWeight(financingWeightOf(execution))})`
                   : 'none'}
@@ -1362,14 +1366,14 @@ export default function VolatilitySizingPage() {
             </span>
             <span>
               <span className="text-slate-400">Portfolio value: </span>
-              <span className="font-mono font-bold text-white">
+              <span className="font-mono font-bold text-slate-900 dark:text-white">
                 {formatAmount(finiteOrNull(sizingData?.exposure?.portfolio_value ?? sizingData?.portfolio_value), sizingData?.exposure?.currency ?? sizingData?.portfolio_value_currency ?? 'INR')}
               </span>
             </span>
             {execution.mode && (
               <span>
                 <span className="text-slate-400">Mode: </span>
-                <span className="font-mono text-white">{execution.mode}</span>
+                <span className="font-mono text-slate-900 dark:text-white">{execution.mode}</span>
               </span>
             )}
             {execution.source === 'derived' && (
@@ -1405,11 +1409,11 @@ export default function VolatilitySizingPage() {
       {sizingData && (
         <div
           data-testid="sizing-basis"
-          className="rounded-xl border border-slate-800 bg-slate-900 p-3.5 text-[11px] text-slate-300 flex flex-wrap items-center gap-x-4 gap-y-1.5"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 text-[11px] text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-x-4 gap-y-1.5"
         >
           <span>
             <span className="text-slate-500">Model: </span>
-            <span className="font-mono text-teal-300">{sizingData.sizing_history?.model ?? selectedModel}</span>
+            <span className="font-mono text-teal-700 dark:text-teal-300">{sizingData.sizing_history?.model ?? selectedModel}</span>
           </span>
           <span>
             <span className="text-slate-500">Window: </span>
@@ -1444,8 +1448,8 @@ export default function VolatilitySizingPage() {
               data-testid="sizing-sample-status"
               className={`px-2 py-0.5 rounded-full font-semibold border ${
                 sizingData.sizing_history.meets_minimum_sample
-                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/40'
+                  : 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/40'
               }`}
             >
               {sizingData.sizing_history.meets_minimum_sample
@@ -1469,11 +1473,11 @@ export default function VolatilitySizingPage() {
         <Dialog open onOpenChange={(open) => { if (!open) closeRebalanceModal(); }}>
           <DialogContent
             overlayClassName="bg-black/75 backdrop-blur-sm"
-            className="max-w-2xl gap-0 sm:rounded-xl bg-slate-900 dark:bg-slate-900 border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-100 max-h-[90vh] overflow-y-auto"
+            className="max-w-2xl gap-0 sm:rounded-xl bg-white dark:bg-slate-900 dark:bg-slate-900 border-slate-300 dark:border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto"
           >
             <button
               onClick={closeRebalanceModal}
-              className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+              className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
               aria-label="Close"
             >
               <X className="w-5 h-5" />
@@ -1484,7 +1488,7 @@ export default function VolatilitySizingPage() {
                 <ShieldCheck className="w-6 h-6" />
               </div>
               <div>
-                <DialogTitle className="text-xl font-bold leading-normal text-white">
+                <DialogTitle className="text-xl font-bold leading-normal text-slate-900 dark:text-white">
                   {rebalanceMode === 'simulate' ? 'Simulate Rebalance (Dry-Run)' : 'Execute Live Rebalance'}
                 </DialogTitle>
                 <p className="text-xs text-slate-400">
@@ -1496,13 +1500,13 @@ export default function VolatilitySizingPage() {
             </div>
 
             {/* Mode Selector Tabs */}
-            <div className="flex rounded-lg bg-slate-800/80 p-1 mb-4 border border-slate-700">
+            <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800/80 p-1 mb-4 border border-slate-300 dark:border-slate-700">
               <button
                 onClick={() => setRebalanceMode('simulate')}
                 className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all ${
                   rebalanceMode === 'simulate'
                     ? 'bg-teal-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 🧪 Dry-Run Simulation (Safe Sandbox)
@@ -1512,7 +1516,7 @@ export default function VolatilitySizingPage() {
                 className={`flex-1 py-1.5 text-xs font-bold rounded-md transition-all ${
                   rebalanceMode === 'live'
                     ? 'bg-amber-500 text-slate-950 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 ⚡ Live Database Commit
@@ -1523,7 +1527,7 @@ export default function VolatilitySizingPage() {
             {rebalanceErrorMsg && (
               <div
                 data-testid="rebalance-error"
-                className="bg-red-950/40 border border-red-800/60 p-3 rounded-lg text-xs text-red-300 mb-4 flex items-start space-x-2"
+                className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 p-3 rounded-lg text-xs text-red-800 dark:text-red-300 mb-4 flex items-start space-x-2"
               >
                 <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-red-400" />
                 <span>{rebalanceErrorMsg}</span>
@@ -1534,7 +1538,7 @@ export default function VolatilitySizingPage() {
             {!executionEligible && (
               <div
                 data-testid="execution-blocked"
-                className="bg-rose-950/30 border border-rose-800/50 p-3 rounded-lg text-xs text-rose-200 mb-4 flex items-start space-x-2"
+                className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 p-3 rounded-lg text-xs text-rose-800 dark:text-rose-200 mb-4 flex items-start space-x-2"
               >
                 <Lock className="w-4 h-4 mt-0.5 shrink-0 text-rose-400" />
                 <div>
@@ -1545,14 +1549,14 @@ export default function VolatilitySizingPage() {
             )}
 
             {rebalanceSuccessMsg ? (
-              <div className="bg-emerald-950/40 border border-emerald-800/60 p-6 rounded-xl text-center space-y-3 my-4">
+              <div className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 p-6 rounded-xl text-center space-y-3 my-4">
                 <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
-                <h4 className="text-lg font-bold text-emerald-300">{rebalanceSuccessMsg}</h4>
-                <p className="text-xs text-slate-300">Your holdings database has been atomically updated and normalized.</p>
+                <h4 className="text-lg font-bold text-emerald-800 dark:text-emerald-300">{rebalanceSuccessMsg}</h4>
+                <p className="text-xs text-slate-700 dark:text-slate-300">Your holdings database has been atomically updated and normalized.</p>
               </div>
             ) : (
               <div className="space-y-4 text-sm">
-                <div className="grid grid-cols-3 gap-3 p-3.5 bg-slate-800/80 rounded-lg border border-slate-700">
+                <div className="grid grid-cols-3 gap-3 p-3.5 bg-slate-100 dark:bg-slate-800/80 rounded-lg border border-slate-300 dark:border-slate-700">
                   <div className="text-center">
                     <span className="text-xs text-slate-400">Buy Orders</span>
                     <p className="text-lg font-bold text-emerald-400">{buyCount}</p>
@@ -1572,19 +1576,19 @@ export default function VolatilitySizingPage() {
                 </div>
 
                 {rebalanceMode === 'simulate' && simulationData && (
-                  <div className="p-3.5 bg-teal-950/30 border border-teal-800/50 rounded-xl space-y-2">
+                  <div className="p-3.5 bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/50 rounded-xl space-y-2">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-teal-300">🧪 Simulation Analysis Results:</span>
-                      <span className="text-[11px] px-2 py-0.5 rounded bg-teal-900/60 text-teal-200 border border-teal-700/50">
+                      <span className="font-bold text-teal-800 dark:text-teal-300">🧪 Simulation Analysis Results:</span>
+                      <span className="text-[11px] px-2 py-0.5 rounded bg-teal-100 dark:bg-teal-900/60 text-teal-800 dark:text-teal-200 border border-teal-300 dark:border-teal-700/50">
                         0 Database Changes
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-                      <div className="p-2 rounded bg-slate-800/80 border border-slate-700">
+                      <div className="p-2 rounded bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700">
                         <span className="text-slate-400">Total Buy Capital:</span>
                         <p className="font-mono font-bold text-emerald-400">{formatCurrency(simulationData.total_buy_inr)}</p>
                       </div>
-                      <div className="p-2 rounded bg-slate-800/80 border border-slate-700">
+                      <div className="p-2 rounded bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700">
                         <span className="text-slate-400">Total Sell Capital:</span>
                         <p className="font-mono font-bold text-rose-400">{formatCurrency(simulationData.total_sell_inr)}</p>
                       </div>
@@ -1592,7 +1596,7 @@ export default function VolatilitySizingPage() {
                     {simulationData.weight_normalization && (
                       <p
                         data-testid="simulation-normalization"
-                        className="pt-1 text-[11px] text-teal-200/80 font-mono"
+                        className="pt-1 text-[11px] text-teal-800 dark:text-teal-200/80 font-mono"
                       >
                         Normalization rule: {simulationData.weight_normalization.normalization_rule} · mode{' '}
                         {simulationData.weight_normalization.normalization_mode} · submitted gross exposure{' '}
@@ -1606,18 +1610,18 @@ export default function VolatilitySizingPage() {
                 )}
 
                 <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                  <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                  <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
                     {rebalanceMode === 'simulate' ? 'Simulated Order Ticket:' : 'Proposed Live Allocation Changes:'}
                   </h4>
                   {positionData.map((p) => {
                     const action = actionOf(p.weight_change);
                     return (
-                      <div key={p.ticker} className="flex items-center justify-between p-2.5 rounded bg-slate-800/50 border border-slate-700/40 text-xs">
+                      <div key={p.ticker} className="flex items-center justify-between p-2.5 rounded bg-slate-100/80 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/40 text-xs">
                         <div className="flex items-center space-x-2">
-                          <span className="font-semibold text-slate-200 w-24">{p.ticker}</span>
+                          <span className="font-semibold text-slate-800 dark:text-slate-200 w-24">{p.ticker}</span>
                           <span className="text-slate-400 font-mono">{formatPercentage(p.current_weight)}</span>
                           <ArrowRight className="w-3 h-3 text-slate-500" />
-                          <span className="text-teal-300 font-mono font-bold">{formatPercentage(p.recommended_weight)}</span>
+                          <span className="text-teal-700 dark:text-teal-300 font-mono tabular-nums font-bold">{formatPercentage(p.recommended_weight)}</span>
                         </div>
                         <div className="flex items-center space-x-3">
                           <span
@@ -1634,8 +1638,8 @@ export default function VolatilitySizingPage() {
                             {p.weight_change !== null && p.weight_change > 0 ? '+' : ''}{formatPercentage(p.weight_change)}
                           </span>
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            action.label === 'Buy' ? 'bg-emerald-500/20 text-emerald-300' :
-                            action.label === 'Sell' ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-700 text-slate-400'
+                            action.label === 'Buy' ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300' :
+                            action.label === 'Sell' ? 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300' : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-400'
                           }`}>
                             {action.label}
                           </span>
@@ -1646,19 +1650,19 @@ export default function VolatilitySizingPage() {
                 </div>
 
                 {rebalanceMode === 'simulate' ? (
-                  <div className="p-3 bg-teal-950/20 border border-teal-800/30 rounded-lg text-teal-200 text-xs leading-relaxed">
+                  <div className="p-3 bg-teal-50 dark:bg-teal-950/20 border border-teal-200 dark:border-teal-800/30 rounded-lg text-teal-900 dark:text-teal-200 text-xs leading-relaxed">
                     💡 <span className="font-semibold">Safe Sandbox Mode:</span> Running simulation calculates execution deltas without modifying the database. You can review all orders safely.
                   </div>
                 ) : (
-                  <div className="p-3 bg-amber-950/30 border border-amber-800/40 rounded-lg text-amber-200 text-xs leading-relaxed">
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 rounded-lg text-amber-900 dark:text-amber-200 text-xs leading-relaxed">
                     ⚠️ <span className="font-semibold">Live Database Execution:</span> Confirming will update position weights and quantities in your SQLite database.
                   </div>
                 )}
 
-                <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-800">
+                <div className="flex items-center justify-end space-x-3 pt-4 border-t border-slate-200 dark:border-slate-800">
                   <button
                     onClick={closeRebalanceModal}
-                    className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-sm transition-colors"
+                    className="px-4 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-sm transition-colors"
                   >
                     Close
                   </button>
@@ -1717,13 +1721,13 @@ export default function VolatilitySizingPage() {
             </p>
             <div className="flex flex-wrap items-center mt-4 gap-3">
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-teal-100 text-xs font-medium border border-white/10">
-                Target Vol: <span className="font-bold text-white ml-1">{formatPercentage(targetVolatility)}</span>
+                Target Vol: <span className="font-bold text-slate-900 dark:text-white ml-1">{formatPercentage(targetVolatility)}</span>
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-teal-100 text-xs font-medium border border-white/10">
-                Model: <span className="font-bold text-white ml-1">{selectedModel}</span>
+                Model: <span className="font-bold text-slate-900 dark:text-white ml-1">{selectedModel}</span>
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-teal-100 text-xs font-medium border border-white/10">
-                Est. Portfolio Vol: <span className="font-bold text-white ml-1">{sizingData?.current_volatility ? formatPercentage(sizingData.current_volatility) : 'N/A'}</span>
+                Est. Portfolio Vol: <span className="font-bold text-slate-900 dark:text-white ml-1">{sizingData?.current_volatility ? formatPercentage(sizingData.current_volatility) : 'N/A'}</span>
               </div>
             </div>
           </div>
@@ -1825,16 +1829,53 @@ export default function VolatilitySizingPage() {
         </div>
       </div>
 
+      {/* Decision Clarity: Sizing Action Banner */}
+      {positionData.length > 0 && (
+        <div className="bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="text-xs text-teal-900 dark:text-teal-100 space-y-0.5">
+            <div className="font-bold text-teal-800 dark:text-teal-200">Sizing Action Summary</div>
+            <p className="tabular-nums">
+              To align with your {formatPercentage(targetVolatility)} volatility target ({selectedModel}), trim {sellCount} overweight holding{sellCount === 1 ? '' : 's'} and add to {buyCount} lower-volatility holding{buyCount === 1 ? '' : 's'}.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+            <Link
+              href="/dashboard/optimize"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-semibold transition-colors"
+            >
+              <span>Apply in Optimizer</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+            <Link
+              href="/dashboard/action-center"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Open Action Center</span>
+            </Link>
+            <Link
+              href="/portfolio/manage"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Edit Holdings</span>
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Model Configuration & Target Setting */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center space-x-2">
-              <h3 className="text-lg font-bold text-white">Volatility Models</h3>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Volatility Models</h3>
               <HelpBtn onClick={() => setActiveExplainer('model_selector')} />
             </div>
             <Activity className="w-5 h-5 text-slate-400" />
           </div>
+          <details open={isProMode}>
+            <summary className="cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-400 mb-3 select-none">
+              {isProMode ? 'Model Family Selection' : `Active Model: ${selectedModel} (expand to switch estimator)`}
+            </summary>
           <div className="space-y-3">
             {MODELS.map((model) => (
               <div
@@ -1843,8 +1884,8 @@ export default function VolatilitySizingPage() {
                 tabIndex={0}
                 className={`p-4 border-2 rounded-xl cursor-pointer transition-all ${
                   selectedModel === model.id
-                    ? 'border-teal-500 bg-teal-950/30 shadow-md'
-                    : 'border-slate-800 hover:border-slate-700 bg-slate-800/30'
+                    ? 'border-teal-500 bg-teal-50 dark:bg-teal-950/30 shadow-md'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-700 bg-slate-50 dark:bg-slate-800/30'
                 }`}
                 onClick={() => handleModelChange(model.id)}
                 onKeyDown={(e) => {
@@ -1857,8 +1898,8 @@ export default function VolatilitySizingPage() {
                 <div className="flex items-center justify-between">
                   <h4 className={`font-semibold ${
                     selectedModel === model.id
-                      ? 'text-teal-300'
-                      : 'text-slate-200'
+                      ? 'text-teal-700 dark:text-teal-300'
+                      : 'text-slate-800 dark:text-slate-200'
                   }`}>
                     {model.name}
                   </h4>
@@ -1872,12 +1913,13 @@ export default function VolatilitySizingPage() {
               </div>
             ))}
           </div>
+          </details>
         </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center space-x-2">
-              <h3 className="text-lg font-bold text-white">Target Volatility Setting</h3>
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">Target Volatility Setting</h3>
               <HelpBtn onClick={() => setActiveExplainer('target_volatility')} />
             </div>
             <Target className="w-5 h-5 text-slate-400" />
@@ -1885,8 +1927,8 @@ export default function VolatilitySizingPage() {
           <div className="space-y-5 pt-2">
             <div>
               <div className="flex justify-between items-center mb-2 text-sm">
-                <label className="font-medium text-slate-300">Target Portfolio Volatility</label>
-                <span className="font-mono font-bold text-teal-400 text-base">{formatPercentage(targetVolatility)}</span>
+                <label className="font-medium text-slate-700 dark:text-slate-300">Target Portfolio Volatility</label>
+                <span className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-400 text-base">{formatPercentage(targetVolatility)}</span>
               </div>
               <input
                 type="range"
@@ -1895,7 +1937,7 @@ export default function VolatilitySizingPage() {
                 step="0.01"
                 value={targetVolatility}
                 onChange={(e) => handleTargetVolatilityChange(parseFloat(e.target.value))}
-                className="w-full accent-teal-500 bg-slate-800 rounded-lg cursor-pointer"
+                className="w-full accent-teal-500 bg-slate-100 dark:bg-slate-800 rounded-lg cursor-pointer"
               />
               <div className="flex justify-between text-xs text-slate-400 mt-1.5 font-mono">
                 <span>5.0% (Defensive)</span>
@@ -1910,8 +1952,8 @@ export default function VolatilitySizingPage() {
                   key={vol}
                   className={`py-2.5 px-3 text-xs font-semibold rounded-lg border transition-all ${
                     targetVolatility === vol
-                      ? 'border-amber-500/80 bg-amber-950/40 text-amber-300 shadow-sm'
-                      : 'border-slate-700 hover:border-slate-600 text-slate-300 bg-slate-800/40'
+                      ? 'border-amber-500/80 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 shadow-sm'
+                      : 'border-slate-300 dark:border-slate-700 hover:border-slate-600 text-slate-700 dark:text-slate-300 bg-slate-100/70 dark:bg-slate-800/40'
                   }`}
                   onClick={() => handleTargetVolatilityChange(vol)}
                 >
@@ -1926,10 +1968,10 @@ export default function VolatilitySizingPage() {
       {/* Position Sizing Visualizations */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Volatility-Adjusted Weights */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+        <div className="bg-slate-900 not-dark:bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center space-x-2">
-              <h3 className="text-lg font-bold text-white">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 Volatility-Adjusted Weights
               </h3>
               <HelpBtn onClick={() => setActiveExplainer('volatility_adjusted_weights')} />
@@ -1938,12 +1980,12 @@ export default function VolatilitySizingPage() {
           </div>
           <div className="space-y-4">
             {positionData.slice(0, 7).map((position) => (
-              <div key={position.ticker} className="space-y-1.5 bg-slate-800/40 p-2.5 rounded-lg border border-slate-700/40">
+              <div key={position.ticker} className="space-y-1.5 bg-slate-800/40 not-dark:bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-lg border border-slate-200 dark:border-slate-700/40">
                 <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold text-slate-200">
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-200">
                     {position.ticker}
                   </span>
-                  <span className="flex items-center gap-2 text-xs font-mono">
+                  <span className="flex items-center gap-2 text-xs font-mono tabular-nums">
                     {/* The action is stated as a WORD. The fill colour was the
                         only other carrier of buy-vs-hold-vs-sell, so a reader who
                         cannot distinguish emerald from slate had no way to know
@@ -1951,30 +1993,30 @@ export default function VolatilitySizingPage() {
                         slate — the colour semantics are unchanged, this only
                         stops colour being the sole carrier. A leg with no
                         target says "No target", matching `actionOf`. */}
-                    <span className="text-slate-300 font-semibold">
+                    <span className="text-slate-700 dark:text-slate-300 font-semibold">
                       {actionOf(position.weight_change).label}
                     </span>
                     <span className="text-slate-400">
-                      Target: <span className="text-teal-300 font-bold">{formatPercentage(position.recommended_weight)}</span>
+                      Target: <span className="text-teal-700 dark:text-teal-300 font-bold">{formatPercentage(position.recommended_weight)}</span>
                     </span>
                   </span>
                 </div>
                 <div className="flex items-center space-x-2">
                   <span className="text-[11px] text-slate-400 w-14">Current</span>
-                  <div className="flex-1 bg-slate-800 rounded-full h-2 overflow-hidden">
+                  <div className="flex-1 bg-slate-200 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
                     {/* An unknown weight draws no bar; the label beside it says N/A. */}
                     <div
                       className="h-full rounded-full bg-blue-500 transition-all duration-500"
                       style={{ width: `${Math.min(100, (position.current_weight ?? 0) * 500)}%` }}
                     />
                   </div>
-                  <span className="text-xs font-mono text-slate-300 w-12 text-right">
+                  <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300 w-12 text-right">
                     {formatPercentage(position.current_weight)}
                   </span>
                 </div>
                 <div className="flex items-center space-x-2">
                   <span className="text-[11px] text-slate-400 w-14">Adjusted</span>
-                  <div className="flex-1 bg-slate-800 rounded-full h-2 overflow-hidden">
+                  <div className="flex-1 bg-slate-200 dark:bg-slate-800 rounded-full h-2 overflow-hidden">
                     <div
                       className={`h-full rounded-full transition-all duration-500 ${
                         (position.weight_change ?? 0) > 0.005 ? 'bg-emerald-500' :
@@ -1983,7 +2025,7 @@ export default function VolatilitySizingPage() {
                       style={{ width: `${Math.min(100, (position.recommended_weight ?? 0) * 500)}%` }}
                     />
                   </div>
-                  <span className={`text-xs font-mono w-12 text-right ${getChangeColor(position.weight_change)}`}>
+                  <span className={`text-xs font-mono tabular-nums w-12 text-right ${getChangeColor(position.weight_change)}`}>
                     {formatPercentage(position.recommended_weight)}
                   </span>
                 </div>
@@ -1993,10 +2035,10 @@ export default function VolatilitySizingPage() {
         </div>
 
         {/* Volatility Forecast & Parity Targets */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center space-x-2">
-              <h3 className="text-lg font-bold text-white">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 Volatility Forecast & Parity Targets
               </h3>
               <HelpBtn onClick={() => setActiveExplainer('volatility_forecast_parity')} />
@@ -2004,14 +2046,14 @@ export default function VolatilitySizingPage() {
             <Activity className="w-5 h-5 text-slate-400" />
           </div>
           
-          <div className="p-3 bg-slate-800/70 rounded-lg border border-slate-700/60 mb-4 flex items-center justify-between text-xs">
+          <div className="p-3 bg-slate-100 dark:bg-slate-800/70 rounded-lg border border-slate-200 dark:border-slate-700/60 mb-4 flex items-center justify-between text-xs">
             <div>
               <span className="text-slate-400">Model Calibration:</span>
-              <span className="ml-1.5 font-semibold text-teal-300">{selectedModel} Inverse-Vol Parity</span>
+              <span className="ml-1.5 font-semibold text-teal-700 dark:text-teal-300">{selectedModel} Inverse-Vol Parity</span>
             </div>
             <div>
               <span className="text-slate-400">Target Risk:</span>
-              <span className="ml-1.5 font-semibold text-amber-300">{formatPercentage(targetVolatility)}</span>
+              <span className="ml-1.5 font-semibold tabular-nums text-amber-700 dark:text-amber-300">{formatPercentage(targetVolatility)}</span>
             </div>
           </div>
 
@@ -2019,15 +2061,15 @@ export default function VolatilitySizingPage() {
             {positionData.map((position) => {
               const risk = getVolRiskLabel(position.volatility);
               return (
-                <div key={position.ticker} className="flex items-center justify-between p-2.5 rounded-lg bg-slate-800/40 border border-slate-700/40">
+                <div key={position.ticker} className="flex items-center justify-between p-2.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/40">
                   <div className="flex items-center space-x-2">
-                    <span className="text-sm font-semibold text-slate-200 w-28 truncate">{position.ticker}</span>
+                    <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 w-28 truncate">{position.ticker}</span>
                     <span className={`px-2 py-0.5 text-[10px] rounded-full border ${risk.color}`}>
                       {risk.label}
                     </span>
                   </div>
                   <div className="flex items-center space-x-3">
-                    <span className="font-mono text-xs text-amber-300 font-bold">
+                    <span className="font-mono tabular-nums text-xs text-amber-700 dark:text-amber-300 font-bold">
                       σ = {formatPercentage(position.volatility)}
                     </span>
                   </div>
@@ -2040,10 +2082,10 @@ export default function VolatilitySizingPage() {
 
       {/* Position-Level Sizing Analysis Table */}
       {positionData.length > 0 && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl shadow-sm overflow-hidden">
-          <div className="p-5 border-b border-slate-800 flex items-center justify-between flex-wrap gap-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm overflow-hidden">
+          <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3">
             <div>
-              <h3 className="text-lg font-bold text-white">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 Position-Level Sizing Analysis ({positionData.length})
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -2053,7 +2095,7 @@ export default function VolatilitySizingPage() {
             <div className="flex items-center space-x-3">
               <button
                 onClick={handleExportCSV}
-                className="flex items-center px-3 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors shadow-sm"
+                className="flex items-center px-3 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors shadow-sm"
               >
                 <Download className="w-3.5 h-3.5 mr-1.5 text-teal-400" />
                 Export CSV
@@ -2082,14 +2124,14 @@ export default function VolatilitySizingPage() {
           {executionBlockReason && (
             <div
               data-testid="execution-blocked"
-              className="px-5 py-3 bg-rose-950/20 border-b border-rose-900/40 text-xs text-rose-200 flex items-start space-x-2"
+              className="px-5 py-3 bg-rose-50 dark:bg-rose-950/20 border-b border-rose-200 dark:border-rose-900/40 text-xs text-rose-800 dark:text-rose-200 flex items-start space-x-2"
             >
               <Lock className="w-4 h-4 mt-0.5 shrink-0 text-rose-400" />
               <div>
                 <span className="font-bold">Rebalance blocked: </span>
                 {executionBlockReason}
                 {belowLotCount > 0 && (
-                  <span className="block mt-1 text-rose-300/80">
+                  <span className="block mt-1 text-rose-700 dark:text-rose-300/80">
                     {belowLotCount} leg{belowLotCount === 1 ? '' : 's'} carry a notional below the minimum
                     lot and cannot be expressed as an order.
                   </span>
@@ -2109,30 +2151,30 @@ export default function VolatilitySizingPage() {
       )}
 
       {/* Rebalancing Recommendations */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center space-x-2">
-            <h3 className="text-lg font-bold text-white">Rebalancing Recommendations</h3>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">Rebalancing Recommendations</h3>
             <HelpBtn onClick={() => setActiveExplainer('rebalancing_recommendations')} />
           </div>
           <Zap className="w-5 h-5 text-slate-400" />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-          <div className="p-4 rounded-xl bg-emerald-950/20 border border-emerald-800/40 text-center">
-            <p className="text-2xl font-bold text-emerald-400">{buyCount}</p>
-            <p className="text-xs text-emerald-300 font-semibold mt-1">Buy / Increase Positions</p>
+          <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 text-center">
+            <p className="text-2xl font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{buyCount}</p>
+            <p className="text-xs text-emerald-700 dark:text-emerald-300 font-semibold mt-1">Buy / Increase Positions</p>
           </div>
-          <div className="p-4 rounded-xl bg-rose-950/20 border border-rose-800/40 text-center">
-            <p className="text-2xl font-bold text-rose-400">{sellCount}</p>
-            <p className="text-xs text-rose-300 font-semibold mt-1">Sell / Trim Positions</p>
+          <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/40 text-center">
+            <p className="text-2xl font-bold tabular-nums text-rose-700 dark:text-rose-400">{sellCount}</p>
+            <p className="text-xs text-rose-700 dark:text-rose-300 font-semibold mt-1">Sell / Trim Positions</p>
           </div>
-          <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/60 text-center">
-            <p className="text-2xl font-bold text-slate-300">{holdCount}</p>
+          <div className="p-4 rounded-xl bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 text-center">
+            <p className="text-2xl font-bold tabular-nums text-slate-700 dark:text-slate-300">{holdCount}</p>
             <p className="text-xs text-slate-400 font-semibold mt-1">Hold / Unchanged Positions</p>
           </div>
-          <div className="p-4 rounded-xl bg-slate-800/40 border border-slate-700/60 text-center">
-            <p className="text-2xl font-bold text-slate-400">{noTargetCount}</p>
+          <div className="p-4 rounded-xl bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 text-center">
+            <p className="text-2xl font-bold tabular-nums text-slate-600 dark:text-slate-400">{noTargetCount}</p>
             <p className="text-xs text-slate-400 font-semibold mt-1">Dropped From Sizing (No Target)</p>
           </div>
         </div>
@@ -2142,13 +2184,13 @@ export default function VolatilitySizingPage() {
             const isBuy = (p.weight_change ?? 0) > 0;
             return (
               <div key={p.ticker} className={`flex items-center justify-between p-3 rounded-lg border text-xs ${
-                isBuy ? 'bg-emerald-950/20 border-emerald-800/30 text-emerald-200' : 'bg-rose-950/20 border-rose-800/30 text-rose-200'
+                isBuy ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/30 text-emerald-800 dark:text-emerald-200' : 'bg-rose-50 dark:bg-rose-950/20 border-rose-200 dark:border-rose-800/30 text-rose-800 dark:text-rose-200'
               }`}>
                 <div className="flex items-center space-x-2">
                   <span className={`w-2 h-2 rounded-full ${isBuy ? 'bg-emerald-400' : 'bg-rose-400'}`} />
                   <span className="font-semibold">{isBuy ? 'Increase' : 'Decrease'} {p.ticker}</span>
                 </div>
-                <span className="font-mono font-bold">
+                <span className="font-mono tabular-nums font-bold">
                   {(p.weight_change ?? 0) > 0 ? '+' : ''}{formatPercentage(p.weight_change)}
                 </span>
               </div>
@@ -2165,7 +2207,7 @@ export default function VolatilitySizingPage() {
             {positionData.filter(p => p.weight_change === null).map((p) => (
               <div
                 key={p.ticker}
-                className="flex items-center justify-between p-3 rounded-lg border border-slate-700/60 bg-slate-800/40 text-xs text-slate-300"
+                className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-700/60 bg-slate-100/70 dark:bg-slate-800/40 text-xs text-slate-700 dark:text-slate-300"
               >
                 <div className="flex items-center space-x-2">
                   <span className="w-2 h-2 rounded-full bg-slate-500" />
@@ -2179,26 +2221,26 @@ export default function VolatilitySizingPage() {
       </div>
 
       {/* Volatility Sizing Insights */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
-        <h3 className="text-lg font-bold text-white mb-4">Volatility Sizing Insights</h3>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
+        <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">Volatility Sizing Insights</h3>
         <div className="space-y-3">
           {totalWeightChange !== null && totalWeightChange > 0.10 && (
-            <div className="flex items-start space-x-3 p-3.5 bg-amber-950/20 border border-amber-800/40 rounded-xl">
-              <AlertTriangle className="w-5 h-5 text-amber-400 mt-0.5 shrink-0" />
+            <div className="flex items-start space-x-3 p-3.5 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 rounded-xl">
+              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
               <div>
-                <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider">Significant Rebalancing Opportunity</h4>
-                <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                <h4 className="text-xs font-bold text-amber-800 dark:text-amber-300 uppercase tracking-wider">Significant Rebalancing Opportunity</h4>
+                <p className="text-xs text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed">
                   Total weight adjustment of {turnoverLabel} will balance marginal risk contribution across all {universeCount || 'N/A'} holdings.
                 </p>
               </div>
             </div>
           )}
 
-          <div className="flex items-start space-x-3 p-3.5 bg-teal-950/20 border border-teal-800/40 rounded-xl">
-            <BarChart3 className="w-5 h-5 text-teal-400 mt-0.5 shrink-0" />
+          <div className="flex items-start space-x-3 p-3.5 bg-teal-50 dark:bg-teal-950/20 border border-teal-200 dark:border-teal-800/40 rounded-xl">
+            <BarChart3 className="w-5 h-5 text-teal-600 dark:text-teal-400 mt-0.5 shrink-0" />
             <div>
-              <h4 className="text-xs font-bold text-teal-300 uppercase tracking-wider">Active Methodology</h4>
-              <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+              <h4 className="text-xs font-bold text-teal-800 dark:text-teal-300 uppercase tracking-wider">Active Methodology</h4>
+              <p className="text-xs text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed">
                 {sizingData?.methodology || `${selectedModel} inverse-volatility risk parity with target volatility scaling to ${formatPercentage(targetVolatility)}.`}
               </p>
             </div>

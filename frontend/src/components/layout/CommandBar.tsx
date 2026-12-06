@@ -6,7 +6,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import * as nextNavigation from 'next/navigation';
 import {
   Terminal,
   Search,
@@ -74,6 +74,13 @@ const BUILTIN_PRESETS: readonly CommandPreset[] = [
     category: 'DERIVATIVES',
   },
   {
+    command: 'BTST',
+    label: 'Walk-Forward Strategy Backtest',
+    description: 'Out-of-sample PIT-masked rolling rebalances with transaction friction',
+    route: '/dashboard/backtest',
+    category: 'ANALYTICS',
+  },
+  {
     command: 'MACRO',
     label: 'India Macro, FX & G-Sec Rates',
     description: 'INR cross-rates, 10Y G-Sec yields, RBI repo & NSDL FPI flows',
@@ -116,6 +123,20 @@ const BUILTIN_PRESETS: readonly CommandPreset[] = [
     category: 'PORTFOLIO',
   },
   {
+    command: 'ACT',
+    label: 'Portfolio Action Center & Trade Evaluator',
+    description: 'What to buy, sell, tax-harvest, deploy fresh cash & 4-cap sizing',
+    route: '/dashboard/action-center',
+    category: 'PORTFOLIO',
+  },
+  {
+    command: 'MANAGE',
+    label: 'Portfolio Holdings & CSV Import',
+    description: 'Add, edit, or bulk-import broker holdings CSV',
+    route: '/portfolio/manage',
+    category: 'PORTFOLIO',
+  },
+  {
     command: 'LEDGER',
     label: 'Portfolio Ledger & FIFO Tax Lots',
     description: 'Transaction blotter, STCG/LTCG realized gains & XIRR',
@@ -127,6 +148,13 @@ const BUILTIN_PRESETS: readonly CommandPreset[] = [
     label: 'Risk Studio',
     description: 'Euler risk attribution, EVT tail risk, Copula & Vol Cones',
     route: '/dashboard/risk-studio',
+    category: 'ANALYTICS',
+  },
+  {
+    command: 'FORECAST',
+    label: 'Forecast Risk & GJR-GARCH VaR',
+    description: 'Asymmetric GJR-GARCH volatility & Student-t Expected Shortfall',
+    route: '/dashboard/forecast-risk',
     category: 'ANALYTICS',
   },
   {
@@ -176,12 +204,26 @@ const STANDALONE_ROUTES: Record<
   AUM: { route: '/dashboard/mutual-funds', label: 'AMFI Mutual Funds & AUM', category: 'FUNDS' },
   MF: { route: '/dashboard/mutual-funds', label: 'Mutual Funds Explorer', category: 'FUNDS' },
   PORT: { route: '/dashboard', label: 'Portfolio Summary', category: 'PORTFOLIO' },
+  ACT: { route: '/dashboard/action-center', label: 'Portfolio Action Center', category: 'PORTFOLIO' },
+  DECIDE: { route: '/dashboard/action-center', label: 'Portfolio Action Center', category: 'PORTFOLIO' },
   SUMMARY: { route: '/dashboard', label: 'Portfolio Summary', category: 'PORTFOLIO' },
+  MANAGE: { route: '/portfolio/manage', label: 'Portfolio Holdings & CSV Import', category: 'PORTFOLIO' },
   LEDGER: { route: '/dashboard/ledger', label: 'Portfolio Ledger & Tax Lots', category: 'PORTFOLIO' },
   TAX: { route: '/dashboard/portfolio?action=tax', label: 'Indian Tax Report (STCG/LTCG)', category: 'PORTFOLIO' },
   CORP: { route: '/dashboard/portfolio?action=corp-action', label: 'Corporate Actions (Split/Bonus/Demerger)', category: 'PORTFOLIO' },
   IMPORT: { route: '/dashboard/portfolio?action=import', label: 'Import Broker Tradebook CSV', category: 'PORTFOLIO' },
+  AI: { route: '/dashboard/ai-context', label: 'AI Context Export', category: 'PORTFOLIO' },
   RISK: { route: '/dashboard/risk-studio', label: 'Risk Studio', category: 'ANALYTICS' },
+  REALIZED: { route: '/dashboard/realized-risk', label: 'Realized Risk & Drawdowns', category: 'ANALYTICS' },
+  FORECAST: { route: '/dashboard/forecast-risk', label: 'Forecast Risk (GJR-GARCH)', category: 'ANALYTICS' },
+  GARCH: { route: '/dashboard/forecast-risk', label: 'Forecast Risk (GJR-GARCH)', category: 'ANALYTICS' },
+  FACTOR: { route: '/dashboard/factor-exposure', label: 'Multi-Factor Exposure', category: 'ANALYTICS' },
+  CONC: { route: '/dashboard/concentration', label: 'Concentration & HHI', category: 'ANALYTICS' },
+  LIQ: { route: '/dashboard/liquidity', label: 'Liquidity & ADV Limits', category: 'ANALYTICS' },
+  VOLSIZE: { route: '/dashboard/volatility-sizing', label: 'Volatility Position Sizing', category: 'ANALYTICS' },
+  ATTRIB: { route: '/dashboard/risk-contribution', label: 'Euler Risk Contribution', category: 'ANALYTICS' },
+  BTST: { route: '/dashboard/backtest', label: 'Walk-Forward Strategy Backtest', category: 'ANALYTICS' },
+  BACKTEST: { route: '/dashboard/backtest', label: 'Walk-Forward Strategy Backtest', category: 'ANALYTICS' },
   SCREENER: { route: '/dashboard/screener-studio', label: 'Screener Studio', category: 'ANALYTICS' },
   EQS: { route: '/dashboard/screener-studio', label: 'Equity Screener Studio', category: 'ANALYTICS' },
   OMON: { route: '/dashboard/derivatives', label: 'Derivatives & Option Monitor', category: 'DERIVATIVES' },
@@ -296,6 +338,16 @@ export function parseBloombergCommand(rawInput: string): ParsedCommand | null {
     };
   }
 
+  if (fn === 'ACT' || fn === 'DECIDE') {
+    return {
+      raw: trimmed,
+      normalized: `${ticker} ${fn}`,
+      route: `/dashboard/action-center?ticker=${encodedTicker}&side=BUY`,
+      label: `${ticker} — Evaluate Trade & Position Size`,
+      category: 'PORTFOLIO',
+    };
+  }
+
   return null;
 }
 
@@ -349,17 +401,26 @@ interface PaletteItem {
 }
 
 const CATEGORY_BADGE_STYLES: Record<ParsedCommand['category'], string> = {
-  EQUITY: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
-  DERIVATIVES: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-  MACRO: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-  FUNDS: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
-  PORTFOLIO: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
-  ANALYTICS: 'bg-purple-500/15 text-purple-300 border-purple-500/30',
-  NEWS: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  EQUITY: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-500/30',
+  DERIVATIVES: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+  MACRO: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+  FUNDS: 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-500/15 dark:text-cyan-300 dark:border-cyan-500/30',
+  PORTFOLIO: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30',
+  ANALYTICS: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-500/15 dark:text-purple-300 dark:border-purple-500/30',
+  NEWS: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
 };
 
+function useOptionalRouter() {
+  try {
+    const fn = nextNavigation.useRouter;
+    return typeof fn === 'function' ? fn() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function CommandBar() {
-  const router = useRouter();
+  const router = useOptionalRouter();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -511,7 +572,11 @@ export function CommandBar() {
       setHistory(updated);
       saveHistory(updated);
       closePalette();
-      router.push(item.route);
+      if (router) {
+        router.push(item.route);
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(item.route);
+      }
     },
     [history, closePalette, router]
   );
@@ -557,19 +622,19 @@ export function CommandBar() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center bg-slate-950/75 backdrop-blur-sm pt-[10vh] px-4"
+      className="fixed inset-0 z-[100] flex items-start justify-center bg-slate-950/50 dark:bg-slate-950/75 backdrop-blur-sm pt-[10vh] px-4"
       role="dialog"
       aria-modal="true"
       aria-label="FinEngine Terminal Command Bar"
       onClick={closePalette}
     >
       <div
-        className="w-full max-w-2xl bg-slate-950 border border-slate-700/90 rounded-xl shadow-2xl shadow-black/70 overflow-hidden text-slate-100"
+        className="w-full max-w-2xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700/90 rounded-xl shadow-2xl shadow-slate-900/20 dark:shadow-black/70 overflow-hidden text-slate-900 dark:text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Terminal Input Bar */}
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-800 bg-slate-900/90">
-          <div className="flex items-center justify-center w-7 h-7 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-400 shrink-0">
+        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/90">
+          <div className="flex items-center justify-center w-7 h-7 rounded-md bg-amber-100 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-400 shrink-0">
             <Terminal className="w-4 h-4" />
           </div>
           <input
@@ -578,8 +643,9 @@ export function CommandBar() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Type ticker or function: RELIANCE FA, NIFTY OMON, MACRO, LEDGER..."
-            className="flex-1 bg-transparent text-sm font-mono text-amber-100 placeholder:text-slate-500 focus:outline-none uppercase tracking-wide"
+            placeholder="Type ticker or function: RELIANCE FA, NIFTY OMON, BTST, MACRO, LEDGER..."
+            aria-label="Terminal command input"
+            className="flex-1 bg-transparent text-sm font-mono text-slate-900 dark:text-amber-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none uppercase tracking-wide"
             autoComplete="off"
             spellCheck={false}
             data-testid="command-bar-input"
@@ -588,7 +654,7 @@ export function CommandBar() {
             <button
               type="button"
               onClick={() => setQuery('')}
-              className="p-1 text-slate-400 hover:text-slate-200 transition-colors"
+              className="p-1 text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 transition-colors"
               aria-label="Clear command input"
             >
               <X className="w-4 h-4" />
@@ -609,32 +675,35 @@ export function CommandBar() {
         </div>
 
         {/* Quick Syntax Legend */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-slate-900/50 border-b border-slate-800/80 text-[11px] font-mono text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-slate-50/80 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800/80 text-[11px] font-mono text-slate-600 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span>
-              <strong className="text-amber-400">FA</strong> Financials
+              <strong className="text-amber-700 dark:text-amber-400">FA</strong> Financials
             </span>
             <span>
-              <strong className="text-amber-400">GP</strong> Research
+              <strong className="text-amber-700 dark:text-amber-400">GP</strong> Research
             </span>
             <span>
-              <strong className="text-amber-400">OWN</strong> Shareholding
+              <strong className="text-amber-700 dark:text-amber-400">OWN</strong> Shareholding
             </span>
             <span>
-              <strong className="text-amber-400">OMON</strong> Options
+              <strong className="text-amber-700 dark:text-amber-400">OMON</strong> Options
             </span>
             <span>
-              <strong className="text-amber-400">NEWS</strong> /{' '}
-              <strong className="text-amber-400">MACRO</strong> /{' '}
-              <strong className="text-amber-400">AUM</strong> /{' '}
-              <strong className="text-amber-400">LEDGER</strong>
+              <strong className="text-amber-700 dark:text-amber-400">BTST</strong> Backtest
+            </span>
+            <span>
+              <strong className="text-amber-700 dark:text-amber-400">NEWS</strong> /{' '}
+              <strong className="text-amber-700 dark:text-amber-400">MACRO</strong> /{' '}
+              <strong className="text-amber-700 dark:text-amber-400">AUM</strong> /{' '}
+              <strong className="text-amber-700 dark:text-amber-400">LEDGER</strong>
             </span>
           </div>
           {history.length > 0 && (
             <button
               type="button"
               onClick={handleClearHistory}
-              className="inline-flex items-center gap-1 text-slate-500 hover:text-rose-400 transition-colors"
+              className="inline-flex items-center gap-1 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
             >
               <Trash2 className="w-3 h-3" />
               <span>Clear History</span>
@@ -645,15 +714,16 @@ export function CommandBar() {
         {/* Results List */}
         <div
           ref={listRef}
-          className="max-h-80 overflow-y-auto divide-y divide-slate-800/60"
+          className="max-h-80 overflow-y-auto divide-y divide-slate-200/80 dark:divide-slate-800/60"
           role="listbox"
         >
           {items.length === 0 ? (
-            <div className="px-4 py-8 text-center text-xs text-slate-400 font-mono">
-              <Search className="w-5 h-5 mx-auto mb-2 text-slate-600" />
-              No matching terminal command. Try <span className="text-amber-300">RELIANCE FA</span>,{' '}
-              <span className="text-amber-300">NIFTY OMON</span>, or{' '}
-              <span className="text-amber-300">MACRO</span>.
+            <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">
+              <Search className="w-5 h-5 mx-auto mb-2 text-slate-400 dark:text-slate-600" />
+              No matching terminal command. Try <span className="text-amber-700 dark:text-amber-300">RELIANCE FA</span>,{' '}
+              <span className="text-amber-700 dark:text-amber-300">NIFTY OMON</span>,{' '}
+              <span className="text-amber-700 dark:text-amber-300">BTST</span>, or{' '}
+              <span className="text-amber-700 dark:text-amber-300">MACRO</span>.
             </div>
           ) : (
             items.map((item, idx) => {
@@ -669,30 +739,30 @@ export function CommandBar() {
                   onClick={() => executeItem(item)}
                   className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
                     isSelected
-                      ? 'bg-slate-800/90 text-white'
-                      : 'bg-transparent text-slate-300 hover:bg-slate-900/80'
+                      ? 'bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white'
+                      : 'bg-transparent text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900/80'
                   }`}
                 >
                   <div className="min-w-0 flex items-center gap-3">
                     <div className="flex items-center gap-1.5 shrink-0">
                       {item.isRecent ? (
-                        <Clock className="w-3.5 h-3.5 text-slate-500" />
+                        <Clock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                       ) : (
                         <ArrowUpRight
                           className={`w-3.5 h-3.5 ${
-                            isSelected ? 'text-amber-400' : 'text-slate-500'
+                            isSelected ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 dark:text-slate-500'
                           }`}
                         />
                       )}
-                      <span className="font-mono text-xs font-bold text-amber-300 bg-slate-900 border border-slate-700 px-2 py-0.5 rounded">
+                      <span className="font-mono text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-slate-900 border border-amber-200 dark:border-slate-700 px-2 py-0.5 rounded">
                         {item.command}
                       </span>
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-100 truncate">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                         {item.label}
                       </div>
-                      <div className="text-[11px] text-slate-400 truncate">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {item.description}
                       </div>
                     </div>
@@ -711,7 +781,7 @@ export function CommandBar() {
         </div>
 
         {/* Footer Hints */}
-        <div className="px-4 py-2 bg-slate-900/90 border-t border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-500">
+        <div className="px-4 py-2 bg-slate-50 dark:bg-slate-900/90 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-500">
           <div className="flex items-center gap-3">
             <span>↑↓ Navigate</span>
             <span>↵ Execute &lt;GO&gt;</span>

@@ -21,8 +21,9 @@ No new dependencies: numpy / scipy / arch only. Seeded for determinism in tests.
 
 from __future__ import annotations
 
+import math
 from datetime import date, datetime
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Literal, Optional
 
 import numpy as np
 import pandas as pd
@@ -556,6 +557,23 @@ def simulate_goal(
     }
 
 
+def _project_nearest_psd(cov_matrix: list[list[float]]) -> list[list[float]]:
+    """Project a symmetric matrix to the nearest positive semi-definite matrix."""
+    arr = np.asarray(cov_matrix, dtype=float)
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[0] != arr.shape[1]:
+        return cov_matrix
+    if not np.all(np.isfinite(arr)):
+        return cov_matrix
+    sym = 0.5 * (arr + arr.T)
+    eigvals, eigvecs = np.linalg.eigh(sym)
+    if float(np.min(eigvals)) >= 1e-12:
+        return sym.tolist()
+    clipped = np.maximum(eigvals, 1e-10)
+    proj = (eigvecs * clipped) @ eigvecs.T
+    proj = 0.5 * (proj + proj.T)
+    return proj.tolist()
+
+
 def simulate_correlated_portfolio_stress(
     weights: list[float],
     mean_returns: list[float],
@@ -567,10 +585,12 @@ def simulate_correlated_portfolio_stress(
     """Rust rayon-parallel Cholesky-correlated multi-asset GBM stress distribution."""
     from app.services import rust_accel
 
+    cov_psd = _project_nearest_psd(cov_matrix)
+
     p5, p25, p50, p75, p95, es95 = rust_accel.monte_carlo_stress_paths(
         weights,
         mean_returns,
-        cov_matrix,
+        cov_psd,
         int(n_paths),
         int(horizon_days),
         int(seed),
@@ -582,4 +602,343 @@ def simulate_correlated_portfolio_stress(
         "p75": float(p75),
         "p95": float(p95),
         "expected_shortfall_95": float(es95),
+    }
+
+
+def _resolve_macro_assumptions(
+    inflation_pct: float | None,
+    lake: Any,
+    warnings: list[str],
+) -> tuple[float, str, float | None, str]:
+    """Resolve India CPI inflation and 10Y G-Sec yield from bfinance LakeClient."""
+    lake_client = lake
+    if lake_client is None:
+        try:
+            from bfinance.lake import LakeClient
+
+            lake_client = LakeClient()
+        except Exception:
+            lake_client = None
+
+    # 1. CPI inflation
+    if inflation_pct is not None:
+        resolved_inflation = float(inflation_pct)
+        inflation_source = "user_override"
+    else:
+        resolved_inflation = 6.0
+        inflation_source = "default_6pct_fallback"
+        found_cpi = False
+        if lake_client is not None:
+            try:
+                cpi_df = lake_client.cpi_inflation()
+                if (
+                    isinstance(cpi_df, pd.DataFrame)
+                    and not cpi_df.empty
+                    and "yoy_inflation_pct" in cpi_df.columns
+                ):
+                    vals = pd.to_numeric(cpi_df["yoy_inflation_pct"], errors="coerce")
+                    vals = vals[np.isfinite(vals)]
+                    if not vals.empty:
+                        resolved_inflation = float(vals.iloc[-1])
+                        inflation_source = "mospi_cpi_lake"
+                        found_cpi = True
+            except Exception:
+                found_cpi = False
+        if not found_cpi:
+            warnings.append(
+                "MoSPI CPI inflation data unavailable in lake; defaulted to 6.0%."
+            )
+
+    # 2. 10Y G-Sec yield (FBIL sovereign yield curve)
+    risk_free_rate_pct: float | None = None
+    risk_free_source = "unavailable"
+    if lake_client is not None:
+        try:
+            yc_df = lake_client.sovereign_yield_curve()
+            if isinstance(yc_df, pd.DataFrame) and not yc_df.empty:
+                sub = yc_df
+                if "tenor" in sub.columns:
+                    mask_10y = (
+                        sub["tenor"].astype(str).str.strip().str.upper() == "10Y"
+                    )
+                    sub = sub.loc[mask_10y]
+                elif "tenor_years" in sub.columns:
+                    ty = pd.to_numeric(sub["tenor_years"], errors="coerce")
+                    sub = sub.loc[np.isclose(ty, 10.0, atol=1e-6)]
+                if not sub.empty:
+                    if "date" in sub.columns:
+                        sub = sub.assign(
+                            _sort_dt=pd.to_datetime(sub["date"], errors="coerce")
+                        ).sort_values("_sort_dt", kind="stable")
+                    yield_col = (
+                        "yield_pct"
+                        if "yield_pct" in sub.columns
+                        else ("yield" if "yield" in sub.columns else None)
+                    )
+                    if yield_col is not None:
+                        y_vals = pd.to_numeric(sub[yield_col], errors="coerce")
+                        y_vals = y_vals[np.isfinite(y_vals)]
+                        if not y_vals.empty:
+                            risk_free_rate_pct = round(float(y_vals.iloc[-1]), 4)
+                            risk_free_source = "fbil_yield_curve_lake"
+        except Exception:
+            risk_free_rate_pct = None
+            risk_free_source = "unavailable"
+
+    return resolved_inflation, inflation_source, risk_free_rate_pct, risk_free_source
+
+
+def simulate_real_post_tax_goal(
+    initial_corpus_inr: float = 0.0,
+    monthly_sip_inr: float = 25000.0,
+    annual_step_up_pct: float = 0.0,
+    horizon_years: int = 15,
+    target_goal_today_inr: float = 10_000_000.0,
+    expected_annual_return_pct: float = 12.0,
+    annual_volatility_pct: float = 15.0,
+    inflation_pct: float | None = None,
+    apply_indian_ltcg_tax: bool = True,
+    ltcg_rate_pct: float = 12.5,
+    ltcg_annual_exemption_inr: float = 125_000.0,
+    n_simulations: int = 2000,
+    seed: int | None = None,
+    lake: Any = None,
+    innovation_dist: Literal["normal", "student_t"] = "normal",
+) -> Dict[str, Any]:
+    """Inflation-adjusted, post-Indian-LTCG Monte Carlo goal-planning simulator.
+
+    Models monthly Geometric Brownian Motion with annual step-up SIP
+    contributions, post-Budget 2024 Indian equity LTCG taxation (default 12.5%
+    above Rs 1.25L annual exemption), real purchasing-power deflation using
+    MoSPI CPI from bfinance LakeClient (or user override), and binary-search
+    sizing for the starting monthly SIP needed to reach 80% success probability.
+    """
+    try:
+        initial_corpus = float(initial_corpus_inr)
+        monthly_sip = float(monthly_sip_inr)
+        step_up_pct = float(annual_step_up_pct)
+        horizon = int(horizon_years)
+        target_today = float(target_goal_today_inr)
+        exp_return_pct = float(expected_annual_return_pct)
+        ann_vol_pct = float(annual_volatility_pct)
+        ltcg_rate = float(ltcg_rate_pct)
+        ltcg_exemption = float(ltcg_annual_exemption_inr)
+        requested_sims = int(n_simulations)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("goal planner inputs must be finite numbers") from exc
+
+    if isinstance(horizon_years, bool) or horizon < 1 or horizon > 50:
+        raise ValueError("horizon_years must be an integer between 1 and 50")
+    if not np.isfinite(initial_corpus) or initial_corpus < 0.0:
+        raise ValueError("initial_corpus_inr must be non-negative")
+    if not np.isfinite(monthly_sip) or monthly_sip < 0.0:
+        raise ValueError("monthly_sip_inr must be non-negative")
+    if not np.isfinite(step_up_pct) or step_up_pct < 0.0:
+        raise ValueError("annual_step_up_pct must be non-negative")
+    if not np.isfinite(target_today) or target_today <= 0.0:
+        raise ValueError("target_goal_today_inr must be positive")
+    if not np.isfinite(exp_return_pct) or exp_return_pct <= -100.0:
+        raise ValueError("expected_annual_return_pct must be finite and greater than -100.0")
+    if innovation_dist not in ("normal", "student_t"):
+        raise ValueError("innovation_dist must be 'normal' or 'student_t'")
+    if not np.isfinite(ann_vol_pct) or ann_vol_pct < 0.0:
+        raise ValueError("annual_volatility_pct must be non-negative")
+    if not np.isfinite(ltcg_rate) or ltcg_rate < 0.0 or ltcg_rate > 100.0:
+        raise ValueError("ltcg_rate_pct must be between 0 and 100")
+    if not np.isfinite(ltcg_exemption) or ltcg_exemption < 0.0:
+        raise ValueError("ltcg_annual_exemption_inr must be non-negative")
+    if requested_sims < 1:
+        raise ValueError("n_simulations must be positive")
+    if inflation_pct is not None and not np.isfinite(float(inflation_pct)):
+        raise ValueError("inflation_pct must be finite")
+
+    n_sims = min(requested_sims, 10_000)
+    warnings: list[str] = []
+    (
+        resolved_inflation_pct,
+        inflation_source,
+        risk_free_rate_pct,
+        risk_free_source,
+    ) = _resolve_macro_assumptions(inflation_pct, lake, warnings)
+
+    total_months = horizon * 12
+    dt = 1.0 / 12.0
+    # Convert effective annual expected return to continuous GBM drift: E[S_T/S_0] = exp(mu*T) = (1 + r)^T
+    mu = math.log1p(exp_return_pct / 100.0)
+    sigma = ann_vol_pct / 100.0
+    inflation_rate = resolved_inflation_pct / 100.0
+    ltcg_tax_frac = ltcg_rate / 100.0
+    stcg_tax_frac = 0.20  # Sec 111A post-Budget 2024 Indian equity STCG rate
+
+    rng = np.random.default_rng(seed)
+    if innovation_dist == "student_t":
+        df = 5.0
+        # Standardize Student-t(df=5) draws to unit variance
+        z = rng.standard_t(df, size=(n_sims, total_months)) * math.sqrt((df - 2.0) / df)
+    else:
+        z = rng.standard_normal((n_sims, total_months))
+    monthly_factors = np.exp((mu - 0.5 * sigma * sigma) * dt + sigma * np.sqrt(dt) * z)
+
+    # Step-up multiplier g_m for each month m = 0..total_months-1
+    month_indices = np.arange(total_months, dtype=np.int64)
+    year_indices = month_indices // 12
+    step_multipliers = (1.0 + step_up_pct / 100.0) ** year_indices
+
+    def _apply_post_tax(
+        ltcg_nominal: np.ndarray,
+        ltcg_invested: float,
+        stcg_nominal: np.ndarray,
+        stcg_invested: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        total_nominal = ltcg_nominal + stcg_nominal
+        if not apply_indian_ltcg_tax:
+            return total_nominal, np.zeros_like(total_nominal)
+        stcg_gain = stcg_nominal - stcg_invested
+        ltcg_gain = ltcg_nominal - ltcg_invested
+        # Sec 70(2) IT Act: STCL offsets LTCG before applying LTCG exemption and tax rate
+        stcl_offset = np.minimum(np.maximum(0.0, ltcg_gain), np.maximum(0.0, -stcg_gain))
+        ltcg_after_setoff = ltcg_gain - stcl_offset
+        taxable_stcg = np.maximum(0.0, stcg_gain)
+        taxable_ltcg = np.maximum(0.0, ltcg_after_setoff - ltcg_exemption)
+        tax = taxable_stcg * stcg_tax_frac + taxable_ltcg * ltcg_tax_frac
+        return total_nominal - tax, tax
+
+    # Track linear components separately for LTCG (>12 months) and STCG (<=12 months)
+    # tranches so both yearly checkpoints and 80%-SIP binary search are exact.
+    corpus_factor = np.ones(n_sims, dtype=np.float64)
+    ltcg_unit_sip_wealth = np.zeros(n_sims, dtype=np.float64)
+    ltcg_unit_sip_invested = 0.0
+    stcg_unit_sip_wealth = np.zeros(n_sims, dtype=np.float64)
+    stcg_unit_sip_invested = 0.0
+
+    yearly_fan_chart: list[Dict[str, Any]] = []
+    terminal_nominal_post_tax = np.zeros(n_sims, dtype=np.float64)
+    terminal_real_post_tax = np.zeros(n_sims, dtype=np.float64)
+    terminal_tax = np.zeros(n_sims, dtype=np.float64)
+    total_invested_inr = initial_corpus
+
+    for m in range(total_months):
+        if m > 0 and m % 12 == 0:
+            # Contributions from the prior year will be held >12 months by the next yearly checkpoint
+            ltcg_unit_sip_wealth = ltcg_unit_sip_wealth + stcg_unit_sip_wealth
+            ltcg_unit_sip_invested += stcg_unit_sip_invested
+            stcg_unit_sip_wealth = np.zeros(n_sims, dtype=np.float64)
+            stcg_unit_sip_invested = 0.0
+
+        factor_m = monthly_factors[:, m]
+        g_m = float(step_multipliers[m])
+        corpus_factor = corpus_factor * factor_m
+        ltcg_unit_sip_wealth = ltcg_unit_sip_wealth * factor_m
+        stcg_unit_sip_wealth = (stcg_unit_sip_wealth + g_m) * factor_m
+        stcg_unit_sip_invested += g_m
+
+        if (m + 1) % 12 == 0:
+            year_num = (m + 1) // 12
+            if year_num == 1:
+                # At end of Year 1, initial corpus & all 12 SIP installments are held <= 12 months (STCG)
+                ltcg_nom_y = np.zeros(n_sims, dtype=np.float64)
+                ltcg_inv_y = 0.0
+                stcg_nom_y = initial_corpus * corpus_factor + monthly_sip * stcg_unit_sip_wealth
+                stcg_inv_y = initial_corpus + monthly_sip * stcg_unit_sip_invested
+            else:
+                ltcg_nom_y = initial_corpus * corpus_factor + monthly_sip * ltcg_unit_sip_wealth
+                ltcg_inv_y = initial_corpus + monthly_sip * ltcg_unit_sip_invested
+                stcg_nom_y = monthly_sip * stcg_unit_sip_wealth
+                stcg_inv_y = monthly_sip * stcg_unit_sip_invested
+
+            invested_y = ltcg_inv_y + stcg_inv_y
+            nominal_post_tax_y, tax_y = _apply_post_tax(ltcg_nom_y, ltcg_inv_y, stcg_nom_y, stcg_inv_y)
+            deflator_y = (1.0 + inflation_rate) ** year_num
+            real_post_tax_y = nominal_post_tax_y / deflator_y
+
+            rp10, rp50, rp90 = np.percentile(real_post_tax_y, [10, 50, 90])
+            np50 = float(np.percentile(nominal_post_tax_y, 50))
+            yearly_fan_chart.append(
+                {
+                    "year": int(year_num),
+                    "invested_inr": round(float(invested_y), 2),
+                    "real_p10": round(float(rp10), 2),
+                    "real_p50": round(float(rp50), 2),
+                    "real_p90": round(float(rp90), 2),
+                    "nominal_p50": round(np50, 2),
+                }
+            )
+            if year_num == horizon:
+                total_invested_inr = invested_y
+                terminal_nominal_post_tax = nominal_post_tax_y
+                terminal_real_post_tax = real_post_tax_y
+                terminal_tax = tax_y
+
+    terminal_deflator = (1.0 + inflation_rate) ** horizon
+    inflation_adjusted_target_inr = target_today * terminal_deflator
+    probability_of_success_pct = float(
+        np.mean(terminal_real_post_tax >= target_today) * 100.0
+    )
+
+    real_pcts = np.percentile(terminal_real_post_tax, [10, 25, 50, 75, 90])
+    nom_pcts = np.percentile(terminal_nominal_post_tax, [10, 25, 50, 75, 90])
+    estimated_median_ltcg_tax_inr = float(np.median(terminal_tax))
+
+    # Binary search for starting monthly SIP achieving >= 80% success probability
+    def _success_prob_for_sip(candidate_sip: float) -> float:
+        if horizon == 1:
+            ltcg_nom = np.zeros(n_sims, dtype=np.float64)
+            ltcg_inv = 0.0
+            stcg_nom = initial_corpus * corpus_factor + candidate_sip * stcg_unit_sip_wealth
+            stcg_inv = initial_corpus + candidate_sip * stcg_unit_sip_invested
+        else:
+            ltcg_nom = initial_corpus * corpus_factor + candidate_sip * ltcg_unit_sip_wealth
+            ltcg_inv = initial_corpus + candidate_sip * ltcg_unit_sip_invested
+            stcg_nom = candidate_sip * stcg_unit_sip_wealth
+            stcg_inv = candidate_sip * stcg_unit_sip_invested
+        nom_post, _ = _apply_post_tax(ltcg_nom, ltcg_inv, stcg_nom, stcg_inv)
+        real_post = nom_post / terminal_deflator
+        return float(np.mean(real_post >= target_today) * 100.0)
+
+    if _success_prob_for_sip(0.0) >= 80.0:
+        required_monthly_sip = 0.0
+    else:
+        lo = 0.0
+        hi = max(monthly_sip, 1000.0, target_today / max(total_months, 1))
+        while _success_prob_for_sip(hi) < 80.0 and hi < 1e15:
+            hi *= 2.0
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if _success_prob_for_sip(mid) >= 80.0:
+                hi = mid
+            else:
+                lo = mid
+        required_monthly_sip = round(float(hi), 2)
+        if _success_prob_for_sip(required_monthly_sip) < 80.0:
+            required_monthly_sip = round(required_monthly_sip + 0.01, 2)
+
+    return {
+        "horizon_years": horizon,
+        "innovation_dist": innovation_dist,
+        "inflation_pct": round(float(resolved_inflation_pct), 4),
+        "inflation_source": inflation_source,
+        "risk_free_rate_pct": risk_free_rate_pct,
+        "risk_free_source": risk_free_source,
+        "total_invested_inr": round(float(total_invested_inr), 2),
+        "target_goal_today_inr": round(float(target_today), 2),
+        "inflation_adjusted_target_inr": round(float(inflation_adjusted_target_inr), 2),
+        "probability_of_success_pct": round(probability_of_success_pct, 2),
+        "real_post_tax_percentiles": {
+            "p10": round(float(real_pcts[0]), 2),
+            "p25": round(float(real_pcts[1]), 2),
+            "p50": round(float(real_pcts[2]), 2),
+            "p75": round(float(real_pcts[3]), 2),
+            "p90": round(float(real_pcts[4]), 2),
+        },
+        "nominal_post_tax_percentiles": {
+            "p10": round(float(nom_pcts[0]), 2),
+            "p25": round(float(nom_pcts[1]), 2),
+            "p50": round(float(nom_pcts[2]), 2),
+            "p75": round(float(nom_pcts[3]), 2),
+            "p90": round(float(nom_pcts[4]), 2),
+        },
+        "estimated_median_ltcg_tax_inr": round(estimated_median_ltcg_tax_inr, 2),
+        "yearly_fan_chart": yearly_fan_chart,
+        "required_monthly_sip_for_80pct_inr": required_monthly_sip,
+        "warnings": warnings,
     }

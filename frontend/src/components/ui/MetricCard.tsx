@@ -4,6 +4,7 @@
 
 import React from 'react';
 import { LucideIcon } from 'lucide-react';
+import { MetricHelp } from './MetricHelp';
 
 export interface MetricCardProps {
   title: string;
@@ -15,6 +16,8 @@ export interface MetricCardProps {
   className?: string;
   prefix?: string;
   suffix?: string;
+  helpKey?: string;
+  helpReading?: string;
 }
 
 export const MetricCard: React.FC<MetricCardProps> = ({
@@ -26,6 +29,8 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   className = '',
   prefix,
   suffix = '',
+  helpKey,
+  helpReading,
 }) => {
   const formatValue = (val: number | string): string => {
     if (typeof val === 'number') {
@@ -112,7 +117,10 @@ export const MetricCard: React.FC<MetricCardProps> = ({
       className={`bg-white dark:bg-gray-800 rounded-lg shadow-md p-6 border border-gray-200 dark:border-gray-700 ${className}`}
     >
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-sm font-medium text-gray-600 dark:text-gray-400">{title}</h3>
+        <span className="inline-flex items-center gap-1.5">
+          <h3 className="text-sm font-medium text-gray-600 dark:text-gray-400">{title}</h3>
+          {helpKey && <MetricHelp metricKey={helpKey} reading={helpReading} />}
+        </span>
         {Icon && (
           <Icon className="h-5 w-5 text-gray-500 dark:text-gray-400" />
         )}

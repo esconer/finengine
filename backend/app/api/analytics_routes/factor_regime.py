@@ -477,11 +477,28 @@ async def run_monte_carlo(
             raise HTTPException(status_code=404, detail="No portfolio positions found") from exc
 
         position_rows = await db.execute(select(PortfolioPosition))
-        active_currencies = {
-            _core._analytics_position_currency(position)
-            for position in position_rows.scalars().all()
-            if _core._position_has_positive_value(position)
-        }
+        all_positions = position_rows.scalars().all()
+        if requested_csv:
+            pos_by_ticker = {
+                str(getattr(position, "ticker", "") or "").strip().upper(): position
+                for position in all_positions
+            }
+            active_currencies = set()
+            for ticker in ticker_list:
+                norm_ticker = str(ticker).strip().upper()
+                matched_pos = pos_by_ticker.get(norm_ticker)
+                if matched_pos is not None:
+                    active_currencies.add(_core._analytics_position_currency(matched_pos))
+                else:
+                    active_currencies.add(
+                        "INR" if norm_ticker.endswith((".NS", ".BO")) else "USD"
+                    )
+        else:
+            active_currencies = {
+                _core._analytics_position_currency(position)
+                for position in all_positions
+                if _core._position_has_positive_value(position)
+            }
         if len(active_currencies) > 1:
             raise HTTPException(
                 status_code=422,
@@ -863,4 +880,78 @@ async def screen_pairs_fast(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception:
         _core.logger.error("Fast pair screen request failed")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+class GoalPlannerRequest(BaseModel):
+    """Request payload for real (inflation-adjusted), post-LTCG goal planning simulation."""
+
+    initial_corpus_inr: float = Field(default=0.0, ge=0.0)
+    monthly_sip_inr: float = Field(default=25000.0, ge=0.0)
+    annual_step_up_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    horizon_years: int = Field(default=15, ge=1, le=50)
+    target_goal_today_inr: float = Field(default=10_000_000.0, gt=0.0)
+    expected_annual_return_pct: float = Field(default=12.0, ge=-50.0, le=100.0)
+    annual_volatility_pct: float = Field(default=15.0, ge=0.0, le=200.0)
+    inflation_pct: Optional[float] = Field(default=None, ge=-20.0, le=100.0)
+    apply_indian_ltcg_tax: bool = Field(default=True)
+    ltcg_rate_pct: float = Field(default=12.5, ge=0.0, le=100.0)
+    ltcg_annual_exemption_inr: float = Field(default=125_000.0, ge=0.0)
+    n_simulations: int = Field(default=2000, ge=1, le=10000)
+    seed: Optional[int] = Field(default=None)
+
+    @model_validator(mode="after")
+    def validate_finite_inputs(self) -> "GoalPlannerRequest":
+        numeric_fields = (
+            "initial_corpus_inr",
+            "monthly_sip_inr",
+            "annual_step_up_pct",
+            "target_goal_today_inr",
+            "expected_annual_return_pct",
+            "annual_volatility_pct",
+            "ltcg_rate_pct",
+            "ltcg_annual_exemption_inr",
+        )
+        for field_name in numeric_fields:
+            val = getattr(self, field_name)
+            if isinstance(val, bool) or not math.isfinite(float(val)):
+                raise ValueError(f"{field_name} must be a finite number")
+        if self.inflation_pct is not None and (
+            isinstance(self.inflation_pct, bool)
+            or not math.isfinite(float(self.inflation_pct))
+        ):
+            raise ValueError("inflation_pct must be a finite number")
+        return self
+
+
+@router.post("/goal-planner")
+async def run_goal_planner(
+    body: GoalPlannerRequest = Body(...),
+) -> Dict[str, Any]:
+    """Run an inflation-adjusted, post-LTCG Indian Monte Carlo goal-planning simulation."""
+    try:
+        from app.services import monte_carlo_service
+
+        return await _core._run_cpu(
+            monte_carlo_service.simulate_real_post_tax_goal,
+            initial_corpus_inr=body.initial_corpus_inr,
+            monthly_sip_inr=body.monthly_sip_inr,
+            annual_step_up_pct=body.annual_step_up_pct,
+            horizon_years=body.horizon_years,
+            target_goal_today_inr=body.target_goal_today_inr,
+            expected_annual_return_pct=body.expected_annual_return_pct,
+            annual_volatility_pct=body.annual_volatility_pct,
+            inflation_pct=body.inflation_pct,
+            apply_indian_ltcg_tax=body.apply_indian_ltcg_tax,
+            ltcg_rate_pct=body.ltcg_rate_pct,
+            ltcg_annual_exemption_inr=body.ltcg_annual_exemption_inr,
+            n_simulations=body.n_simulations,
+            seed=body.seed,
+        )
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception:
+        _core.logger.error("Goal planner request failed")
         raise HTTPException(status_code=500, detail="Internal server error")

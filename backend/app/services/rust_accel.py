@@ -571,6 +571,21 @@ def _norm_pdf_py(x: float) -> float:
     return _INV_SQRT_2PI * math.exp(-0.5 * x * x)
 
 
+def _safe_exp(x: float) -> float:
+    import math
+
+    if not math.isfinite(x):
+        return float("inf") if x > 0.0 else (0.0 if x < 0.0 else float("nan"))
+    if x > 709.782712893384:
+        return float("inf")
+    if x < -745.0:
+        return 0.0
+    try:
+        return math.exp(x)
+    except OverflowError:
+        return float("inf")
+
+
 def _bs_price_greeks_python(
     spot: float,
     strike: float,
@@ -605,8 +620,8 @@ def _bs_price_greeks_python(
             delta = -1.0 if spot < strike else (0.0 if spot > strike else -0.5)
         return (price, delta, 0.0, 0.0, 0.0, 0.0)
 
-    df_q = math.exp(-div_yield * t_years)
-    df_r = math.exp(-rate * t_years)
+    df_q = _safe_exp(-div_yield * t_years)
+    df_r = _safe_exp(-rate * t_years)
     if not (math.isfinite(df_q) and math.isfinite(df_r)):
         raise ValueError("discount factors overflowed to non-finite values")
 
@@ -730,8 +745,8 @@ def _implied_volatility_python(
     if market_price <= 0.0 or spot <= 0.0 or strike <= 0.0 or t_years <= 0.0:
         return None
 
-    df_q = math.exp(-div_yield * t_years)
-    df_r = math.exp(-rate * t_years)
+    df_q = _safe_exp(-div_yield * t_years)
+    df_r = _safe_exp(-rate * t_years)
     if not (math.isfinite(df_q) and math.isfinite(df_r)):
         return None
 
@@ -1065,17 +1080,23 @@ def _cornish_fisher_var_python(returns: Sequence[float], confidence: float) -> f
         return 0.0
 
     mean = sum(clean) / n
-    m2 = sum((r - mean) ** 2 for r in clean)
-    m3 = sum((r - mean) ** 3 for r in clean)
-    m4 = sum((r - mean) ** 4 for r in clean)
+    m2 = 0.0
+    m3 = 0.0
+    m4 = 0.0
+    for r in clean:
+        d = r - mean
+        d2 = d * d
+        m2 += d2
+        m3 += d2 * d
+        m4 += d2 * d2
     variance = m2 / (n - 1)
     if not math.isfinite(variance) or variance <= 0.0:
-        return max(-mean, 0.0)
+        return max(-mean, 0.0) if math.isfinite(mean) else 0.0
     std = math.sqrt(variance)
     pop_var = m2 / n
     pop_std = math.sqrt(pop_var)
-    skew = (m3 / n) / (pop_std ** 3)
-    excess_kurt = (m4 / n) / (pop_var ** 2) - 3.0
+    skew = (m3 / n) / (pop_std * pop_std * pop_std)
+    excess_kurt = (m4 / n) / (pop_var * pop_var) - 3.0
 
     z = float(stats.norm.ppf(1.0 - confidence))
     if not math.isfinite(z):
@@ -1287,6 +1308,27 @@ def stress_test_portfolio(
 # 7. Indian FIFO Tax-Lot & Section 112A Grandfathering kernel
 # ---------------------------------------------------------------------------
 
+def _is_long_term_calendar_py(buy_ordinal: int, sell_ordinal: int, months: int = 12) -> bool:
+    if buy_ordinal < 1 or sell_ordinal < 1 or buy_ordinal > 3_652_059 or sell_ordinal > 3_652_059:
+        return (sell_ordinal - buy_ordinal) > 365
+    from datetime import date
+
+    buy_d = date.fromordinal(buy_ordinal)
+    sell_d = date.fromordinal(sell_ordinal)
+    total_months = (buy_d.month - 1) + months
+    ann_y = buy_d.year + (total_months // 12)
+    ann_m = (total_months % 12) + 1
+    try:
+        anniversary = date(ann_y, ann_m, buy_d.day)
+    except ValueError:
+        # Clamp end-of-month (e.g. Feb 29 -> Feb 28 in non-leap year)
+        import calendar
+
+        last_day = calendar.monthrange(ann_y, ann_m)[1]
+        anniversary = date(ann_y, ann_m, min(buy_d.day, last_day))
+    return sell_d > anniversary
+
+
 def _fifo_indian_tax_lots_python(
     trades: Sequence[Tuple[int, float, float, bool, Optional[float]]],
 ) -> Tuple[
@@ -1338,7 +1380,7 @@ def _fifo_indian_tax_lots_python(
 
                 matched_qty = min(remaining_sell, lot_qty)
                 holding_days = day - buy_day
-                is_ltcg = holding_days > 365
+                is_ltcg = _is_long_term_calendar_py(buy_day, day, 12)
                 if is_ltcg and lot_fmv is not None:
                     effective_cost = max(buy_price, min(lot_fmv, price))
                 else:
@@ -2033,6 +2075,8 @@ def _monte_carlo_stress_paths_python(
     h_f = float(horizon_days)
     sqrt_h = math.sqrt(h_f)
     drifts = [(mf[i] - 0.5 * cov[i][i]) * h_f for i in range(n)]
+    if any(not math.isfinite(d) for d in drifts):
+        raise ValueError("drifts overflowed to non-finite values")
     inv_2_53 = 1.0 / float(1 << 53)
     two_pi = 2.0 * math.pi
     seed_u64 = int(seed) & _MASK64
@@ -2057,8 +2101,13 @@ def _monte_carlo_stress_paths_python(
         port_ret = 0.0
         for i in range(n):
             shock = sum(chol[i][j] * z[j] for j in range(i + 1))
-            asset_ret = math.exp(drifts[i] + sqrt_h * shock) - 1.0
+            log_ret = drifts[i] + sqrt_h * shock
+            if not math.isfinite(log_ret) or log_ret > 709.0:
+                raise ValueError("simulated terminal returns overflowed to non-finite values")
+            asset_ret = _safe_exp(log_ret) - 1.0
             port_ret += wf[i] * asset_ret
+            if not math.isfinite(port_ret):
+                raise ValueError("simulated terminal returns overflowed to non-finite values")
         terminal_returns.append(port_ret)
 
     terminal_returns.sort()
@@ -2070,6 +2119,8 @@ def _monte_carlo_stress_paths_python(
 
     tail = [r for r in terminal_returns if r <= p5]
     es95 = (sum(tail) / len(tail)) if tail else p5
+    if not all(math.isfinite(v) for v in (p5, p25, p50, p75, p95, es95)):
+        raise ValueError("simulated quantile outputs overflowed to non-finite values")
     return (p5, p25, p50, p75, p95, es95)
 
 
@@ -2208,13 +2259,17 @@ def _compute_rolling_sharpe_vol_python(
 
     s = 0.0
     s2 = 0.0
+    peak_sq = 0.0
     invalid_count = 0
 
     for i in range(n):
         r_in = float(returns[i])
         if math.isfinite(r_in):
+            r_sq = r_in * r_in
             s += r_in
-            s2 += r_in * r_in
+            s2 += r_sq
+            if r_sq > peak_sq:
+                peak_sq = r_sq
         else:
             invalid_count += 1
 
@@ -2233,14 +2288,23 @@ def _compute_rolling_sharpe_vol_python(
         if not math.isfinite(s) or not math.isfinite(s2):
             s = sum(sl)
             s2 = sum(v * v for v in sl)
+            peak_sq = max((v * v for v in sl), default=0.0)
 
         mean = s * inv_w
         var = (s2 - s * mean) * inv_wm1
-        if not math.isfinite(var) or var <= 1.0e-12 * (s2 * inv_w + 1.0e-30):
-            exact_mean = sum(sl) * inv_w
+        if (
+            not math.isfinite(var)
+            or var <= 1.0e-9 * (peak_sq + s2 * inv_w + 1.0e-30)
+            or s2 <= 1.0e-6 * peak_sq
+        ):
+            exact_sum = sum(sl)
+            exact_mean = exact_sum * inv_w
             mean = exact_mean
             if math.isfinite(exact_mean):
                 var = sum((v - exact_mean) * (v - exact_mean) for v in sl) * inv_wm1
+                s = exact_sum
+                s2 = sum(v * v for v in sl)
+                peak_sq = max((v * v for v in sl), default=0.0)
             else:
                 var = float("nan")
 
@@ -2529,3 +2593,827 @@ def compute_tear_sheet_metrics(
         return {str(k): float(v) for k, v in res.items()}
     record_kernel_call("compute_tear_sheet_metrics", "python")
     return _compute_tear_sheet_metrics_python(ret_list, bm_list, rf, ann)
+
+
+# ---------------------------------------------------------------------------
+# 10. Rayon-parallel Batch Moving-Block Bootstrap & Student-t Marginal MLE
+# ---------------------------------------------------------------------------
+
+_BOOTSTRAP_METRIC_NAMES: Tuple[str, ...] = (
+    "annual_return",
+    "annual_volatility",
+    "sharpe_ratio",
+    "sortino_ratio",
+    "hit_ratio",
+    "var_95",
+    "cvar_95",
+    "max_drawdown",
+)
+
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+_STUDENT_T_DF_MIN = 2.05
+_STUDENT_T_DF_MAX = 200.0
+_STUDENT_T_MIN_OBS = 10
+
+
+def _rotl64(x: int, k: int) -> int:
+    return ((x << k) | (x >> (64 - k))) & _MASK64
+
+
+def _xoshiro256pp_starts(
+    seed: int,
+    stream_idx: int,
+    n_resamples: int,
+    starts_count: int,
+    n_obs: int,
+) -> np.ndarray:
+    """Deterministic SplitMix64 + Xoshiro256++ block start indices matching Rust bit-for-bit."""
+    state = (int(seed) + int(stream_idx) * 0x9E3779B97F4A7C15) & _MASK64
+    s = [0, 0, 0, 0]
+    for i in range(4):
+        state = (state + 0x9E3779B97F4A7C15) & _MASK64
+        z = state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+        s[i] = (z ^ (z >> 31)) & _MASK64
+
+    s0, s1, s2, s3 = s
+    total = n_resamples * starts_count
+    starts = np.empty(total, dtype=np.int64)
+    for idx in range(total):
+        res = (_rotl64((s0 + s3) & _MASK64, 23) + s0) & _MASK64
+        t = (s1 << 17) & _MASK64
+        s2 ^= s0
+        s3 ^= s1
+        s1 ^= s2
+        s0 ^= s3
+        s2 ^= t
+        s3 = _rotl64(s3, 45)
+        starts[idx] = res % n_obs
+    return starts.reshape((n_resamples, starts_count))
+
+
+def _eval_risk_metrics_matrix_py(
+    matrix_2d: np.ndarray,
+    risk_free_rate: float,
+) -> Dict[str, np.ndarray]:
+    """Evaluate all 8 realized-risk formulas on `(n_obs, n_cols)` float64 matrix."""
+    n_obs = matrix_2d.shape[0]
+    n_cols = matrix_2d.shape[1]
+    if n_obs == 0:
+        return {name: np.full(n_cols, np.nan, dtype=np.float64) for name in _BOOTSTRAP_METRIC_NAMES}
+
+    periods = 252.0
+    root_periods = float(np.sqrt(periods))
+    daily_rf = float(risk_free_rate) / periods
+
+    mean = matrix_2d.mean(axis=0)
+    ann_ret = mean * periods
+
+    if n_obs >= 2:
+        ptp = np.ptp(matrix_2d, axis=0)
+        std_ddof1 = matrix_2d.std(axis=0, ddof=1)
+        ann_vol = np.where(ptp > 0.0, std_ddof1 * root_periods, 0.0)
+    else:
+        ann_vol = np.full(n_cols, np.nan, dtype=np.float64)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sharpe = np.where(
+            np.isfinite(ann_vol) & (ann_vol > 0.0),
+            (ann_ret - risk_free_rate) / ann_vol,
+            np.nan,
+        )
+        shortfall = np.minimum(0.0, matrix_2d - daily_rf)
+        downside = np.sqrt((shortfall * shortfall).mean(axis=0)) * root_periods
+        sortino = np.where(
+            np.isfinite(downside) & (downside > 0.0),
+            (ann_ret - risk_free_rate) / downside,
+            np.nan,
+        )
+
+    hit_ratio = (matrix_2d > 0.0).mean(axis=0)
+    var_95 = np.percentile(matrix_2d, 5, axis=0)
+    mask = matrix_2d <= var_95[None, :]
+    support = mask.sum(axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        cvar_95 = np.where(
+            support > 0,
+            np.where(mask, matrix_2d, 0.0).sum(axis=0) / support,
+            np.nan,
+        )
+
+    wealth = np.cumprod(1.0 + matrix_2d, axis=0)
+    extended = np.vstack([np.ones((1, n_cols), dtype=np.float64), wealth])
+    running_peak = np.maximum.accumulate(extended, axis=0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        max_drawdown = ((extended - running_peak) / running_peak).min(axis=0)
+
+    return {
+        "annual_return": ann_ret,
+        "annual_volatility": ann_vol,
+        "sharpe_ratio": sharpe,
+        "sortino_ratio": sortino,
+        "hit_ratio": hit_ratio,
+        "var_95": var_95,
+        "cvar_95": cvar_95,
+        "max_drawdown": max_drawdown,
+    }
+
+
+def _summarize_bootstrap_tuple(
+    point: float,
+    se: float,
+    ci_low: float,
+    ci_high: float,
+    finite_count: int,
+) -> Dict[str, Any]:
+    import math
+
+    return {
+        "point": float(point) if math.isfinite(point) else None,
+        "se": float(se) if math.isfinite(se) else None,
+        "ci_low": float(ci_low) if math.isfinite(ci_low) else None,
+        "ci_high": float(ci_high) if math.isfinite(ci_high) else None,
+        "finite_count": int(finite_count),
+    }
+
+
+def _batch_block_bootstrap_risk_python(
+    series_list: Sequence[Sequence[float] | np.ndarray],
+    block_size: int,
+    n_resamples: int,
+    risk_free_rate: float,
+    seed: int,
+) -> List[Dict[str, Dict[str, Any]]]:
+    results: List[Dict[str, Dict[str, Any]]] = []
+    for s_idx, raw in enumerate(series_list):
+        arr = np.asarray(raw, dtype=np.float64).ravel()
+        clean = arr[np.isfinite(arr)]
+        n = int(clean.size)
+
+        pt_map = _eval_risk_metrics_matrix_py(clean.reshape((-1, 1)), risk_free_rate)
+        if n < 2 or n_resamples <= 0:
+            results.append(
+                {
+                    name: _summarize_bootstrap_tuple(
+                        float(pt_map[name][0]), float("nan"), float("nan"), float("nan"), 0
+                    )
+                    for name in _BOOTSTRAP_METRIC_NAMES
+                }
+            )
+            continue
+
+        if block_size <= 0:
+            eff_block = max(1, min(n, int(round(float(n) ** (1.0 / 3.0)))))
+        else:
+            eff_block = max(1, min(n, int(block_size)))
+
+        starts_count = (n + eff_block - 1) // eff_block
+        starts = _xoshiro256pp_starts(seed, s_idx, n_resamples, starts_count, n)
+        offsets = np.arange(eff_block, dtype=np.int64)
+        indices = ((starts[:, :, None] + offsets[None, None, :]) % n).reshape(
+            (n_resamples, starts_count * eff_block)
+        )[:, :n]
+        # Shape (n, n_resamples)
+        samples = clean[indices].T
+        draw_map = _eval_risk_metrics_matrix_py(samples, risk_free_rate)
+
+        entry: Dict[str, Dict[str, Any]] = {}
+        for name in _BOOTSTRAP_METRIC_NAMES:
+            pt = float(pt_map[name][0])
+            draws = draw_map[name]
+            finite = draws[np.isfinite(draws)]
+            cnt = int(finite.size)
+            se = float(finite.std(ddof=1)) if cnt > 1 else float("nan")
+            if cnt >= 30:
+                lo, hi = np.percentile(finite, [2.5, 97.5])
+                ci_low, ci_high = float(lo), float(hi)
+            else:
+                ci_low, ci_high = float("nan"), float("nan")
+            entry[name] = _summarize_bootstrap_tuple(pt, se, ci_low, ci_high, cnt)
+        results.append(entry)
+    return results
+
+
+def batch_block_bootstrap_risk(
+    series_list: Sequence[Sequence[float] | np.ndarray],
+    block_size: int = 0,
+    n_resamples: int = 1000,
+    risk_free_rate: float = 0.0,
+    seed: int = 20260925,
+    *,
+    force_python: bool = False,
+) -> List[Dict[str, Dict[str, Any]]]:
+    """Compute moving-block bootstrap distributions across K return series in parallel.
+
+    - `block_size == 0` uses Politis & White (2004) `max(1, round(n^(1/3)))` per series.
+    - Returns a list of dicts keyed by metric name with `{point, se, ci_low, ci_high, finite_count}`.
+    """
+    rf = float(risk_free_rate)
+    if not np.isfinite(rf):
+        raise ValueError(f"risk_free_rate must be finite, got {risk_free_rate}")
+    b_size = max(0, int(block_size))
+    n_res = max(0, int(n_resamples))
+    seed_u64 = int(seed) & _MASK64
+
+    if not series_list:
+        return []
+
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "batch_block_bootstrap_risk")
+    ):
+        record_kernel_call("batch_block_bootstrap_risk", "rust")
+        py_series = [np.asarray(s, dtype=np.float64).ravel().tolist() for s in series_list]
+        raw_out = _rust_core.batch_block_bootstrap_risk(
+            py_series, b_size, n_res, rf, seed_u64
+        )
+        return [
+            {
+                str(k): _summarize_bootstrap_tuple(
+                    float(v[0]), float(v[1]), float(v[2]), float(v[3]), int(v[4])
+                )
+                for k, v in item.items()
+            }
+            for item in raw_out
+        ]
+
+    record_kernel_call("batch_block_bootstrap_risk", "python")
+    return _batch_block_bootstrap_risk_python(series_list, b_size, n_res, rf, seed_u64)
+
+
+def _fit_student_t_df_batch_python(
+    series_list: Sequence[Sequence[float] | np.ndarray],
+) -> List[Optional[float]]:
+    out: List[Optional[float]] = []
+    for raw in series_list:
+        arr = np.asarray(raw, dtype=np.float64).ravel()
+        if arr.size < _STUDENT_T_MIN_OBS or not np.isfinite(arr).all():
+            out.append(None)
+            continue
+        if float(np.ptp(arr)) <= 0.0:
+            out.append(None)
+            continue
+        try:
+            df_fit = float(stats.t.fit(arr)[0])
+            if np.isfinite(df_fit):
+                out.append(float(np.clip(df_fit, _STUDENT_T_DF_MIN, _STUDENT_T_DF_MAX)))
+            else:
+                out.append(None)
+        except Exception:  # noqa: BLE001
+            out.append(None)
+    return out
+
+
+def fit_student_t_df_batch(
+    series_list: Sequence[Sequence[float] | np.ndarray],
+    *,
+    force_python: bool = False,
+) -> List[Optional[float]]:
+    """Fit marginal Student-t degrees of freedom in `[2.05, 200.0]` across K series in parallel.
+
+    Returns `None` for constant, non-finite, or short (`< 10`) series.
+    """
+    if not series_list:
+        return []
+
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "fit_student_t_df_batch")
+    ):
+        record_kernel_call("fit_student_t_df_batch", "rust")
+        py_series = [np.asarray(s, dtype=np.float64).ravel().tolist() for s in series_list]
+        raw = _rust_core.fit_student_t_df_batch(py_series)
+        return [
+            float(v) if (v is not None and np.isfinite(float(v))) else None
+            for v in raw
+        ]
+
+    record_kernel_call("fit_student_t_df_batch", "python")
+    return _fit_student_t_df_batch_python(series_list)
+
+
+def _kendall_tau_corr_matrix_python(matrix_2d: np.ndarray) -> np.ndarray:
+    n_rows, n_cols = matrix_2d.shape
+    if n_cols == 0:
+        return np.empty((0, 0), dtype=np.float64)
+
+    out = np.full((n_cols, n_cols), np.nan, dtype=np.float64)
+    for c in range(n_cols):
+        col = matrix_2d[:, c]
+        fin = col[np.isfinite(col)]
+        if fin.size >= 2 and float(np.ptp(fin)) > 0.0:
+            out[c, c] = 1.0
+
+    if n_cols == 1 or n_rows < 2:
+        return out
+
+    for i in range(n_cols):
+        col_i = matrix_2d[:, i]
+        for j in range(i + 1, n_cols):
+            col_j = matrix_2d[:, j]
+            mask = np.isfinite(col_i) & np.isfinite(col_j)
+            if int(mask.sum()) < 2:
+                continue
+            x = col_i[mask]
+            y = col_j[mask]
+            if float(np.ptp(x)) <= 0.0 or float(np.ptp(y)) <= 0.0:
+                continue
+            tau = float(stats.kendalltau(x, y, variant="b").statistic)
+            if np.isfinite(tau):
+                rho = float(np.clip(np.sin(0.5 * np.pi * tau), -1.0, 1.0))
+                out[i, j] = rho
+                out[j, i] = rho
+    return out
+
+
+def kendall_tau_corr_matrix(
+    matrix: np.ndarray | Sequence[Sequence[float]],
+    *,
+    force_python: bool = False,
+) -> np.ndarray:
+    """Compute symmetric N x N rank-invariant Student-t copula correlation matrix
+    `rho_t = sin((pi / 2) * tau_b)` clamped to `[-1, 1]`.
+
+    Accepts a 2D `(T, N)` array-like of observations. Handles ties, constant
+    columns (`NaN`), and non-finite entries (pairwise-complete finite filter).
+    """
+    mat_2d = np.asarray(matrix, dtype=np.float64)
+    if mat_2d.ndim != 2:
+        raise ValueError(f"matrix must be 2D, got {mat_2d.ndim}D")
+    n_rows, n_cols = mat_2d.shape
+    if n_cols == 0:
+        return np.empty((0, 0), dtype=np.float64)
+    if n_rows == 0:
+        return np.full((n_cols, n_cols), np.nan, dtype=np.float64)
+
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "kendall_tau_corr_matrix")
+    ):
+        record_kernel_call("kendall_tau_corr_matrix", "rust")
+        raw = _rust_core.kendall_tau_corr_matrix(mat_2d.tolist())
+        return np.asarray(raw, dtype=np.float64).reshape((n_cols, n_cols))
+
+    record_kernel_call("kendall_tau_corr_matrix", "python")
+    return _kendall_tau_corr_matrix_python(mat_2d)
+
+
+# ---------------------------------------------------------------------------
+# 16. Walk-Forward Backtest PnL Simulation & Parallel Batch OU/ADF Screener
+# ---------------------------------------------------------------------------
+
+
+def _backtest_walkforward_pnl_python(
+    returns_2d: np.ndarray,
+    weights_2d: np.ndarray,
+    rebalance_indices: Sequence[int],
+    cost_bps: float,
+    initial_weights: Optional[np.ndarray],
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    n_rows, n_cols = returns_2d.shape
+    n_rebal = weights_2d.shape[0]
+    if n_rows == 0 or n_cols == 0 or n_rebal == 0:
+        return (
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            0.0,
+        )
+
+    first_t = int(rebalance_indices[0])
+    if initial_weights is not None:
+        current_weights = initial_weights.astype(np.float64, copy=True)
+    else:
+        first_row = returns_2d[first_t]
+        first_active = np.isfinite(first_row)
+        if first_active.any():
+            current_weights = np.where(first_active, 1.0 / float(first_active.sum()), 0.0)
+        else:
+            current_weights = np.zeros(n_cols, dtype=np.float64)
+
+    cost_factor = float(cost_bps) / 10000.0
+    sim_days = n_rows - first_t
+    daily_returns = np.empty(sim_days, dtype=np.float64)
+    equity_curve = np.empty(sim_days, dtype=np.float64)
+    turnovers = np.empty(n_rebal, dtype=np.float64)
+    total_cost_drag = 0.0
+    wealth = 1.0
+    out_idx = 0
+
+    for r in range(n_rebal):
+        t_start = int(rebalance_indices[r])
+        t_end = int(rebalance_indices[r + 1]) if r + 1 < n_rebal else n_rows
+        target = weights_2d[r]
+
+        turnover = float(0.5 * np.sum(np.abs(target - current_weights)))
+        cost_penalty = 2.0 * turnover * cost_factor
+        turnovers[r] = turnover
+        total_cost_drag += cost_penalty
+        current_weights = target.copy()
+
+        for t in range(t_start, t_end):
+            raw_row = returns_2d[t]
+            bar_active = np.isfinite(raw_row)
+            if not bar_active.all():
+                if (current_weights > 0.0).any() and not bar_active[current_weights > 0.0].all():
+                    rem = np.where(bar_active, current_weights, 0.0)
+                    rem_sum = float(rem.sum())
+                    current_weights = rem / rem_sum if rem_sum > 0.0 else np.zeros_like(current_weights)
+                row = np.where(bar_active, raw_row, 0.0)
+            else:
+                row = raw_row
+
+            gross_ret = float(current_weights @ row)
+            day_ret = (1.0 - cost_penalty) * (1.0 + gross_ret) - 1.0 if t == t_start else gross_ret
+            denom = 1.0 + gross_ret
+            if not np.isfinite(denom) or denom <= 1e-12 or not np.isfinite(day_ret):
+                raise ValueError("backtest encountered non-positive/non-finite simulated wealth")
+
+            current_weights = current_weights * (1.0 + row) / denom
+            wealth *= 1.0 + day_ret
+            if not np.isfinite(wealth):
+                raise ValueError("backtest encountered non-positive/non-finite simulated wealth")
+            daily_returns[out_idx] = day_ret
+            equity_curve[out_idx] = wealth
+            out_idx += 1
+
+    return daily_returns, equity_curve, turnovers, float(total_cost_drag)
+
+
+def backtest_walkforward_pnl(
+    returns_matrix: np.ndarray | Sequence[Sequence[float]],
+    target_weights: np.ndarray | Sequence[Sequence[float]],
+    rebalance_indices: Sequence[int],
+    cost_bps: float = 0.0,
+    initial_weights: Optional[np.ndarray | Sequence[float]] = None,
+    *,
+    force_python: bool = False,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Compute walk-forward daily net returns, equity curve, per-rebalance turnovers,
+    and total transaction cost drag.
+
+    Parameters
+    ----------
+    returns_matrix : array-like of shape (T, N)
+        Daily asset returns. Non-finite cells are treated as inactive PIT bars.
+    target_weights : array-like of shape (R, N)
+        Target portfolio weights applied at each rebalance index.
+    rebalance_indices : Sequence[int] of length R
+        Strictly increasing integer row indices in `[0, T)`.
+    cost_bps : float
+        One-way transaction cost rate in bps applied to two-way traded notional
+        (`2.0 * turnover * cost_bps / 10000.0`).
+    initial_weights : Optional[array-like of length N]
+        Starting portfolio weights prior to `rebalance_indices[0]`.
+    """
+    cost_val = float(cost_bps)
+    if not np.isfinite(cost_val) or cost_val < 0.0:
+        raise ValueError(f"cost_bps must be finite and >= 0, got {cost_bps}")
+
+    ret_2d = np.ascontiguousarray(returns_matrix, dtype=np.float64)
+    w_2d = np.ascontiguousarray(target_weights, dtype=np.float64)
+    if ret_2d.ndim != 2:
+        raise ValueError(f"returns_matrix must be 2D, got {ret_2d.ndim}D")
+    if w_2d.ndim != 2:
+        raise ValueError(f"target_weights must be 2D, got {w_2d.ndim}D")
+
+    n_rows, n_cols = ret_2d.shape
+    n_rebal, w_cols = w_2d.shape
+    if n_rebal > 0 and w_cols != n_cols:
+        raise ValueError(f"target_weights columns ({w_cols}) != returns_matrix columns ({n_cols})")
+
+    rebal_list = [int(idx) for idx in rebalance_indices]
+    if len(rebal_list) != n_rebal:
+        raise ValueError(
+            f"rebalance_indices length ({len(rebal_list)}) != target_weights rows ({n_rebal})"
+        )
+    if not np.isfinite(w_2d).all():
+        raise ValueError("target_weights must contain only finite values")
+
+    init_arr: Optional[np.ndarray] = None
+    init_list: Optional[List[float]] = None
+    if initial_weights is not None:
+        init_arr = np.ascontiguousarray(initial_weights, dtype=np.float64).ravel()
+        if init_arr.size != n_cols:
+            raise ValueError(f"initial_weights length ({init_arr.size}) != n_cols ({n_cols})")
+        if not np.isfinite(init_arr).all():
+            raise ValueError("initial_weights must contain only finite values")
+        init_list = init_arr.tolist()
+
+    for idx, t in enumerate(rebal_list):
+        if t < 0 or t >= n_rows:
+            raise ValueError(f"rebalance index {t} out of bounds for n_rows={n_rows}")
+        if idx > 0 and t <= rebal_list[idx - 1]:
+            raise ValueError(
+                f"rebalance_indices must be strictly increasing, got {t} after {rebal_list[idx - 1]}"
+            )
+
+    if n_rows == 0 or n_cols == 0 or n_rebal == 0:
+        return (
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            np.empty(0, dtype=np.float64),
+            0.0,
+        )
+
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and (
+            hasattr(_rust_core, "backtest_walkforward_pnl_bytes")
+            or hasattr(_rust_core, "backtest_walkforward_pnl")
+        )
+    ):
+        record_kernel_call("backtest_walkforward_pnl", "rust")
+        if hasattr(_rust_core, "backtest_walkforward_pnl_bytes"):
+            ret_b, eq_b, to_b, drag = _rust_core.backtest_walkforward_pnl_bytes(
+                ret_2d.tobytes(),
+                int(n_rows),
+                int(n_cols),
+                w_2d.tobytes(),
+                int(n_rebal),
+                rebal_list,
+                cost_val,
+                init_list,
+            )
+            return (
+                np.frombuffer(ret_b, dtype=np.float64).copy(),
+                np.frombuffer(eq_b, dtype=np.float64).copy(),
+                np.frombuffer(to_b, dtype=np.float64).copy(),
+                float(drag),
+            )
+        rets, eq, tos, drag = _rust_core.backtest_walkforward_pnl(
+            ret_2d.tolist(),
+            w_2d.tolist(),
+            rebal_list,
+            cost_val,
+            init_list,
+        )
+        return (
+            np.asarray(rets, dtype=np.float64),
+            np.asarray(eq, dtype=np.float64),
+            np.asarray(tos, dtype=np.float64),
+            float(drag),
+        )
+
+    record_kernel_call("backtest_walkforward_pnl", "python")
+    return _backtest_walkforward_pnl_python(ret_2d, w_2d, rebal_list, cost_val, init_arr)
+
+
+def _batch_ou_adf_screen_python(
+    log_prices_2d: np.ndarray,
+    max_half_life: float,
+    adf_t_threshold: float,
+    adf_lags: int = 0,
+) -> List[Tuple[int, int, float, float, float]]:
+    n_rows, n_cols = log_prices_2d.shape
+    if n_cols < 2 or n_rows < 10:
+        return []
+
+    var_eps = 1.0e-18
+    spread_eps = 1.0e-24
+    ou_var_eps = 1.0e-12
+    results: List[Tuple[int, int, float, float, float]] = []
+
+    for i in range(n_cols):
+        col_i = log_prices_2d[:, i]
+        for j in range(i + 1, n_cols):
+            col_j = log_prices_2d[:, j]
+            mask = np.isfinite(col_i) & np.isfinite(col_j)
+            y = col_i[mask]
+            x = col_j[mask]
+            n = int(y.size)
+            if n < 10 or n < 5 + adf_lags:
+                continue
+            if float(np.ptp(x)) <= 0.0:
+                continue
+
+            mean_x = float(x.mean())
+            mean_y = float(y.mean())
+            dx = x - mean_x
+            dy = y - mean_y
+            s_xx = float(dx @ dx)
+            s_xy = float(dx @ dy)
+            s_yy = float(dy @ dy)
+            if not (np.isfinite(s_xx) and np.isfinite(s_xy) and np.isfinite(s_yy)) or s_xx <= var_eps:
+                continue
+
+            beta = s_xy / s_xx
+            alpha = mean_y - beta * mean_x
+            if not (np.isfinite(beta) and np.isfinite(alpha)):
+                continue
+
+            spread = y - (alpha + beta * x)
+            ss_res = float(spread @ spread)
+            if not np.isfinite(ss_res) or ss_res <= spread_eps:
+                continue
+            if s_yy > 0.0 and ss_res <= spread_eps * s_yy:
+                continue
+
+            # AR(1) OU half-life
+            s_lag = spread[:-1]
+            ds = spread[1:] - s_lag
+            m = int(s_lag.size)
+            mean_lag = float(s_lag.mean())
+            mean_ds = float(ds.mean())
+            dl = s_lag - mean_lag
+            dd = ds - mean_ds
+            s_xx_lag = float(dl @ dl)
+            s_xy_lag = float(dl @ dd)
+            if not (np.isfinite(s_xx_lag) and np.isfinite(s_xy_lag)) or (s_xx_lag / m) < ou_var_eps:
+                continue
+
+            gamma_ou = s_xy_lag / s_xx_lag
+            phi = 1.0 + gamma_ou
+            if not (0.0 < phi < 1.0):
+                continue
+            ln_phi = float(np.log(phi))
+            if not np.isfinite(ln_phi) or (-ln_phi) <= 1.0e-8:
+                continue
+            half_life = float(-np.log(2.0) / ln_phi)
+            if not np.isfinite(half_life) or half_life <= 0.0 or half_life > max_half_life:
+                continue
+
+            if adf_lags == 0:
+                if m <= 2:
+                    continue
+                intercept = mean_ds - gamma_ou * mean_lag
+                resid = ds - (intercept + gamma_ou * s_lag)
+                sigma2 = float(resid @ resid) / float(m - 2)
+                if not np.isfinite(sigma2) or sigma2 <= 1.0e-30:
+                    continue
+                se_gamma = float(np.sqrt(sigma2 / s_xx_lag))
+                if not np.isfinite(se_gamma) or se_gamma <= var_eps:
+                    continue
+                adf_t = gamma_ou / se_gamma
+            else:
+                m1 = n - 2
+                if m1 <= 3:
+                    continue
+                y1 = spread[2:] - spread[1:-1]
+                x1 = spread[1:-1]
+                x2 = spread[1:-1] - spread[:-2]
+                cy = y1 - float(y1.mean())
+                cx1 = x1 - float(x1.mean())
+                cx2 = x2 - float(x2.mean())
+                s11 = float(cx1 @ cx1)
+                s22 = float(cx2 @ cx2)
+                s12 = float(cx1 @ cx2)
+                s1y = float(cx1 @ cy)
+                s2y = float(cx2 @ cy)
+                det = s11 * s22 - s12 * s12
+                if (
+                    not np.isfinite(det)
+                    or s11 <= var_eps
+                    or s22 <= var_eps
+                    or det <= 1.0e-18 * s11 * s22
+                    or det <= 1.0e-30
+                ):
+                    continue
+                gamma1 = (s22 * s1y - s12 * s2y) / det
+                delta1 = (-s12 * s1y + s11 * s2y) / det
+                resid = cy - gamma1 * cx1 - delta1 * cx2
+                sigma2 = float(resid @ resid) / float(m1 - 3)
+                if not np.isfinite(sigma2) or sigma2 <= 1.0e-30:
+                    continue
+                var_gamma = sigma2 * (s22 / det)
+                if not np.isfinite(var_gamma) or var_gamma <= 1.0e-36:
+                    continue
+                se_gamma = float(np.sqrt(var_gamma))
+                if not np.isfinite(se_gamma) or se_gamma <= var_eps:
+                    continue
+                adf_t = gamma1 / se_gamma
+
+            if np.isfinite(adf_t) and adf_t <= adf_t_threshold:
+                results.append((i, j, float(beta), float(half_life), float(adf_t)))
+
+    return results
+
+
+def batch_ou_adf_screen(
+    log_prices: np.ndarray | Sequence[Sequence[float]],
+    max_half_life: float = 60.0,
+    adf_t_threshold: float = -2.86,
+    adf_lags: int = 0,
+    *,
+    force_python: bool = False,
+) -> List[Tuple[int, int, float, float, float]]:
+    """Parallel batch OLS + OU half-life + Dickey-Fuller (lag-0/lag-1) pair screener.
+
+    Accepts a `(T, N)` log-price matrix and returns candidate
+    `(i, j, beta, half_life, adf_t)` tuples passing both `half_life <= max_half_life`
+    and `adf_t <= adf_t_threshold`. Skips collinear / zero-variance spreads cleanly
+    with zero NaN leakage.
+    """
+    hl_max = float(max_half_life)
+    t_thresh = float(adf_t_threshold)
+    lags = int(adf_lags)
+    if not np.isfinite(hl_max) or hl_max <= 0.0:
+        raise ValueError(f"max_half_life must be finite and > 0, got {max_half_life}")
+    if not np.isfinite(t_thresh):
+        raise ValueError(f"adf_t_threshold must be finite, got {adf_t_threshold}")
+    if lags not in (0, 1):
+        raise ValueError(f"adf_lags must be 0 or 1, got {adf_lags}")
+
+    mat_2d = np.ascontiguousarray(log_prices, dtype=np.float64)
+    if mat_2d.ndim != 2:
+        raise ValueError(f"log_prices must be 2D, got {mat_2d.ndim}D")
+    n_rows, n_cols = mat_2d.shape
+    if n_cols < 2 or n_rows < 10:
+        return []
+
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and (
+            hasattr(_rust_core, "batch_ou_adf_screen_bytes")
+            or hasattr(_rust_core, "batch_ou_adf_screen")
+        )
+    ):
+        record_kernel_call("batch_ou_adf_screen", "rust")
+        if hasattr(_rust_core, "batch_ou_adf_screen_bytes"):
+            raw = _rust_core.batch_ou_adf_screen_bytes(
+                mat_2d.tobytes(),
+                int(n_rows),
+                int(n_cols),
+                hl_max,
+                t_thresh,
+                lags,
+            )
+        else:
+            raw = _rust_core.batch_ou_adf_screen(
+                mat_2d.tolist(),
+                hl_max,
+                t_thresh,
+                lags,
+            )
+        return [(int(i), int(j), float(b), float(hl), float(t)) for (i, j, b, hl, t) in raw]
+
+    record_kernel_call("batch_ou_adf_screen", "python")
+    return _batch_ou_adf_screen_python(mat_2d, hl_max, t_thresh, lags)
+
+
+# ---------------------------------------------------------------------------
+# 16. Generalized Pareto Distribution (GPD) MLE (Grimshaw 1D Profile)
+# ---------------------------------------------------------------------------
+
+def _fit_gpd_mle_python(exceedances: np.ndarray) -> Tuple[float, float, bool]:
+    if exceedances.size < 2 or not np.isfinite(exceedances).all():
+        return float("nan"), float("nan"), False
+    if float(np.min(exceedances)) < 0.0:
+        return float("nan"), float("nan"), False
+    max_x = float(np.max(exceedances))
+    if max_x <= 0.0 or float(np.ptp(exceedances)) <= 0.0:
+        return float("nan"), float("nan"), False
+    try:
+        c_est, _loc_est, scale_est = stats.genpareto.fit(exceedances, floc=0.0)
+        xi = float(c_est)
+        beta = float(scale_est)
+        if not (np.isfinite(xi) and np.isfinite(beta) and beta > 0.0):
+            return float("nan"), float("nan"), False
+        if not np.isfinite(1.0 + xi * max_x / beta) or (1.0 + xi * max_x / beta) <= 0.0:
+            return float("nan"), float("nan"), False
+        return xi, beta, True
+    except Exception:  # noqa: BLE001
+        return float("nan"), float("nan"), False
+
+
+def fit_gpd_mle(
+    exceedances: np.ndarray | Sequence[float],
+    *,
+    force_python: bool = False,
+) -> Tuple[float, float, bool]:
+    """Fit a zero-location Generalized Pareto Distribution `(xi, beta, converged)`.
+
+    Matches `scipy.stats.genpareto.fit(exceedances, floc=0.0)` sign convention:
+    `f(x; xi, beta) = (1/beta) * (1 + xi * x / beta)^(-1 - 1/xi)`.
+    Returns `(nan, nan, False)` safely on empty, short (< 2), non-finite,
+    negative, or zero-variance inputs.
+    """
+    arr = np.asarray(exceedances, dtype=np.float64).ravel()
+    if arr.size < 2 or not np.isfinite(arr).all():
+        return float("nan"), float("nan"), False
+    if float(np.min(arr)) < 0.0 or float(np.max(arr)) <= 0.0 or float(np.ptp(arr)) <= 0.0:
+        return float("nan"), float("nan"), False
+
+    if (
+        HAS_RUST_CORE
+        and _rust_core is not None
+        and not force_python
+        and hasattr(_rust_core, "fit_gpd_mle")
+    ):
+        record_kernel_call("fit_gpd_mle", "rust")
+        xi, beta, converged = _rust_core.fit_gpd_mle(arr.tolist())
+        return float(xi), float(beta), bool(converged)
+
+    record_kernel_call("fit_gpd_mle", "python")
+    return _fit_gpd_mle_python(arr)

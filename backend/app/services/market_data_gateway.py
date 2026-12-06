@@ -395,6 +395,19 @@ class MarketDataGateway:
             return pd.DataFrame()
         return await asyncio.to_thread(lake.index_history, index_name, start=start, end=end)
 
+    @staticmethod
+    def _is_per_session_rf_basis(factors: pd.DataFrame) -> bool:
+        """Return True when factor_returns metadata indicates 252-day per-session RF."""
+        attrs = getattr(factors, "attrs", None)
+        if not isinstance(attrs, dict):
+            return False
+        basis_map = attrs.get("bfinance_factor_basis")
+        rf_basis = basis_map.get("RF") if isinstance(basis_map, dict) else None
+        if rf_basis is None:
+            return False
+        token = str(rf_basis).strip().lower()
+        return any(marker in token for marker in ("per_session", "252", "macro_rates"))
+
     @classmethod
     async def get_latest_risk_free_rate(cls) -> Optional[float]:
         """Return latest annualized Nifty 1D Rate from Lake (as decimal, e.g. 0.065), or None."""
@@ -405,7 +418,12 @@ class MarketDataGateway:
             factors = await asyncio.to_thread(lake.factor_returns)
             if not factors.empty and "RF" in factors.columns:
                 rf_daily = pd.to_numeric(factors["RF"], errors="coerce").dropna()
-                if len(rf_daily) >= 2:
+                if cls._is_per_session_rf_basis(factors) and len(rf_daily) >= 1:
+                    r_last = float(rf_daily.iloc[-1])
+                    ann = (1.0 + r_last) ** 252.0 - 1.0 if r_last > -1.0 else float("nan")
+                    if math.isfinite(ann) and 0.0 <= ann <= 0.30:
+                        return round(ann, 6)
+                elif len(rf_daily) >= 2:
                     r_last = float(rf_daily.iloc[-1])
                     delta_days = 1
                     try:
@@ -706,7 +724,13 @@ class MarketDataGateway:
             dates = pd.DatetimeIndex([])
 
         navs = pd.to_numeric(work[nav_col], errors="coerce")
-        valid = pd.DataFrame({"date": dates, "nav": navs}).dropna().sort_values("date").reset_index(drop=True)
+        valid = (
+            pd.DataFrame({"date": dates, "nav": navs})
+            .dropna()
+            .sort_values("date", kind="mergesort")
+            .drop_duplicates(subset=["date"], keep="last")
+            .reset_index(drop=True)
+        )
         if valid.empty:
             return {
                 "data_status": "unavailable",

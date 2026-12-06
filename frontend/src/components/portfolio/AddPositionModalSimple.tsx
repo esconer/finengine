@@ -6,9 +6,9 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { X, Plus, Loader } from 'lucide-react';
+import { X, Plus, Loader, CheckCircle2, AlertCircle, Search } from 'lucide-react';
 import { PortfolioCreateRequest, Currency } from '@/types';
-import { portfolioApi } from '@/lib/api';
+import { portfolioApi, dataApi } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 
@@ -17,6 +17,16 @@ interface AddPositionModalProps {
   onClose: () => void;
   onAdd: (position: PortfolioCreateRequest) => Promise<void>;
   currency: Currency;
+}
+
+interface QuotePreviewState {
+  valid?: boolean;
+  message?: string;
+  currentPrice?: number | null;
+  currency?: string | null;
+  exchange?: string | null;
+  companyName?: string | null;
+  error?: string | null;
 }
 
 export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: AddPositionModalProps) {
@@ -42,6 +52,8 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
   const [existingCount, setExistingCount] = useState(0);
   const [portfolioLoaded, setPortfolioLoaded] = useState(false);
   const [fetchError, setFetchError] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [quotePreview, setQuotePreview] = useState<QuotePreviewState | null>(null);
 
   const fetchTotalPortfolioValue = useCallback(async () => {
     try {
@@ -86,6 +98,8 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
       // weight effect early-returns until `portfolioLoaded`, but a lingering
       // value is a measurement about a book this modal never asked about.
       setTotalPortfolioValue(null);
+      setIsVerifying(false);
+      setQuotePreview(null);
     }
   }, [isOpen, currency]);
 
@@ -121,6 +135,53 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
       // is read-only, so there is no value the user could supply instead.
     }
   }, [formData.quantity, formData.buy_price, totalPortfolioValue, existingCount, portfolioLoaded]);
+
+  // Optional non-blocking ticker validation + live quote preview
+  const handleVerifyTicker = async () => {
+    const trimmed = formData.ticker.trim().toUpperCase();
+    if (!trimmed || isVerifying) return;
+    if (!dataApi?.validateTicker || !dataApi?.getStockQuote) {
+      setQuotePreview({ error: 'Live quote lookup unavailable' });
+      return;
+    }
+
+    setIsVerifying(true);
+    setQuotePreview(null);
+    try {
+      const [validationResult, quoteResult] = await Promise.allSettled([
+        dataApi.validateTicker(trimmed),
+        dataApi.getStockQuote(trimmed),
+      ]);
+
+      const validation =
+        validationResult.status === 'fulfilled' ? validationResult.value : null;
+      const quote =
+        quoteResult.status === 'fulfilled' ? quoteResult.value : null;
+
+      const currentPrice =
+        quote && typeof quote.current_price === 'number' && Number.isFinite(quote.current_price) && quote.current_price > 0
+          ? quote.current_price
+          : null;
+
+      if (!validation && !quote) {
+        setQuotePreview({ error: 'Could not verify ticker or fetch live quote' });
+      } else {
+        setQuotePreview({
+          valid: validation?.valid,
+          message: validation?.message,
+          currentPrice,
+          currency: quote?.currency ?? null,
+          exchange: quote?.exchange ?? null,
+          companyName: quote?.company_name ?? validation?.name ?? null,
+          error: null,
+        });
+      }
+    } catch {
+      setQuotePreview({ error: 'Could not verify ticker or fetch live quote' });
+    } finally {
+      setIsVerifying(false);
+    }
+  };
 
   // Validate form
   const validateForm = (): boolean => {
@@ -201,6 +262,7 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
         // Listing identity, not the display currency, determines native region.
         updatedFormData.region = 'US';
       }
+      setQuotePreview(null);
     }
     setFormData(updatedFormData);
     if (errors[field]) {
@@ -210,6 +272,8 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
 
   const isIndianTicker = formData.ticker.endsWith('.NS') || formData.ticker.endsWith('.BO') || formData.region === 'IN';
   const effectiveCurrency = isIndianTicker ? 'INR' : currency;
+  const quoteCurrencySymbol =
+    (quotePreview?.currency ?? effectiveCurrency) === 'INR' ? '₹' : '$';
 
   if (!isOpen) {
     return null;
@@ -257,17 +321,93 @@ export function AddPositionModalSimple({ isOpen, onClose, onAdd, currency }: Add
             <label htmlFor="add-ticker" className="block text-sm font-semibold text-gray-800 dark:text-gray-200 mb-2">
               Stock Ticker *
             </label>
-            <input
-              id="add-ticker"
-              type="text"
-              value={formData.ticker}
-              onChange={(e) => handleInputChange('ticker', e.target.value.toUpperCase())}
-              placeholder="e.g. MOTHERSON.NS, INFY.NS, AAPL"
-              className={cn(
-                "w-full px-4 py-3 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors text-gray-900 dark:text-white bg-white dark:bg-gray-800",
-                errors.ticker ? "border-red-300 dark:border-red-600" : "border-gray-300 dark:border-gray-600"
-              )}
-            />
+            <div className="flex items-stretch gap-2">
+              <input
+                id="add-ticker"
+                type="text"
+                value={formData.ticker}
+                onChange={(e) => handleInputChange('ticker', e.target.value.toUpperCase())}
+                placeholder="e.g. MOTHERSON.NS, INFY.NS, AAPL"
+                className={cn(
+                  "flex-1 min-w-0 px-4 py-3 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-colors text-gray-900 dark:text-white bg-white dark:bg-gray-800",
+                  errors.ticker ? "border-red-300 dark:border-red-600" : "border-gray-300 dark:border-gray-600"
+                )}
+              />
+              <button
+                type="button"
+                data-testid="verify-ticker-btn"
+                aria-label="Verify ticker and fetch live quote"
+                onClick={handleVerifyTicker}
+                disabled={!formData.ticker.trim() || isVerifying}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors shrink-0"
+              >
+                {isVerifying ? (
+                  <Loader className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Search className="w-3.5 h-3.5" />
+                )}
+                <span>{isVerifying ? 'Checking...' : 'Verify & Fetch Quote'}</span>
+              </button>
+            </div>
+            {quotePreview && (
+              <div
+                data-testid="quote-preview"
+                className={cn(
+                  "mt-2 p-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2",
+                  quotePreview.error || quotePreview.valid === false
+                    ? "bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200"
+                    : "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                )}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {quotePreview.error || quotePreview.valid === false ? (
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {quotePreview.error ? (
+                      quotePreview.error
+                    ) : quotePreview.valid === false ? (
+                      quotePreview.message || 'Ticker could not be verified'
+                    ) : (
+                      <>
+                        {quotePreview.companyName ? `${quotePreview.companyName} · ` : ''}
+                        {quotePreview.exchange ? `${quotePreview.exchange} · ` : ''}
+                        {quotePreview.currentPrice != null ? (
+                          <strong className="tabular-nums">
+                            {quoteCurrencySymbol}
+                            {quotePreview.currentPrice.toLocaleString('en-IN', {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                          </strong>
+                        ) : (
+                          quotePreview.message || 'Verified'
+                        )}
+                      </>
+                    )}
+                  </span>
+                </div>
+                {quotePreview.currentPrice != null && (
+                  <button
+                    type="button"
+                    data-testid="use-live-price-btn"
+                    aria-label="Use live quote price"
+                    onClick={() =>
+                      handleInputChange(
+                        'buy_price',
+                        Number(quotePreview.currentPrice!.toFixed(2))
+                      )
+                    }
+                    className="px-2.5 py-1 text-xs font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-500 transition-colors shrink-0"
+                  >
+                    Use {quoteCurrencySymbol}
+                    {quotePreview.currentPrice.toFixed(2)}
+                  </button>
+                )}
+              </div>
+            )}
             {errors.ticker && (
               <p className="mt-2 text-sm text-red-600 dark:text-red-400">{errors.ticker}</p>
             )}

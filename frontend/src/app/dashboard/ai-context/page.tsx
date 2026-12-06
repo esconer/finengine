@@ -11,6 +11,7 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  Sparkles,
 } from 'lucide-react';
 import { aiContextApi } from '@/lib/api';
 import type { AIContextDetail, AIContextResponse, AIContextStatus } from '@/types';
@@ -20,6 +21,14 @@ const STATUS_STYLES: Record<AIContextStatus, string> = {
   partial: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
   unavailable: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800',
 };
+
+const PORTFOLIO_REVIEW_PROMPT = `You are an institutional Indian equity & portfolio risk advisor. Review the FinEngine portfolio snapshot below and give me:
+1. Top 3 concentration, factor, or tail-risk vulnerabilities.
+2. Specific rebalance or tax-aware trim/add ideas with clear rationale.
+3. Missing data or caveats I should verify before acting.
+
+--- PORTFOLIO SNAPSHOT ---
+`;
 
 function isAIContextResponse(value: AIContextResponse | string): value is AIContextResponse {
   return typeof value !== 'string';
@@ -43,6 +52,8 @@ export default function AIContextPage() {
     if (!result) return '';
     return typeof result === 'string' ? result : JSON.stringify(result, null, 2);
   }, [result]);
+
+  const approxTokens = useMemo(() => Math.round(content.length / 4), [content]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<AIContextStatus, number> = {
@@ -96,18 +107,28 @@ export default function AIContextPage() {
     }
   };
 
+  const copyWithReviewPrompt = async () => {
+    if (!content) return;
+    try {
+      await navigator.clipboard.writeText(`${PORTFOLIO_REVIEW_PROMPT}${content}`);
+      setNotice('AI context + portfolio review prompt copied to the clipboard.');
+    } catch {
+      setError('Clipboard access is unavailable in this browser.');
+    }
+  };
+
   return (
-    <div className="space-y-8 pb-16 max-w-6xl">
+    <div className="space-y-6 pb-16 max-w-6xl mx-auto text-slate-900 dark:text-slate-100">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <div className="flex items-center gap-2 text-sm font-medium text-blue-600 dark:text-blue-400">
             <Bot className="h-4 w-4" />
             AI-ready portfolio context
           </div>
-          <h1 className="mt-2 text-3xl font-bold tracking-tight text-gray-900 dark:text-white">
+          <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Export Portfolio Analytics
           </h1>
-          <p className="mt-2 max-w-3xl text-sm leading-6 text-gray-600 dark:text-gray-400">
+          <p className="mt-2 max-w-3xl text-sm leading-6 text-slate-600 dark:text-slate-400">
             Generate one structured snapshot of every portfolio analytics page for an AI client.
             Equity Research and Screener Studio are intentionally excluded.
           </p>
@@ -124,11 +145,11 @@ export default function AIContextPage() {
         </button>
       </div>
 
-      <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="grid gap-5 md:grid-cols-2">
           <fieldset>
-            <legend className="text-sm font-semibold text-gray-900 dark:text-white">Detail level</legend>
-            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            <legend className="text-sm font-semibold text-slate-900 dark:text-white">Detail level</legend>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               Summary keeps the export token-dense. Full retains raw chart and history series.
             </p>
             <div className="mt-3 flex gap-2">
@@ -140,7 +161,7 @@ export default function AIContextPage() {
                   className={`rounded-md border px-3 py-2 text-sm font-medium transition ${
                     detail === level
                       ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
-                      : 'border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
                   }`}
                 >
                   {level === 'summary' ? 'Summary' : 'Full detail'}
@@ -150,8 +171,8 @@ export default function AIContextPage() {
           </fieldset>
 
           <fieldset>
-            <legend className="text-sm font-semibold text-gray-900 dark:text-white">Output format</legend>
-            <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            <legend className="text-sm font-semibold text-slate-900 dark:text-white">Output format</legend>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               JSON is canonical. Markdown is rendered from the same snapshot.
             </p>
             <div className="mt-3 flex gap-2">
@@ -163,7 +184,7 @@ export default function AIContextPage() {
                   className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium transition ${
                     format === value
                       ? 'border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
-                      : 'border-gray-200 text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
                   }`}
                 >
                   {value === 'json' ? <FileJson className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
@@ -176,9 +197,20 @@ export default function AIContextPage() {
       </section>
 
       {error && (
-        <div data-testid="ai-context-error" className="flex items-start gap-3 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
+        <div data-testid="ai-context-error" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-300">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={generate}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 transition-colors disabled:opacity-60"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Retry
+          </button>
         </div>
       )}
       {notice && !error && (
@@ -188,30 +220,64 @@ export default function AIContextPage() {
         </div>
       )}
 
+      {loading && !result && (
+        <section
+          aria-label="Loading AI context"
+          className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-4 animate-pulse"
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div className="h-5 w-48 rounded bg-slate-200 dark:bg-slate-800" />
+            <div className="flex gap-2">
+              <div className="h-9 w-24 rounded-md bg-slate-200 dark:bg-slate-800" />
+              <div className="h-9 w-28 rounded-md bg-slate-200 dark:bg-slate-800" />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="h-16 rounded-lg bg-slate-100 dark:bg-slate-800/70" />
+            <div className="h-16 rounded-lg bg-slate-100 dark:bg-slate-800/70" />
+            <div className="h-16 rounded-lg bg-slate-100 dark:bg-slate-800/70" />
+          </div>
+          <div className="h-48 rounded-lg bg-slate-100 dark:bg-slate-800/60" />
+        </section>
+      )}
+
       {result && !response && (
-        <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Markdown preview</h2>
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Markdown preview</h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {content.length.toLocaleString()} characters · ~{approxTokens.toLocaleString()} tokens
+              </p>
+            </div>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={copy}
-                className="inline-flex items-center gap-2 rounded-md border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700"
+                className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <Clipboard className="h-4 w-4" />
                 Copy
               </button>
               <button
                 type="button"
+                onClick={copyWithReviewPrompt}
+                className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50"
+              >
+                <Sparkles className="h-4 w-4" />
+                Copy with Review Prompt
+              </button>
+              <button
+                type="button"
                 onClick={download}
-                className="inline-flex items-center gap-2 rounded-md bg-gray-900 px-3 py-2 text-sm font-semibold text-white hover:bg-black dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
+                className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-black dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
               >
                 <Download className="h-4 w-4" />
                 Download
               </button>
             </div>
           </div>
-          <pre className="mt-4 max-h-[42rem] overflow-auto rounded-lg bg-gray-950 p-4 text-xs leading-5 text-gray-100">
+          <pre className="mt-4 max-h-[42rem] overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-900 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100">
             {content}
           </pre>
         </section>
@@ -219,11 +285,11 @@ export default function AIContextPage() {
 
       {response && (
         <>
-          <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Export status</h2>
-                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Export status</h2>
+                <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
                   {response.generated_at} → {response.completed_at} · snapshot {response.snapshot_consistency} · base currency {response.base_currency} · schema {response.schema_version}
                 </p>
               </div>
@@ -231,15 +297,23 @@ export default function AIContextPage() {
                 <button
                   type="button"
                   onClick={copy}
-                  className="inline-flex items-center gap-2 rounded-md border border-gray-200 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-700"
+                  className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
                   <Clipboard className="h-4 w-4" />
                   Copy
                 </button>
                 <button
                   type="button"
+                  onClick={copyWithReviewPrompt}
+                  className="inline-flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  Copy with Review Prompt
+                </button>
+                <button
+                  type="button"
                   onClick={download}
-                  className="inline-flex items-center gap-2 rounded-md bg-gray-900 px-3 py-2 text-sm font-semibold text-white hover:bg-black dark:bg-white dark:text-gray-900 dark:hover:bg-gray-200"
+                  className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-3 py-2 text-sm font-semibold text-white hover:bg-black dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200"
                 >
                   <Download className="h-4 w-4" />
                   Download
@@ -247,25 +321,25 @@ export default function AIContextPage() {
               </div>
             </div>
 
-            <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
               {(Object.keys(statusCounts) as AIContextStatus[]).map((status) => (
-                <div key={status} className="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
-                  <div className="text-xs uppercase tracking-wide text-gray-500 dark:text-gray-400">{statusLabel(status)}</div>
-                  <div className="mt-1 text-xl font-semibold text-gray-900 dark:text-white">{statusCounts[status]}</div>
+                <div key={status} className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">{statusLabel(status)}</div>
+                  <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900 dark:text-white">{statusCounts[status]}</div>
                 </div>
               ))}
             </div>
           </section>
 
-          <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
-            <h2 className="text-lg font-semibold text-gray-900 dark:text-white">Included pages</h2>
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Included pages</h2>
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {Object.values(response.sections).map((section) => (
-                <div key={section.key} className="rounded-lg border border-gray-200 p-3 dark:border-gray-700">
+                <div key={section.key} className="rounded-lg border border-slate-200 bg-slate-50/50 p-3 dark:border-slate-800 dark:bg-slate-950/60">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="font-medium text-gray-900 dark:text-white">{section.title}</div>
-                      <div className="mt-1 text-xs text-gray-500 dark:text-gray-400">{section.route}</div>
+                      <div className="font-medium text-slate-900 dark:text-white">{section.title}</div>
+                      <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">{section.route}</div>
                     </div>
                     <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_STYLES[section.status]}`}>
                       {statusLabel(section.status)}
@@ -282,12 +356,14 @@ export default function AIContextPage() {
             </div>
           </section>
 
-          <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-700 dark:bg-gray-800">
-            <div className="flex items-center justify-between gap-3">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white">AI payload preview</h2>
-              <span className="text-xs text-gray-500 dark:text-gray-400">{content.length.toLocaleString()} characters</span>
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-lg font-semibold text-slate-900 dark:text-white">AI payload preview</h2>
+              <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                {content.length.toLocaleString()} characters · ~{approxTokens.toLocaleString()} tokens
+              </span>
             </div>
-            <pre className="mt-4 max-h-[32rem] overflow-auto rounded-lg bg-gray-950 p-4 text-xs leading-5 text-gray-100">
+            <pre className="mt-4 max-h-[32rem] overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs leading-5 text-slate-900 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-100">
               {content}
             </pre>
           </section>
@@ -295,13 +371,22 @@ export default function AIContextPage() {
       )}
 
       {!result && !loading && (
-        <section className="rounded-xl border border-dashed border-gray-300 bg-gray-50 p-10 text-center dark:border-gray-700 dark:bg-gray-800/50">
-          <FileText className="mx-auto h-8 w-8 text-gray-400" />
-          <h2 className="mt-3 font-semibold text-gray-900 dark:text-white">No context generated yet</h2>
-          <p className="mx-auto mt-2 max-w-md text-sm text-gray-500 dark:text-gray-400">
+        <section className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center dark:border-slate-700 dark:bg-slate-900/50">
+          <FileText className="mx-auto h-8 w-8 text-slate-400" />
+          <h2 className="mt-3 font-semibold text-slate-900 dark:text-white">No context generated yet</h2>
+          <p className="mx-auto mt-2 max-w-md text-sm text-slate-500 dark:text-slate-400">
             Choose a detail level and generate a snapshot. The export will include the portfolio,
             risk, performance, optimization, simulation, and India market-context pages.
           </p>
+          <button
+            type="button"
+            onClick={generate}
+            disabled={loading}
+            className="mt-4 inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Generate Context
+          </button>
         </section>
       )}
     </div>

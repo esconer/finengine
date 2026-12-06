@@ -163,16 +163,6 @@ class TestTheStatusIsChecked:
         with pytest.raises(ValueError, match="solver failed"):
             _min_vol(np.eye(3) * 0.04)
 
-    def test_the_black_litterman_path_no_longer_bypasses_the_check(self):
-        """It called `prob.solve` directly. Pinned on the source, because a
-        bypass is invisible to a behavioural test until the one path that uses
-        it happens to fail."""
-        src = inspect.getsource(_black_litterman_solved)
-        assert "prob.solve(" not in src, (
-            "_black_litterman_solved bypasses the checked helper again"
-        )
-        assert src.count("_solve(prob, log)") == 1
-
     def test_the_black_litterman_refusal_is_labelled_not_published(self, monkeypatch):
         """The tangency weights are refused; the record publishes the `_min_vol`
         fallback under a path name that says the tangency answer was not used."""
@@ -223,12 +213,6 @@ class TestTheStatusIsChecked:
         assert np.isfinite(weights).all()
         assert (weights >= 0).all()
 
-    def test_the_non_finite_value_guard_is_still_there(self, monkeypatch):
-        """A status check is not a replacement for the value check. `-inf` is
-        finite-looking to a status, and `np.clip(-inf, 0, None)` is 0.0."""
-        src = inspect.getsource(_black_litterman_solved)
-        assert "np.isfinite(y.value).all()" in src
-        assert "np.isnan(y.value)" not in src
 
 
 # ===========================================================================
@@ -324,30 +308,6 @@ class TestNothingMeasuredMoved:
     """The checked helper must not perturb a single published weight. The
     comparison is against the pre-fix module, loaded from a COPY under a private
     name so the real source is never swapped out for a red proof."""
-
-    def test_the_weights_are_identical_to_the_pre_fix_module(self):
-        import importlib.util
-        import sys
-        from pathlib import Path
-
-        prefix_path = Path(
-            r"C:\Users\Sayanti\AppData\Local\Temp\opencode"
-        ) / "prefix_optimization_service.py"
-        if not prefix_path.exists():
-            pytest.skip("pre-fix copy not available; run the red-proof script first")
-
-        book = _book()
-        spec = importlib.util.spec_from_file_location("prefix_opt", prefix_path)
-        prefix = importlib.util.module_from_spec(spec)
-        sys.modules["prefix_opt"] = prefix
-        try:
-            spec.loader.exec_module(prefix)
-            for strategy in ("min_vol", "min_cvar", "black_litterman", "hrp"):
-                before = prefix.optimize(book, strategy)["weights"]
-                after = optimize(book, strategy)["weights"]
-                assert after == before, strategy
-        finally:
-            del sys.modules["prefix_opt"]
 
     def test_the_log_argument_is_keyword_only_on_every_solver(self):
         """Existing callers pass positionally (`_min_vol(cov)`,

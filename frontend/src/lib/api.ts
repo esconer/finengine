@@ -461,6 +461,46 @@ export interface MarginalTradeImpactResponse {
   error: string | null;
 }
 
+export interface PortfolioHealthBriefItem {
+  id?: string;
+  category?: string;
+  severity: 'high' | 'medium' | 'low' | 'info' | 'warning' | 'critical' | string;
+  title: string;
+  detail: string;
+  action_label?: string;
+  action_route?: string;
+  metric_value?: number | string | null;
+  impact_inr?: number | null;
+}
+
+export interface PortfolioHealthBriefResponse {
+  as_of: string;
+  portfolio_value_inr: number;
+  holdings_count: number;
+  benchmark_basis: string;
+  items: PortfolioHealthBriefItem[];
+}
+
+export interface RebalanceCostAndTaxSummary {
+  included?: boolean;
+  inflow_only_mode?: boolean;
+  inflow_only_inr?: number | null;
+  cost_schedule_date?: string | null;
+  cost_schedule_fallback_reason?: string | null;
+  brokerage_pct?: number;
+  total_statutory_charges_inr: number;
+  total_estimated_tax_inr: number;
+  total_friction_inr: number;
+  total_friction_bps: number;
+  basis?: string;
+}
+
+export interface RebalancePortfolioOptions {
+  include_costs_and_tax?: boolean;
+  brokerage_pct?: number;
+  inflow_only_inr?: number;
+}
+
 // Portfolio API
 export const portfolioApi = {
   // Get portfolio summary (defaults to INR currency for Indian market)
@@ -474,6 +514,25 @@ export const portfolioApi = {
       ...params
     };
     const response = await apiClient.get('/portfolio', { params: defaultParams });
+    return response.data;
+  },
+
+  // Plain-English Portfolio Health Brief (Wave 5B)
+  async getHealthBrief(): Promise<PortfolioHealthBriefResponse> {
+    const response = await apiClient.get('/portfolio/health-brief');
+    return response.data;
+  },
+
+  // Load 1-click Indian large-cap demo portfolio with realistic holding dates & FIFO lots
+  async seedDemo(replace = false): Promise<{
+    status: string;
+    positions_added: number;
+    transactions_added: number;
+    currency?: string;
+  }> {
+    const response = await apiClient.post('/portfolio/seed-demo', null, {
+      params: { replace },
+    });
     return response.data;
   },
 
@@ -542,7 +601,8 @@ export const portfolioApi = {
   // is the audit trail for the target that was accepted.
   async rebalancePortfolio(
     new_weights: Record<string, number>,
-    dry_run = false
+    dry_run = false,
+    options?: RebalancePortfolioOptions
   ): Promise<{
     success: boolean;
     dry_run?: boolean;
@@ -552,6 +612,8 @@ export const portfolioApi = {
     total_turnover_pct?: number;
     total_buy_inr?: number;
     total_sell_inr?: number;
+    inflow_only_inr?: number | null;
+    cost_and_tax_summary?: RebalanceCostAndTaxSummary | null;
     weights?: Record<string, number>;
     simulated_weights?: Record<string, number>;
     weight_normalization?: {
@@ -581,7 +643,19 @@ export const portfolioApi = {
       action: string;
     }>;
   }> {
-    const response = await apiClient.post('/portfolio/rebalance', { new_weights, dry_run });
+    const payload: Record<string, unknown> = { new_weights, dry_run };
+    if (options) {
+      if (options.include_costs_and_tax !== undefined) {
+        payload.include_costs_and_tax = options.include_costs_and_tax;
+      }
+      if (options.brokerage_pct !== undefined) {
+        payload.brokerage_pct = options.brokerage_pct;
+      }
+      if (options.inflow_only_inr !== undefined) {
+        payload.inflow_only_inr = options.inflow_only_inr;
+      }
+    }
+    const response = await apiClient.post('/portfolio/rebalance', payload);
     return response.data;
   },
 
@@ -622,7 +696,83 @@ export const portfolioApi = {
     const response = await apiClient.get('/portfolio/xirr');
     return response.data;
   },
+
+  // Family / Household consolidated view across multiple portfolios
+  async getFamilyConsolidated(portfolioIds?: number[]): Promise<FamilyConsolidatedResponse> {
+    const params =
+      portfolioIds && portfolioIds.length > 0
+        ? { portfolio_ids: portfolioIds.join(',') }
+        : undefined;
+    const response = await apiClient.get(
+      '/portfolio/family-consolidated',
+      params ? { params } : undefined
+    );
+    return response.data;
+  },
 };
+
+export interface FamilyConsolidatedPortfolioSummary {
+  portfolio_id?: number;
+  id?: number;
+  name?: string;
+  owner?: string | null;
+  position_count?: number;
+  total_cost_basis?: number | null;
+  total_market_value?: number | null;
+  unrealized_pnl?: number | null;
+  unrealized_pnl_pct?: number | null;
+  [key: string]: unknown;
+}
+
+export interface FamilyConsolidatedHolding {
+  ticker: string;
+  custom_name?: string | null;
+  sector?: string | null;
+  total_quantity?: number;
+  weighted_avg_buy_price?: number | null;
+  last_price?: number | null;
+  total_cost_basis?: number | null;
+  total_market_value?: number | null;
+  unrealized_pnl?: number | null;
+  unrealized_pnl_pct?: number | null;
+  weight_pct?: number | null;
+  portfolio_count?: number;
+  portfolios?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface FamilyOverlappingTicker {
+  ticker: string;
+  portfolio_count?: number;
+  portfolios?: Array<Record<string, unknown>>;
+  total_market_value?: number | null;
+  [key: string]: unknown;
+}
+
+export interface FamilySectorAllocationItem {
+  sector: string;
+  market_value?: number | null;
+  weight_pct?: number | null;
+  position_count?: number;
+  [key: string]: unknown;
+}
+
+export interface FamilyConsolidatedResponse {
+  portfolio_count: number;
+  total_positions: number;
+  unique_ticker_count: number;
+  overlapping_ticker_count: number;
+  total_cost_basis: number | null;
+  total_market_value: number | null;
+  unrealized_pnl: number | null;
+  unrealized_pnl_pct: number | null;
+  unpriced_position_count: number;
+  valuation_complete: boolean;
+  portfolios: FamilyConsolidatedPortfolioSummary[];
+  consolidated_holdings: FamilyConsolidatedHolding[];
+  overlapping_tickers: FamilyOverlappingTicker[];
+  sector_allocation: FamilySectorAllocationItem[];
+}
 
 // Data API
 export const dataApi = {
@@ -651,6 +801,12 @@ export const dataApi = {
     industry?: string | null;
     company_name?: string;
     currency?: string | null;
+    exchange?: string | null;
+    previous_close?: number | null;
+    change_percent?: number | null;
+    is_indian?: boolean;
+    source?: string | null;
+    timestamp?: string | null;
   }> {
     const response = await apiClient.get(`/data/quote/${encodeURIComponent(ticker)}`);
     return response.data;
@@ -711,7 +867,67 @@ export const dataApi = {
     const response = await apiClient.post('/data/cache/clear');
     return response.data;
   },
+
+  // Compute technical indicators window for a ticker
+  async getIndicators(
+    ticker: string,
+    params?: {
+      indicators?: string[];
+      lookback_days?: number;
+      end_date?: string;
+    }
+  ): Promise<IndicatorsWindowResponse> {
+    const queryParams: Record<string, string | number> = {};
+    if (params?.indicators && params.indicators.length > 0) {
+      queryParams.indicators = params.indicators.join(',');
+    }
+    if (params?.lookback_days !== undefined) {
+      queryParams.lookback_days = params.lookback_days;
+    }
+    if (params?.end_date) {
+      queryParams.end_date = params.end_date;
+    }
+    const response = await apiClient.get(
+      `/data/indicators/${encodeURIComponent(ticker)}`,
+      Object.keys(queryParams).length > 0 ? { params: queryParams } : undefined
+    );
+    return response.data;
+  },
+
+  // Ground-truth verified OHLCV + indicator snapshot for a ticker
+  async getVerifiedSnapshot(
+    ticker: string,
+    params?: {
+      look_back_days?: number;
+      end_date?: string;
+    }
+  ): Promise<VerifiedSnapshotResponse> {
+    const response = await apiClient.get(
+      `/data/verified-snapshot/${encodeURIComponent(ticker)}`,
+      params ? { params } : undefined
+    );
+    return response.data;
+  },
 };
+
+export interface IndicatorsWindowResponse {
+  ticker: string;
+  indicators: string[];
+  descriptions: Record<string, string>;
+  window: {
+    start: string;
+    end: string;
+  };
+  records: Array<Record<string, unknown>>;
+}
+
+export interface VerifiedSnapshotResponse {
+  ticker: string;
+  snapshot_date: string;
+  latest_row: Record<string, unknown>;
+  recent_closes: Array<Record<string, unknown>>;
+  note: string;
+}
 
 // Company Data API
 export const companyDataApi = {
@@ -812,15 +1028,23 @@ export type PitConstituentsMap = Record<
   [string | null, string | null] | string | string[]
 >;
 
+export type BacktestStrategy =
+  | 'hrp'
+  | 'min_vol'
+  | 'max_sharpe'
+  | 'min_cvar'
+  | 'black_litterman'
+  | 'equal_weight';
+
 export interface BacktestRequest {
-  strategy?: string;
+  strategy?: BacktestStrategy | string;
   rebalance_freq_days?: number;
   lookback_days?: number;
   transaction_cost_bps?: number;
   risk_free_rate?: number;
   history_days?: number;
   tickers?: string[];
-  pit_constituents?: boolean | PitConstituentsMap | null;
+  pit_constituents?: PitConstituentsMap | null;
   filing_lag_days?: number;
 }
 
@@ -851,9 +1075,10 @@ export interface BacktestResponse {
   cagr: number | null;
   annualized_volatility: number | null;
   sharpe_ratio: number | null;
-  max_drawdown: number;
+  sortino_ratio?: number | null;
+  max_drawdown: number | null;
   calmar_ratio: number | null;
-  total_turnover: number;
+  total_turnover: number | null;
   total_rebalances: number;
   benchmark_method: string;
   strategy_accounting: string;
@@ -868,6 +1093,9 @@ export interface BacktestResponse {
   history_days_analyzed: number;
   pit_integrity?: PitIntegrityMetadata;
 }
+
+export type CovEstimator = 'sample' | 'ledoit_wolf' | 'oas';
+export type TailCorrMethod = 'pearson' | 'kendall';
 
 // Analytics API
 export const analyticsApi = {
@@ -975,11 +1203,23 @@ export const analyticsApi = {
     return response.data;
   },
 
-  // Portfolio optimization (hrp | min_vol | max_sharpe | min_cvar)
+  // Student-t copula tail dependence & EVT-POT tail risk
+  async getTailDependence(params?: {
+    corr_method?: TailCorrMethod;
+    tickers?: string;
+    lookback_days?: number;
+  }): Promise<Record<string, unknown>> {
+    const response = await apiClient.get('/analytics/tail-dependence', { params });
+    return response.data;
+  },
+
+  // Portfolio optimization (hrp | min_vol | max_sharpe | min_cvar | black_litterman)
   async runOptimization(data: {
     strategy?: string;
     risk_free_rate?: number;
     tickers?: string[];
+    cov_estimator?: CovEstimator;
+    view_confidences?: Record<string, number>;
   }): Promise<OptimizationResponse> {
     const response = await apiClient.post('/analytics/optimize/run', data);
     return response.data;
@@ -1045,7 +1285,11 @@ export const analyticsApi = {
   },
 
   // Walk-forward out-of-sample backtest with optional PIT survivorship-bias controls
-  async runBacktest(payload: BacktestRequest = {}): Promise<BacktestResponse> {
+  async runBacktest(
+    payload: Omit<BacktestRequest, 'pit_constituents'> & {
+      pit_constituents?: PitConstituentsMap | boolean | null;
+    } = {}
+  ): Promise<BacktestResponse> {
     const { pit_constituents, ...rest } = payload;
     const wirePayload: Record<string, unknown> = { ...rest };
     if (pit_constituents === true) {
@@ -1054,6 +1298,42 @@ export const analyticsApi = {
       wirePayload.pit_constituents = pit_constituents;
     }
     const response = await apiClient.post('/analytics/backtest', wirePayload);
+    return response.data;
+  },
+
+  // Cointegration & spread diagnostics
+  async getCointegration(params?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await apiClient.get('/analytics/coint', params ? { params } : undefined);
+    return response.data;
+  },
+
+  // Rolling correlation stability diagnostics
+  async getCorrelationStability(params?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await apiClient.get('/analytics/correlation-stability', params ? { params } : undefined);
+    return response.data;
+  },
+
+  // NSE delivery volume anomaly scan
+  async getDeliveryAnomalies(params?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await apiClient.get('/analytics/delivery-anomalies', params ? { params } : undefined);
+    return response.data;
+  },
+
+  // India institutional flows (FII/DII)
+  async getIndiaFlows(params?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await apiClient.get('/analytics/india-flows', params ? { params } : undefined);
+    return response.data;
+  },
+
+  // Portfolio liquidity capacity & position limits
+  async getLiquidityLimits(params?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await apiClient.get('/analytics/liquidity-limits', params ? { params } : undefined);
+    return response.data;
+  },
+
+  // Realized volatility cone across horizons
+  async getVolCone(params?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const response = await apiClient.get('/analytics/vol-cone', params ? { params } : undefined);
     return response.data;
   },
 };
@@ -1407,6 +1687,35 @@ export interface OptionGreeksResponse {
   iv?: number | null;
 }
 
+export type OptionExerciseStyle = 'european' | 'american';
+
+export interface QuantlibOptionPriceRequest {
+  spot: number;
+  strike: number;
+  time_to_expiry: number;
+  risk_free_rate?: number;
+  volatility: number;
+  option_type: 'CE' | 'PE' | 'call' | 'put';
+  dividend_yield?: number;
+  exercise_style?: OptionExerciseStyle;
+  discrete_dividends?: Array<[number, number]>;
+  time_steps?: number;
+  grid_points?: number;
+}
+
+export interface QuantlibOptionPriceResponse {
+  price: number | null;
+  european_price: number | null;
+  early_exercise_premium: number | null;
+  delta: number | null;
+  gamma: number | null;
+  theta: number | null;
+  vega: number | null;
+  rho?: number | null;
+  exercise_style: OptionExerciseStyle | string;
+  engine: string;
+}
+
 export interface StrategyLegInput {
   option_type: 'CE' | 'PE';
   side?: 'long' | 'short' | 'buy' | 'sell' | 'LONG' | 'SHORT' | 'BUY' | 'SELL';
@@ -1495,14 +1804,93 @@ export const derivativesApi = {
     return response.data;
   },
 
+  async priceQuantlibOption(
+    payload: QuantlibOptionPriceRequest
+  ): Promise<QuantlibOptionPriceResponse> {
+    const response = await apiClient.post('/derivatives/price-quantlib', payload);
+    return response.data;
+  },
+
   async calculatePayoff(payload: StrategyPayoffRequest): Promise<StrategyPayoffResponse> {
     const response = await apiClient.post('/derivatives/payoff', payload);
     return response.data;
   },
 };
 
+export interface TaxHarvestCliffAlert {
+  ticker: string;
+  lot_id?: number;
+  buy_date?: string;
+  holding_days?: number;
+  days_to_ltcg: number;
+  quantity?: number;
+  unit_cost_inr?: number;
+  current_price_inr?: number;
+  unrealized_gain_inr: number;
+  tax_saved_by_waiting_inr: number;
+}
+
+export interface TaxHarvestLtcgPlanItem {
+  ticker: string;
+  lot_id?: number;
+  buy_date?: string;
+  holding_days?: number;
+  available_quantity?: number;
+  quantity_to_harvest?: number;
+  unit_cost_inr?: number;
+  current_price_inr?: number;
+  trade_value_inr?: number;
+  harvested_gain_inr: number;
+  estimated_tax_saved_inr?: number;
+  round_trip_statutory_cost_inr: number;
+  net_benefit_inr: number;
+}
+
+export interface TaxLossHarvestCandidate {
+  ticker: string;
+  lot_id?: number;
+  buy_date?: string;
+  holding_days?: number;
+  quantity?: number;
+  unit_cost_inr?: number;
+  current_price_inr?: number;
+  unrealized_loss_inr: number;
+  loss_class: 'LTCL' | 'STCL' | string;
+  set_off_rule?: string;
+  estimated_tax_saved_inr: number;
+}
+
+export interface TaxHarvestResponse {
+  portfolio_id?: number;
+  as_of_date?: string;
+  financial_year?: string;
+  cost_schedule_date?: string;
+  ltcg_exemption_limit_inr: number;
+  ltcg_exemption_used_inr?: number;
+  ltcg_exemption_remaining_inr: number;
+  total_potential_tax_saved_inr: number;
+  ltcg_cliff_alerts: TaxHarvestCliffAlert[];
+  ltcg_125k_harvest_plan: TaxHarvestLtcgPlanItem[];
+  tax_loss_harvest_candidates: TaxLossHarvestCandidate[];
+}
+
 // Portfolio Ledger Tax Report & Broker CSV Import API
 export const ledgerApi = {
+  async getTaxHarvest(
+    portfolioId: string | number = 1,
+    params?: {
+      as_of_date?: string;
+      fy_realized_ltcg_inr?: number;
+      fy_realized_stcg_inr?: number;
+      brokerage_pct?: number;
+    }
+  ): Promise<TaxHarvestResponse> {
+    const response = await apiClient.get(
+      `/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/tax-harvest`,
+      params ? { params } : undefined
+    );
+    return response.data;
+  },
   async getTaxReport(
     portfolioId: string | number,
     params?: { financial_year?: string; fy?: string; grandfathering_fmv?: string }
@@ -1545,6 +1933,17 @@ export const ledgerApi = {
       wireBody.broker_format = resolvedFormat;
     }
     const response = await apiClient.post(url, wireBody);
+    return response.data;
+  },
+
+  async applyCorporateAction(
+    portfolioId: number,
+    payload: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const response = await apiClient.post(
+      `/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/corporate-action`,
+      payload
+    );
     return response.data;
   },
 };
@@ -1869,12 +2268,650 @@ export const systemApi = {
     const response = await apiClient.get('/system/metrics');
     return response.data;
   },
+
+  async optimizeSqlite(): Promise<SqliteMaintenanceResponse> {
+    const response = await apiClient.post('/data/ops/sqlite-optimize');
+    return response.data;
+  },
 };
+
+export interface SqliteMaintenanceResponse {
+  db_path: string;
+  integrity_ok: boolean;
+  quick_check_result: string[] | string;
+  wal_checkpoint: Record<string, unknown>;
+  db_size_bytes: number;
+  wal_size_bytes: number;
+  optimized: boolean;
+  ran_at: string;
+}
 
 // Health check
 export const healthApi = {
   async check(): Promise<{ status: string; timestamp: string; services?: Record<string, string> }> {
     const response = await apiClient.get('/health');
+    return response.data;
+  },
+};
+
+
+// ---------------------------------------------------------------------------
+// Wave 7 Wire Shapes & API Helpers: MF+Equity X-Ray, Real Post-Tax Goal Planner, Local CAS PDF Import
+// ---------------------------------------------------------------------------
+
+export interface MfXrayDirectEquityInput {
+  symbol?: string;
+  isin?: string;
+  value_inr: number;
+}
+
+export interface MfXrayMutualFundInput {
+  scheme_code?: string;
+  isin?: string;
+  value_inr: number;
+}
+
+export interface MfXrayRequest {
+  direct_equities: MfXrayDirectEquityInput[];
+  mutual_funds: MfXrayMutualFundInput[];
+  expected_cagr_pct?: number;
+}
+
+export interface MfXrayHoldingSource {
+  type: 'direct' | 'mutual_fund' | string;
+  name: string;
+  symbol?: string | null;
+  scheme_code?: string | null;
+  isin?: string | null;
+  weight_in_fund_pct?: number | null;
+  value_inr: number;
+}
+
+export interface MfXrayLookthroughHolding {
+  isin: string | null;
+  name: string;
+  sector: string;
+  direct_value_inr: number;
+  mf_value_inr: number;
+  total_value_inr: number;
+  total_weight_pct: number;
+  sources: Array<MfXrayHoldingSource | string>;
+}
+
+export interface MfXraySectorExposure {
+  sector: string;
+  value_inr: number;
+  weight_pct: number;
+}
+
+export interface MfXrayCommonHolding {
+  isin: string;
+  name: string;
+  weight_a_pct: number;
+  weight_b_pct: number;
+  overlap_weight_pct: number;
+}
+
+export interface MfXrayOverlapPair {
+  scheme_a: string;
+  scheme_b: string;
+  scheme_a_name?: string | null;
+  scheme_b_name?: string | null;
+  overlap_pct: number;
+  common_holdings: MfXrayCommonHolding[] | number;
+}
+
+export interface MfXrayTerSchemeAudit {
+  scheme_code: string | null;
+  isin?: string | null;
+  scheme_name: string | null;
+  plan_type: string | null;
+  value_inr: number;
+  regular_ter_pct: number | null;
+  current_ter_pct?: number | null;
+  direct_ter_pct: number | null;
+  ter_spread_pct: number | null;
+  paired_scheme_code: string | null;
+  paired_direct_scheme_code?: string | null;
+  annual_drag_inr: number | null;
+  ten_year_compounded_savings_inr: number | null;
+}
+
+export interface MfXrayTerAudit {
+  expected_cagr_pct?: number;
+  schemes: MfXrayTerSchemeAudit[];
+  total_annual_ter_drag_inr: number;
+  total_10y_compounded_savings_inr: number;
+  regular_plan_count: number;
+}
+
+export interface MfXrayResponse {
+  portfolio_id?: string;
+  total_value_inr: number;
+  direct_equity_value_inr: number;
+  mutual_fund_value_inr: number;
+  lookthrough_holdings: MfXrayLookthroughHolding[];
+  sector_exposure: MfXraySectorExposure[];
+  overlap_matrix: MfXrayOverlapPair[];
+  ter_audit: MfXrayTerAudit;
+  warnings: string[];
+}
+
+export interface GoalPlannerRequest {
+  initial_corpus_inr: number;
+  monthly_sip_inr: number;
+  annual_step_up_pct: number;
+  horizon_years: number;
+  target_goal_today_inr: number;
+  expected_annual_return_pct: number;
+  annual_volatility_pct: number;
+  inflation_pct?: number | null;
+  apply_indian_ltcg_tax?: boolean;
+  ltcg_rate_pct?: number;
+  ltcg_annual_exemption_inr?: number;
+  n_simulations?: number;
+  seed?: number | null;
+}
+
+export interface GoalPlannerPercentiles {
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+}
+
+export interface GoalPlannerYearlyFanPoint {
+  year: number;
+  invested_inr: number;
+  real_p10: number;
+  real_p50: number;
+  real_p90: number;
+  nominal_p50: number;
+}
+
+export interface GoalPlannerResponse {
+  horizon_years: number;
+  inflation_pct: number;
+  inflation_source: string;
+  risk_free_rate_pct: number;
+  risk_free_source: string;
+  total_invested_inr: number;
+  target_goal_today_inr: number;
+  inflation_adjusted_target_inr: number;
+  probability_of_success_pct: number;
+  real_post_tax_percentiles: GoalPlannerPercentiles;
+  nominal_post_tax_percentiles: GoalPlannerPercentiles;
+  estimated_median_ltcg_tax_inr: number;
+  yearly_fan_chart: GoalPlannerYearlyFanPoint[];
+  required_monthly_sip_for_80pct_inr: number;
+  warnings: string[];
+}
+
+export interface CasHoldingSummaryItem {
+  isin: string;
+  scheme_name: string;
+  folio: string;
+  units: number;
+}
+
+export interface CasImportResponse {
+  status: string;
+  dry_run: boolean;
+  provider: string;
+  folios_parsed: number;
+  transactions_parsed: number;
+  transactions_imported: number;
+  duplicates_skipped: number;
+  holdings_summary: CasHoldingSummaryItem[];
+  warnings: string[];
+}
+
+export async function fetchMfXray(payload: MfXrayRequest): Promise<MfXrayResponse> {
+  const response = await apiClient.post('/mutual-funds/xray', payload);
+  return response.data;
+}
+
+export async function fetchPortfolioMfXray(
+  portfolioId: string | number = 1
+): Promise<MfXrayResponse> {
+  const response = await apiClient.get(
+    `/mutual-funds/portfolios/${encodeURIComponent(String(portfolioId))}/xray`
+  );
+  return response.data;
+}
+
+export async function runGoalPlanner(
+  payload: GoalPlannerRequest
+): Promise<GoalPlannerResponse> {
+  const response = await apiClient.post('/analytics/goal-planner', payload);
+  return response.data;
+}
+
+export async function importCasPdf(
+  portfolioId: string | number,
+  file: File,
+  options?: { password?: string; dryRun?: boolean }
+): Promise<CasImportResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (options?.password !== undefined && options.password !== '') {
+    formData.append('password', options.password);
+  }
+  formData.append('dry_run', options?.dryRun ? 'true' : 'false');
+  const response = await apiClient.post(
+    `/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/import-cas`,
+    formData,
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }
+  );
+  return response.data;
+}
+
+// ---------------------------------------------------------------------------
+// Wave 8 Wire Shapes & API Helpers: ITR-2 Schedule 112A Export & Sec 194 Dividend TDS
+// ---------------------------------------------------------------------------
+
+export interface Itr2Schedule112aRow {
+  isin: string | null;
+  symbol: string;
+  quantity: number;
+  buy_date: string;
+  sell_date: string;
+  sale_value_inr: number;
+  cost_of_acquisition_inr: number;
+  fmv_2018_per_share_inr: number | null;
+  effective_cost_inr: number;
+  ltcg_inr: number;
+}
+
+export interface AdvanceTaxBucket {
+  period: string;
+  stcg_inr: number;
+  ltcg_inr: number;
+}
+
+export interface Itr2TaxReportResponse {
+  fy: string;
+  period_start: string;
+  period_end: string;
+  portfolio_id: number;
+  schedule_112a_rows: Itr2Schedule112aRow[];
+  stcg_total_inr: number;
+  ltcg_total_inr: number;
+  ltcg_exemption_inr: number;
+  ltcg_exemption_used_inr?: number;
+  taxable_ltcg_inr: number;
+  estimated_stcg_tax_inr: number;
+  estimated_ltcg_tax_inr: number;
+  estimated_total_tax_inr?: number;
+  advance_tax_buckets: {
+    upto_jun15: AdvanceTaxBucket;
+    jun16_to_sep15: AdvanceTaxBucket;
+    sep16_to_dec15: AdvanceTaxBucket;
+    dec16_to_mar15: AdvanceTaxBucket;
+    mar16_to_mar31: AdvanceTaxBucket;
+  };
+  warnings: string[];
+}
+
+export interface DividendTdsCompanyRow {
+  symbol: string;
+  total_dividend_inr: number;
+  tds_applicable: boolean;
+  estimated_tds_inr: number;
+  recorded_tds_inr?: number;
+  payout_count: number;
+}
+
+export interface DividendTdsSummaryResponse {
+  portfolio_id: number;
+  fy: string;
+  period_start: string;
+  period_end: string;
+  threshold_inr: number;
+  tds_rate_pct: number;
+  total_dividend_inr: number;
+  total_estimated_tds_inr: number;
+  companies_above_5000_threshold: DividendTdsCompanyRow[];
+  companies: DividendTdsCompanyRow[];
+  warnings: string[];
+}
+
+export async function fetchItr2TaxReport(
+  portfolioId: string | number = 1,
+  fy: string = '2025-26'
+): Promise<Itr2TaxReportResponse> {
+  const response = await apiClient.get(
+    `/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/tax-report/export`,
+    { params: { fy, format: 'itr2_json' } }
+  );
+  return response.data;
+}
+
+export function downloadItr2Schedule112aCsvUrl(
+  portfolioId: string | number = 1,
+  fy: string = '2025-26'
+): string {
+  const params = new URLSearchParams({ fy, format: 'itr2_csv' });
+  return `${API_BASE_URL}/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/tax-report/export?${params.toString()}`;
+}
+
+export async function fetchDividendTdsSummary(
+  portfolioId: string | number = 1,
+  fy: string = '2025-26'
+): Promise<DividendTdsSummaryResponse> {
+  const response = await apiClient.get(
+    `/portfolio/portfolios/${encodeURIComponent(String(portfolioId))}/dividends/tds-summary`,
+    { params: { fy } }
+  );
+  return response.data;
+}
+
+// ============================================================================
+// Portfolio Decision & Action Center API (/api/v1/decisions/*)
+// ============================================================================
+
+export type TargetAllocationMethod =
+  | 'hrp'
+  | 'min_vol'
+  | 'risk_parity'
+  | 'equal_weight'
+  | 'max_sharpe'
+  | 'min_cvar';
+
+export type ActionTicketAction =
+  | 'BUY'
+  | 'ADD'
+  | 'TRIM'
+  | 'SELL'
+  | 'HARVEST_LTCG'
+  | 'HARVEST_STCL'
+  | 'WAIT_FOR_LTCG'
+  | 'HOLD';
+
+export type ActionTicketPriority = 'high' | 'medium' | 'low';
+
+export interface ActionPlanRequest {
+  portfolio_id?: number | null;
+  fresh_cash_inr?: number;
+  max_single_weight?: number;
+  max_sector_weight?: number;
+  target_method?: TargetAllocationMethod;
+  tax_aware?: boolean;
+  risk_budget_pct?: number | null;
+  rebalance_band_pct?: number;
+  brokerage_pct?: number;
+  include_technicals?: boolean;
+}
+
+export interface DecisionRegimeContext {
+  current_regime: string;
+  stability_pct?: number | null;
+  crash_veto_applied: boolean;
+  unavailable_reason?: string | null;
+}
+
+export interface ActionPlanSummary {
+  actionable_count: number;
+  wait_for_ltcg_count: number;
+  harvest_count: number;
+  total_buy_inr: number;
+  total_sell_inr: number;
+  estimated_tax_inr: number;
+  estimated_statutory_cost_inr: number;
+  potential_tax_saved_inr: number;
+  recommended_cash_reserve_pct: number;
+}
+
+export interface QuantitativeDrivers {
+  weight_breach_pct: number;
+  euler_risk_contribution_pct?: number | null;
+  hhi_contribution: number;
+  ltcg_cliff_days?: number | null;
+  rsi_14?: number | null;
+  trend_vs_200sma?: string | null;
+  adv_20d_inr?: number | null;
+  days_to_liquidate_at_10pct_adv?: number | null;
+  regime_state: string;
+}
+
+export interface ActionTicket {
+  ticker: string;
+  action: ActionTicketAction;
+  priority: ActionTicketPriority;
+  current_weight_pct: number;
+  target_weight_pct: number;
+  delta_weight_pct: number;
+  delta_inr: number;
+  current_price_inr?: number | null;
+  recommended_shares?: number | null;
+  timing_signal: string;
+  estimated_tax_inr: number;
+  estimated_tax_if_executed_now_inr?: number | null;
+  estimated_statutory_cost_inr: number;
+  net_benefit_rationale: string;
+  plain_english_headline: string;
+  quantitative_drivers: QuantitativeDrivers;
+}
+
+export interface FreshCashAllocationItem {
+  ticker: string;
+  current_weight_pct: number;
+  post_inflow_weight_pct: number;
+  target_weight_pct: number;
+  allocation_inr: number;
+  recommended_shares: number;
+  current_price_inr: number;
+  statutory_cost_inr: number;
+  rationale: string;
+}
+
+export interface FreshCashPlan {
+  fresh_cash_inr: number;
+  deployed_inr: number;
+  unallocated_residual_inr: number;
+  estimated_statutory_cost_inr: number;
+  capital_gains_tax_inr: number;
+  tax_avoided_note: string;
+  allocations: FreshCashAllocationItem[];
+}
+
+export interface PortfolioStatsSnapshot {
+  herfindahl_index?: number | null;
+  effective_positions?: number | null;
+  max_single_weight_pct: number;
+  top_sector_weight_pct: number;
+  annualized_volatility_pct?: number | null;
+  expected_sharpe?: number | null;
+  max_risk_contribution_pct?: number | null;
+}
+
+export interface BeforeAfterDeltas {
+  herfindahl_index?: number | null;
+  effective_positions?: number | null;
+  max_single_weight_pct?: number | null;
+  top_sector_weight_pct?: number | null;
+  annualized_volatility_pct?: number | null;
+  expected_sharpe?: number | null;
+  max_risk_contribution_pct?: number | null;
+}
+
+export interface BeforeAfterProjection {
+  before: PortfolioStatsSnapshot;
+  after: PortfolioStatsSnapshot;
+  deltas: BeforeAfterDeltas;
+  total_tax_and_cost_drag_inr: number;
+  basis_note: string;
+}
+
+export interface ActionPlanResponse {
+  status: 'ok' | 'empty_portfolio';
+  as_of: string;
+  portfolio_id?: number | null;
+  portfolio_value_inr: number;
+  fresh_cash_inr: number;
+  target_method: string;
+  cov_estimator?: string | null;
+  fallback_reason?: string | null;
+  regime_context: DecisionRegimeContext;
+  onboarding_note?: string | null;
+  summary: ActionPlanSummary;
+  tickets: ActionTicket[];
+  fresh_cash_plan?: FreshCashPlan | null;
+  before_after_projection?: BeforeAfterProjection | null;
+  data_quality_warnings: string[];
+  model_disclosure: string;
+}
+
+export interface EvaluateTradeRequest {
+  ticker: string;
+  side: 'BUY' | 'SELL';
+  amount_inr?: number | null;
+  shares?: number | null;
+  portfolio_id?: number | null;
+  max_single_weight?: number;
+  max_sector_weight?: number;
+  risk_budget_pct?: number | null;
+  brokerage_pct?: number;
+  funding?: 'fresh_cash' | 'pro_rata_trim';
+}
+
+export interface SizingCapDetail {
+  weight_pct?: number | null;
+  amount_inr?: number | null;
+  formula: string;
+  unavailable_reason?: string | null;
+}
+
+export interface SizingCapsBlock {
+  caps: Record<string, SizingCapDetail>;
+  binding_constraint: string;
+  optimal_amount_inr?: number | null;
+  optimal_shares?: number | null;
+}
+
+export interface FitSubScores {
+  diversification_fit?: number | null;
+  concentration_fit?: number | null;
+  risk_vol_fit?: number | null;
+  liquidity_timing_fit?: number | null;
+}
+
+export interface PortfolioFitScore {
+  score: number;
+  verdict: 'Strong Fit' | 'Moderate Fit (Watch Constraints)' | 'Poor Fit / High Risk';
+  sub_scores: FitSubScores;
+  measured_legs: number;
+  total_legs: number;
+}
+
+export interface MarginalImpactBlock {
+  avg_correlation_to_portfolio?: number | null;
+  marginal_vol_delta_pct?: number | null;
+  marginal_var_95_delta_pct?: number | null;
+  marginal_cvar_95_delta_pct?: number | null;
+  marginal_sharpe_delta?: number | null;
+  marginal_hhi_delta?: number | null;
+  post_trade_weight_pct: number;
+  post_trade_sector_weight_pct: number;
+  sector_cap_breached: boolean;
+}
+
+export interface StatutoryCostBreakdown {
+  stt: number;
+  stamp_duty: number;
+  exchange_txn: number;
+  sebi: number;
+  gst: number;
+  brokerage: number;
+  total_inr: number;
+  schedule_date: string;
+  fallback_reason?: string | null;
+}
+
+export interface LtcgCliffAffectedLot {
+  lot_id?: number | null;
+  acquired_date: string;
+  quantity: number;
+  days_to_ltcg: number;
+  gain_inr: number;
+  tax_saved_by_waiting_inr: number;
+}
+
+export interface LtcgCliffWarning {
+  days_to_ltcg: number;
+  tax_saved_by_waiting_inr: number;
+  affected_lots?: LtcgCliffAffectedLot[];
+  message: string;
+}
+
+export interface TimingCheckBlock {
+  timing_signal: string;
+  rsi_14?: number | null;
+  close_vs_50sma_pct?: number | null;
+  close_vs_200sma_pct?: number | null;
+  atr_14_pct?: number | null;
+  adv_20d_inr?: number | null;
+  regime_state: string;
+  ltcg_cliff_warning?: LtcgCliffWarning | null;
+  fo_ban_status: string;
+  fo_ban_reason: string;
+}
+
+export interface FifoLotConsumed {
+  lot_id?: number | null;
+  acquired_date: string;
+  quantity_disposed: number;
+  unit_cost_inr: number;
+  term_class: string;
+  days_to_ltcg: number;
+  estimated_gain_inr: number;
+  estimated_tax_inr: number;
+}
+
+export interface TradeTaxPreview {
+  stcg_gain_inr: number;
+  ltcg_gain_inr: number;
+  estimated_stcg_tax_inr: number;
+  estimated_ltcg_tax_inr: number;
+  total_estimated_tax_inr: number;
+  lots_consumed: FifoLotConsumed[];
+}
+
+export interface EvaluateTradeResponse {
+  status: 'ok' | 'price_unavailable';
+  as_of: string;
+  ticker: string;
+  side: 'BUY' | 'SELL';
+  sizing_mode?: 'auto_optimal_4cap' | 'user_specified' | null;
+  current_price_inr?: number | null;
+  proposed_amount_inr?: number | null;
+  proposed_shares?: number | null;
+  held_quantity?: number | null;
+  oversell_warning: boolean;
+  message?: string | null;
+  fit_score?: PortfolioFitScore | null;
+  sizing_caps?: SizingCapsBlock | null;
+  marginal_impact?: MarginalImpactBlock | null;
+  timing_check?: TimingCheckBlock | null;
+  statutory_costs?: StatutoryCostBreakdown | null;
+  tax_preview?: TradeTaxPreview | null;
+  warnings: string[];
+  fo_ban_status: string;
+  fo_ban_reason: string;
+  model_disclosure: string;
+}
+
+export const decisionsApi = {
+  async getActionPlan(req: ActionPlanRequest = {}): Promise<ActionPlanResponse> {
+    const response = await apiClient.post('/decisions/action-plan', req);
+    return response.data;
+  },
+
+  async evaluateTrade(req: EvaluateTradeRequest): Promise<EvaluateTradeResponse> {
+    const response = await apiClient.post('/decisions/evaluate-trade', req);
     return response.data;
   },
 };

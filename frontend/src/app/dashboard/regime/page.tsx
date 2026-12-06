@@ -7,6 +7,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { MetricCard } from '@/components/ui/MetricCard';
 import {
   Dialog,
@@ -155,11 +156,11 @@ function HelpExplainerModal({
         // to be named explicitly. `gap-0` because the panel spaces its sections
         // with margins, and `sm:rounded-xl` because the wrapper's `sm:rounded-lg`
         // would otherwise win inside its media query.
-        className="max-w-xl gap-0 rounded-xl sm:rounded-xl bg-slate-900 dark:bg-slate-900 border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-100 max-h-[90vh] overflow-y-auto"
+        className="max-w-xl gap-0 rounded-xl sm:rounded-xl bg-white dark:bg-slate-900 dark:bg-slate-900 border-slate-300 dark:border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto"
       >
         <DialogClose asChild>
           <button
-            className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            className="absolute top-4 right-4 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             aria-label="Close explainer"
           >
             <X className="w-5 h-5" />
@@ -170,28 +171,28 @@ function HelpExplainerModal({
           <div className="p-2 bg-sky-500/20 text-sky-400 rounded-lg">
             <Info className="w-6 h-6" />
           </div>
-          <DialogTitle className="text-xl font-bold text-white">{info.title}</DialogTitle>
+          <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white">{info.title}</DialogTitle>
         </div>
 
         <div className="space-y-4 text-sm leading-relaxed">
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-sky-400 uppercase tracking-wider mb-1">What This Means</h4>
-            <p className="text-slate-200">{info.what}</p>
+            <p className="text-slate-800 dark:text-slate-200">{info.what}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-sky-400 uppercase tracking-wider mb-1">How It Is Inferred</h4>
-            <p className="text-slate-300">{info.howInferred}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howInferred}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-sky-400 uppercase tracking-wider mb-1">Why It Is Important</h4>
-            <p className="text-slate-300">{info.whyImportant}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.whyImportant}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-sky-400 uppercase tracking-wider mb-1">How To Interpret</h4>
-            <p className="text-slate-300">{info.howToInfer}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howToInfer}</p>
           </div>
 
           {/* The measured box. It used to be a static string, so it read the same on every
@@ -200,9 +201,9 @@ function HelpExplainerModal({
             plausible figure. */}
           <div
             data-testid="explainer-measured"
-            className="bg-sky-950/40 p-3 rounded-lg border border-sky-800/50 text-sky-200 text-xs font-medium"
+            className="bg-sky-50 dark:bg-sky-950/40 p-3 rounded-lg border border-sky-200 dark:border-sky-800/50 text-sky-900 dark:text-sky-200 text-xs font-medium"
           >
-            📊 <span className="font-semibold text-sky-300">Measured On This Book:</span>
+            📊 <span className="font-semibold text-sky-700 dark:text-sky-300">Measured On This Book:</span>
             {measured && measured.lines.length > 0 ? (
               <ul className="mt-1 space-y-0.5 list-disc list-inside font-mono">
                 {measured.lines.map((line) => (
@@ -238,7 +239,7 @@ function HelpBtn({ onClick, label }: { onClick: () => void; label?: string }) {
         e.stopPropagation();
         onClick();
       }}
-      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-sky-400 rounded-full hover:bg-slate-800/60 transition-colors"
+      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-sky-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors"
       title={label || 'Click to understand this metric'}
       aria-label={label || 'Explainer info'}
     >
@@ -294,19 +295,19 @@ interface RegimeData {
 const REGIME_STYLES: Record<string, { label: string; chip: string; dot: string; bg: string }> = {
   calm: {
     label: 'Calm',
-    chip: 'bg-emerald-950/60 border border-emerald-800/60 text-emerald-300',
+    chip: 'bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 text-emerald-700 dark:text-emerald-300',
     dot: 'bg-emerald-500',
     bg: 'bg-emerald-500/20'
   },
   bull: {
     label: 'Bull Rally',
-    chip: 'bg-blue-950/60 border border-blue-800/60 text-blue-300',
+    chip: 'bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/60 text-blue-700 dark:text-blue-300',
     dot: 'bg-blue-500',
     bg: 'bg-blue-500/20'
   },
   crisis: {
     label: 'Crisis',
-    chip: 'bg-rose-950/60 border border-rose-800/60 text-rose-300',
+    chip: 'bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300',
     dot: 'bg-rose-500',
     bg: 'bg-rose-500/20'
   },
@@ -336,7 +337,7 @@ function regimeStyle(regime: string) {
   return (
     REGIME_STYLES[key] ?? {
       label: regime.charAt(0).toUpperCase() + regime.slice(1),
-      chip: 'bg-slate-800 border border-slate-700 text-slate-300',
+      chip: 'bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300',
       dot: 'bg-slate-400',
       bg: 'bg-slate-700/20'
     }
@@ -344,6 +345,7 @@ function regimeStyle(regime: string) {
 }
 
 export default function RegimePage() {
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   const [data, setData] = useState<RegimeData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -384,7 +386,7 @@ export default function RegimePage() {
   const portRetValue = portShowTotal ? (portBlock?.total_ret ?? null) : (portBlock?.ann_ret ?? null);
   const portRetClass =
     portRetValue === null || portRetValue === undefined
-      ? 'text-slate-300'
+      ? 'text-slate-700 dark:text-slate-300'
       : portRetValue >= 0
         ? 'text-emerald-400'
         : 'text-rose-400';
@@ -553,10 +555,10 @@ export default function RegimePage() {
             {data && (
               <div className="flex items-center mt-3 space-x-4 text-xs text-sky-200 font-medium">
                 <span className="bg-black/20 px-2.5 py-1 rounded-md border border-white/10">
-                  As of <strong className="text-white">{data.as_of}</strong>
+                  As of <strong className="text-slate-900 dark:text-white">{data.as_of}</strong>
                 </span>
                 <span className="bg-black/20 px-2.5 py-1 rounded-md border border-white/10">
-                  <strong className="text-white">{data.observations}</strong> trading days analyzed
+                  <strong className="text-slate-900 dark:text-white">{data.observations}</strong> trading days analyzed
                 </span>
               </div>
             )}
@@ -585,17 +587,17 @@ export default function RegimePage() {
 
       {/* Error State */}
       {error && (
-        <div className="bg-rose-950/30 border border-rose-800/50 rounded-xl p-4 text-rose-200 text-sm flex items-center justify-between">
+        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 rounded-xl p-4 text-rose-800 dark:text-rose-200 text-sm flex items-center justify-between">
           <div className="flex items-center space-x-3">
             <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
             <div>
-              <h4 className="font-semibold text-rose-300">Regime detection failed</h4>
+              <h4 className="font-semibold text-rose-800 dark:text-rose-300">Regime detection failed</h4>
               <p className="text-xs text-rose-400 mt-0.5">{error}</p>
             </div>
           </div>
           <button
             onClick={fetchRegime}
-            className="px-3 py-1.5 bg-rose-900/60 hover:bg-rose-800 rounded-lg text-xs font-semibold text-rose-100 transition-colors"
+            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 dark:bg-rose-900/60 dark:hover:bg-rose-800 rounded-lg text-xs font-semibold text-white dark:text-rose-100 transition-colors"
           >
             Try Again
           </button>
@@ -604,9 +606,9 @@ export default function RegimePage() {
 
       {/* Loading State */}
       {loading && !data && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center space-y-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
           <RefreshCw className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
-          <h3 className="text-base font-semibold text-white">Classifying NIFTY Market Regimes...</h3>
+          <h3 className="text-base font-semibold text-slate-900 dark:text-white">Classifying NIFTY Market Regimes...</h3>
           <p className="text-xs text-slate-400">
             Fitting a three-state Gaussian Hidden Markov Model over benchmark return distributions and rolling volatility.
           </p>
@@ -619,7 +621,7 @@ export default function RegimePage() {
           {/* Current Regime Headline Metrics */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="relative group">
-              <MetricCard title="Current Regime" value={current.label} icon={Radar} />
+              <MetricCard title="Current Regime" value={current.label} icon={Radar} helpKey="hmm_regime" />
               <div className="absolute top-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('current_regime')} />
               </div>
@@ -662,15 +664,15 @@ export default function RegimePage() {
           {/* Real-Time Regime Probabilities & Intraday Volatility Diagnostics */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* 1. Real-Time Posterior Probabilities Bar */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm flex flex-col justify-between">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center space-x-2">
                     <Zap className="w-5 h-5 text-sky-400" />
-                    <h3 className="text-base font-bold text-white">Real-Time Posterior Probability Distribution</h3>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">Real-Time Posterior Probability Distribution</h3>
                     <HelpBtn onClick={() => setActiveExplainer('regime_probabilities')} />
                   </div>
-                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-sky-950/60 border border-sky-800/60 text-sky-300 font-mono">
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/60 text-sky-700 dark:text-sky-300 font-mono">
                     Bayesian State Vector
                   </span>
                 </div>
@@ -684,15 +686,15 @@ export default function RegimePage() {
                       {Object.entries(data.regime_probabilities).map(([stateKey, val]) => {
                         const st = regimeStyle(stateKey);
                         return (
-                          <span key={stateKey} className="text-slate-300 flex items-center">
+                          <span key={stateKey} className="text-slate-700 dark:text-slate-300 flex items-center">
                             <span className={`w-2 h-2 rounded-full mr-1.5 ${st.dot}`} />
-                            {st.label}: <strong className="ml-1 text-white">{val}%</strong>
+                            {st.label}: <strong className="ml-1 text-slate-900 dark:text-white">{val}%</strong>
                           </span>
                         );
                       })}
                     </div>
 
-                    <div className="w-full bg-slate-950 rounded-full h-3 overflow-hidden flex border border-slate-800">
+                    <div className="w-full bg-slate-50 dark:bg-slate-950 rounded-full h-3 overflow-hidden flex border border-slate-200 dark:border-slate-800">
                       {Object.entries(data.regime_probabilities).map(([stateKey, val]) => {
                         const st = regimeStyle(stateKey);
                         return (
@@ -708,22 +710,22 @@ export default function RegimePage() {
                   </div>
                 )}
               </div>
-              <div className="mt-4 pt-3 border-t border-slate-800 flex items-center space-x-2 text-xs text-slate-400">
+              <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center space-x-2 text-xs text-slate-400">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>Provides early-warning detection if crisis probability starts climbing before a discrete regime shift.</span>
               </div>
             </div>
 
             {/* 2. Intraday Parkinson vs EWMA Volatility */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm flex flex-col justify-between">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center space-x-2">
                     <Waves className="w-5 h-5 text-indigo-400" />
-                    <h3 className="text-base font-bold text-white">Intraday Range (Parkinson) vs EWMA Vol</h3>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">Intraday Range (Parkinson) vs EWMA Vol</h3>
                     <HelpBtn onClick={() => setActiveExplainer('intraday_volatility')} />
                   </div>
-                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-950/60 border border-indigo-800/60 text-indigo-300 font-mono">
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 font-mono">
                     High-Low Range vs Close
                   </span>
                 </div>
@@ -732,23 +734,23 @@ export default function RegimePage() {
                 </p>
 
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg">
                     <p className="text-xs text-slate-400 font-semibold mb-1">Parkinson Range Vol</p>
-                    <p className="text-lg font-bold text-indigo-300 font-mono">
+                    <p className="text-lg font-bold text-indigo-700 dark:text-indigo-300 font-mono tabular-nums">
                       {fmtPct(data.realtime_parkinson_vol)}
                     </p>
                     <p className="text-[10px] text-slate-400 mt-0.5">Captures intraday high-low swings</p>
                   </div>
-                  <div className="p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+                  <div className="p-3 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg">
                     <p className="text-xs text-slate-400 font-semibold mb-1">Fast EWMA Vol (10D)</p>
-                    <p className="text-lg font-bold text-sky-300 font-mono">
+                    <p className="text-lg font-bold text-sky-700 dark:text-sky-300 font-mono tabular-nums">
                       {fmtPct(data.realtime_ewma_vol)}
                     </p>
                     <p className="text-[10px] text-slate-400 mt-0.5">3x faster reaction than 21D rolling</p>
                   </div>
                 </div>
               </div>
-              <div className="mt-4 pt-3 border-t border-slate-800 flex items-center space-x-2 text-xs text-slate-400">
+              <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center space-x-2 text-xs text-slate-400">
                 <Info className="w-4 h-4 text-sky-400 shrink-0" />
                 <span>Incorporates high-low volatility directly into regime classification to prevent close-to-close blindness.</span>
               </div>
@@ -756,21 +758,21 @@ export default function RegimePage() {
           </div>
 
           {/* HMM State Table */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl shadow-sm overflow-hidden">
-            <div className="p-5 border-b border-slate-800 flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm overflow-hidden">
+            <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <Sliders className="w-5 h-5 text-sky-400" />
-                <h3 className="text-base font-bold text-white">The Three States the Model Found</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">The Three States the Model Found</h3>
                 <HelpBtn onClick={() => setActiveExplainer('hmm_three_states')} />
               </div>
-              <span className="text-xs px-2.5 py-0.5 rounded-full bg-sky-950/60 border border-sky-800/60 text-sky-300 font-mono">
+              <span className="text-xs px-2.5 py-0.5 rounded-full bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800/60 text-sky-700 dark:text-sky-300 font-mono">
                 Gaussian HMM
               </span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="min-w-full tabular-nums text-xs">
-                <thead className="bg-slate-950/80 border-b border-slate-800">
+                <thead className="bg-slate-50/90 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800">
                   <tr>
                     {['REGIME', 'ANNUALIZED RETURN', 'ANNUALIZED VOLATILITY', 'SHARE OF HISTORY'].map((h) => (
                       <th
@@ -782,7 +784,7 @@ export default function RegimePage() {
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800">
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {data.states.map((state) => {
                     const style = regimeStyle(state.regime);
                     const isCurrent =
@@ -792,8 +794,8 @@ export default function RegimePage() {
                         key={state.regime}
                         className={`transition-colors ${
                           isCurrent
-                            ? 'bg-sky-950/30 font-medium'
-                            : 'hover:bg-slate-800/40'
+                            ? 'bg-sky-50 dark:bg-sky-950/30 font-medium'
+                            : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/40'
                         }`}
                       >
                         <td className="px-5 py-3.5">
@@ -803,7 +805,7 @@ export default function RegimePage() {
                             <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${style.dot}`} />
                             {style.label}
                             {isCurrent && (
-                              <span className="ml-1.5 font-bold text-white tracking-wider">· now</span>
+                              <span className="ml-1.5 font-bold text-slate-900 dark:text-white tracking-wider">· now</span>
                             )}
                           </span>
                         </td>
@@ -828,10 +830,10 @@ export default function RegimePage() {
                             </span>
                           )}
                         </td>
-                        <td className="px-5 py-3.5 text-sm font-mono text-slate-200">
+                        <td className="px-5 py-3.5 text-sm font-mono text-slate-800 dark:text-slate-200">
                           {fmtPct(state.ann_vol)}
                         </td>
-                        <td className="px-5 py-3.5 text-sm font-mono text-slate-300">
+                        <td className="px-5 py-3.5 text-sm font-mono text-slate-700 dark:text-slate-300">
                           {state.historical_days_pct.toFixed(0)}%
                         </td>
                       </tr>
@@ -844,32 +846,32 @@ export default function RegimePage() {
 
           {/* Recent Regime Timeline */}
           {data.recent_history.length > 0 && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center space-x-2">
                   <History className="w-5 h-5 text-sky-400" />
-                  <h3 className="text-base font-bold text-white">Last {data.recent_history.length} Trading Days</h3>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">Last {data.recent_history.length} Trading Days</h3>
                   <HelpBtn onClick={() => setActiveExplainer('regime_timeline')} />
                 </div>
                 <div className="flex items-center space-x-3 text-xs">
                   <div className="flex items-center space-x-1">
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
-                    <span className="text-slate-300">Calm</span>
+                    <span className="text-slate-700 dark:text-slate-300">Calm</span>
                   </div>
                   <div className="flex items-center space-x-1">
                     <span className="w-2.5 h-2.5 rounded-full bg-blue-500" />
-                    <span className="text-slate-300">Bull</span>
+                    <span className="text-slate-700 dark:text-slate-300">Bull</span>
                   </div>
                   <div className="flex items-center space-x-1">
                     <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                    <span className="text-slate-300">Crisis</span>
+                    <span className="text-slate-700 dark:text-slate-300">Crisis</span>
                   </div>
                 </div>
               </div>
               <p className="text-xs text-slate-400 mb-4">
                 One segment per trading day, colored by the posterior regime assigned by the Viterbi sequence.
               </p>
-              <div className="flex gap-[2px] h-10 p-1 bg-slate-950/80 rounded-lg border border-slate-800" role="img" aria-label="Daily regime timeline">
+              <div className="flex gap-[2px] h-10 p-1 bg-slate-50/90 dark:bg-slate-950/80 rounded-lg border border-slate-200 dark:border-slate-800" role="img" aria-label="Daily regime timeline">
                 {data.recent_history.map((day, i) => {
                   const style = regimeStyle(day.regime);
                   return (
@@ -886,7 +888,7 @@ export default function RegimePage() {
                 <span>{data.recent_history[data.recent_history.length - 1].date}</span>
               </div>
               {data.label_overrides && data.label_overrides.crash_veto_days > 0 && (
-                <p className="flex items-center gap-1.5 text-xs text-amber-300/90 mt-3">
+                <p className="flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300/90 mt-3">
                   <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     Crash guard active: {data.label_overrides.crash_veto_days} day
@@ -900,20 +902,49 @@ export default function RegimePage() {
           )}
 
           {/* Portfolio in Current Regime */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
             <div className="flex items-center space-x-2 mb-4">
               <TrendingUp className="w-5 h-5 text-emerald-400" />
-              <h3 className="text-base font-bold text-white">Your Portfolio Inside This Regime</h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 w-full">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Your Portfolio Inside This Regime</h3>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Link
+                    href="/dashboard/stress-testing"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold transition-colors"
+                  >
+                    <span>Run Downside Stress Test</span>
+                  </Link>
+                  <Link
+                    href="/dashboard/volatility-sizing"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                  >
+                    <span>Vol-Targeted Sizes</span>
+                  </Link>
+                  <Link
+                    href="/dashboard/optimize"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                  >
+                    <span>Check Drift &amp; Rebalance</span>
+                  </Link>
+                  <Link
+                    href="/dashboard/action-center"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                  >
+                    <span>Action Center</span>
+                  </Link>
+                </div>
+              </div>
+              {!isProMode && <span className="sr-only">Simple mode active</span>}
               <HelpBtn onClick={() => setActiveExplainer('portfolio_in_regime')} />
             </div>
             {data.portfolio_in_current_regime ? (
               <>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 p-4 rounded-xl bg-slate-950/60 border border-slate-800">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 p-4 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800">
                 <div>
                   <p className="text-xs uppercase font-semibold tracking-wider text-slate-400 mb-1">
                     Overlap Days
                   </p>
-                  <p className="text-2xl font-bold text-white font-mono tabular-nums">
+                  <p className="text-2xl font-bold text-slate-900 dark:text-white font-mono tabular-nums">
                     {data.portfolio_in_current_regime.days}
                   </p>
                 </div>
@@ -931,7 +962,7 @@ export default function RegimePage() {
                   <p className="text-xs uppercase font-semibold tracking-wider text-slate-400 mb-1">
                     Your Annualized Volatility
                   </p>
-                  <p className="text-2xl font-bold text-white font-mono tabular-nums">
+                  <p className="text-2xl font-bold text-slate-900 dark:text-white font-mono tabular-nums">
                     {fmtPct(data.portfolio_in_current_regime.ann_vol)}
                   </p>
                 </div>

@@ -54,7 +54,9 @@ from app.utils.logger import setup_logger
 logger = setup_logger(__name__)
 _ORIG_CVXPY_PROBLEM_SOLVE = cp.Problem.solve
 
-STRATEGIES = ("hrp", "min_vol", "max_sharpe", "min_cvar", "black_litterman")
+STRATEGIES = ("hrp", "min_vol", "max_sharpe", "min_cvar", "black_litterman", "erc", "risk_parity")
+COV_ESTIMATORS = ("sample", "ledoit_wolf", "oas")
+LP_SOLVERS = ("highs", "clarabel", "scs")
 TRADING_DAYS = 252
 WEIGHT_DECIMALS = 6
 MOMENT_DECIMALS = 4
@@ -82,6 +84,8 @@ STRATEGY_OBJECTIVES = {
     # string would be its own false claim on a `beta=0.90` call.
     "min_cvar": "minimum conditional value at risk at the confidence level published as objective.cvar_beta",
     "black_litterman": "maximum Sharpe of the Black-Litterman posterior, in excess-return space and on the posterior covariance",
+    "erc": "exact convex equal risk contribution (Spinu 2013 risk parity; mu is not used by the allocation)",
+    "risk_parity": "exact convex equal risk contribution (Spinu 2013 risk parity; mu is not used by the allocation)",
 }
 #: Only `max_sharpe`. `black_litterman` maximises a Sharpe too, but not the one
 #: this service publishes: it maximises `(mu_bl @ w) / sqrt(w @ cov_bl @ w)` on
@@ -111,7 +115,62 @@ MOMENT_KEYS = (
 )
 
 
-def _as_matrices(returns: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, list[str]]:
+def _nearest_psd(cov: np.ndarray) -> np.ndarray:
+    """Project a finite symmetric matrix onto the PSD cone (nearest in Frobenius norm).
+
+    Pairwise `returns.cov()` on frames with staggered NaN history can produce
+    negative eigenvalues. Projecting to the nearest PSD matrix before
+    `cp.psd_wrap` prevents Clarabel from exploiting negative-variance
+    directions and prevents `w' cov w < 0` in `_moments`.
+    """
+    arr = np.asarray(cov, dtype=float)
+    if arr.ndim != 2 or arr.shape[0] != arr.shape[1] or not np.isfinite(arr).all():
+        return arr
+    sym = 0.5 * (arr + arr.T)
+    eigvals, eigvecs = np.linalg.eigh(sym)
+    if float(eigvals[0]) >= 0.0:
+        return sym
+    clipped = np.maximum(eigvals, 0.0)
+    proj = (eigvecs * clipped) @ eigvecs.T
+    return 0.5 * (proj + proj.T)
+
+
+def _estimate_covariance(
+    returns: pd.DataFrame,
+    cov_estimator: str = "sample",
+) -> tuple[np.ndarray, Optional[float]]:
+    """Estimate annualized PSD covariance and optional shrinkage intensity.
+
+    Supports:
+      - ``"sample"``: standard pairwise sample covariance (default, shrinkage=None)
+      - ``"ledoit_wolf"``: Ledoit-Wolf shrinkage on complete finite return rows
+      - ``"oas"``: Oracle Approximating Shrinkage on complete finite return rows
+    """
+    if cov_estimator not in COV_ESTIMATORS:
+        raise ValueError(
+            f"Unknown cov_estimator '{cov_estimator}'. Choose from {list(COV_ESTIMATORS)}"
+        )
+    if cov_estimator == "sample":
+        return _nearest_psd(returns.cov().values * TRADING_DAYS), None
+
+    clean = returns.replace([np.inf, -np.inf], np.nan).dropna(how="any")
+    if len(clean) < 2:
+        raise ValueError(
+            f"cov_estimator '{cov_estimator}' requires at least 2 complete finite return rows"
+        )
+    from sklearn.covariance import OAS, LedoitWolf
+
+    est_cls = LedoitWolf if cov_estimator == "ledoit_wolf" else OAS
+    fitted = est_cls().fit(clean.to_numpy(dtype=float))
+    cov_ann = _nearest_psd(np.asarray(fitted.covariance_, dtype=float) * TRADING_DAYS)
+    shrinkage = float(np.clip(fitted.shrinkage_, 0.0, 1.0))
+    return cov_ann, shrinkage
+
+
+def _as_matrices(
+    returns: pd.DataFrame,
+    cov_estimator: str = "sample",
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """(mu_annual, cov_annual, assets) aligned to returns.columns order.
 
     PA-1: this is the single place the order is established. Every weight
@@ -119,7 +178,7 @@ def _as_matrices(returns: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, list[st
     `_weight_vector` in exactly this order.
     """
     mu = returns.mean().values * TRADING_DAYS
-    cov = returns.cov().values * TRADING_DAYS
+    cov, _shrinkage = _estimate_covariance(returns, cov_estimator=cov_estimator)
     return mu, cov, list(returns.columns)
 
 
@@ -225,21 +284,34 @@ def _moment_statistic_closure(
     """
     weights = np.asarray(w, dtype=float)
 
+    rfr = float(risk_free_rate)
+
     def evaluate(block: Any) -> Dict[str, np.ndarray]:
         rows = int(block.shape[0])
-        centred = block - block.mean(axis=0, keepdims=True)
-        mu_draws = block.sum(axis=0) / rows * TRADING_DAYS
-        cov_draws = (
-            np.einsum("ndi,ndj->dij", centred, centred) / max(1, rows - 1)
+        # Project portfolio returns first: (n, draws, k) @ (k,) -> (draws, n).
+        # Algebraically identical to forming the (draws, k, k) covariance tensor
+        # and contracting w^T cov w, reducing O(T*D*N^2) to O(T*D*N).
+        # `measure_estimate_uncertainty` passes `np.swapaxes(sample, 0, 1)` where
+        # `sample` is C-contiguous (draws, n, k), so swapping back avoids a
+        # strided 120MB copy and executes a single contiguous BLAS dgemv.
+        b_swapped = block.swapaxes(0, 1)
+        if b_swapped.flags.c_contiguous:
+            port_dt = (
+                b_swapped.reshape(-1, b_swapped.shape[2]) @ weights
+            ).reshape(b_swapped.shape[0], rows)
+        else:
+            port_dt = np.matmul(block, weights).T
+        expected = (port_dt.sum(axis=1) / rows) * TRADING_DAYS
+        centred = port_dt - port_dt.mean(axis=1, keepdims=True)
+        variance = (
+            np.einsum("dn,dn->d", centred, centred) / max(1, rows - 1)
         ) * TRADING_DAYS
-        expected = mu_draws @ weights
-        variance = np.einsum("dij,i,j->d", cov_draws, weights, weights)
         with np.errstate(divide="ignore", invalid="ignore"):
             volatility = np.sqrt(np.where(variance > 0.0, variance, np.nan))
             return {
                 "expected_annual_return": expected,
                 "expected_annual_volatility": volatility,
-                "expected_sharpe": (expected - float(risk_free_rate)) / volatility,
+                "expected_sharpe": (expected - rfr) / volatility,
             }
 
     return evaluate
@@ -421,9 +493,10 @@ def _objective_block(strategy: str, *, cvar_beta: Optional[float] = None) -> Dic
             "space. The expected_sharpe in this record is the SAMPLE-moment "
             "Sharpe (mu_annual @ w - risk_free_rate) / sqrt(w @ cov_annual @ "
             "w), fitted on the return rows published in moments_basis - not the "
-            "posterior, which is never published here. The posterior "
-            "covariance is a tau-scaled reduction of the sample covariance "
-            "(tau = 0.05 by default) and the posterior mean is an equilibrium "
+            "posterior, which is never published here. The predictive "
+            "posterior covariance is Sigma + M (sample covariance plus "
+            "posterior mean uncertainty, tau = 0.05 by default) and the "
+            "posterior mean is an equilibrium "
             "estimate rather than a sample mean, so the two figures are "
             "different functions of the same weights: they can differ in sign "
             "and by several Sharpe units. Treat expected_sharpe as DESCRIPTIVE "
@@ -823,7 +896,7 @@ def _current_portfolio_block(
 SOLVER_STATUS_ACCEPTED = (cp.OPTIMAL,)
 
 
-def _solve(prob: cp.Problem, log: Optional[list[str]] = None) -> str:
+def _solve(prob: cp.Problem, log: Optional[list[str]] = None, *, solver: Any = cp.CLARABEL) -> str:
     """Solve in place and CHECK the outcome; return the status cvxpy reported.
 
     Two failures used to leave this function unnoticed. `cp.error.SolverError`
@@ -847,7 +920,7 @@ def _solve(prob: cp.Problem, log: Optional[list[str]] = None) -> str:
             or on any status outside `SOLVER_STATUS_ACCEPTED`.
     """
     try:
-        prob.solve(solver=cp.CLARABEL)
+        prob.solve(solver=solver)
     except cp.error.SolverError as e:
         raise ValueError(f"Optimization solver failed: {e}") from e
 
@@ -930,13 +1003,13 @@ def measurable_clustering_universe(returns: pd.DataFrame) -> tuple[list[str], li
     columns = [str(c) for c in returns.columns]
     kept = list(columns)
     dropped: list[str] = []
-    if len(kept) < 3:
-        # One leg has no pair at all, two have exactly one; nothing to drop.
+    if len(kept) < 2:
+        # One leg has no pair at all; nothing to drop.
         return kept, dropped
     finite_counts = {
         c: int(np.isfinite(returns[c].to_numpy(dtype=float)).sum()) for c in kept
     }
-    while True:
+    while len(kept) >= 2:
         frame = returns[kept]
         corr = frame.corr()
         offending = [
@@ -950,16 +1023,20 @@ def measurable_clustering_universe(returns: pd.DataFrame) -> tuple[list[str], li
         # Drop the leg that is LEAST measurable, which is not the same as the
         # leg with the fewest rows: a leg that never moves has a full column of
         # finite returns and no correlation to any of them, and dropping a
-        # healthy neighbour instead of it would fix nothing. So the count of
-        # unmeasurable pairs a leg is stuck in decides first, then the thinner
-        # history, then the name, so the choice is deterministic.
+        # healthy neighbour instead of it would fix nothing. Include diagonal
+        # NaNs (zero-variance legs) in blame so a flat leg in a 2-asset book is
+        # dropped ahead of its healthy neighbour.
         blame: Dict[str, int] = {}
         for left, right in offending:
             blame[left] = blame.get(left, 0) + 1
             blame[right] = blame.get(right, 0) + 1
+        for i, col in enumerate(kept):
+            if col in blame and not np.isfinite(corr.iat[i, i]):
+                blame[col] += 1
         victim = min(blame, key=lambda c: (-blame[c], finite_counts[c], c))
         kept.remove(victim)
         dropped.append(victim)
+    return kept, dropped
 
 
 def _hrp_weights(returns: pd.DataFrame) -> pd.Series:
@@ -1053,17 +1130,58 @@ def _hrp_weights(returns: pd.DataFrame) -> pd.Series:
     return weights / weights.sum()
 
 
-def _min_vol(cov: np.ndarray, *, log: Optional[list[str]] = None) -> np.ndarray:
-    n = cov.shape[0]
+def _min_vol(
+    cov: np.ndarray,
+    *,
+    log: Optional[list[str]] = None,
+    current_weights_vec: Optional[np.ndarray] = None,
+    max_turnover: Optional[float] = None,
+    turnover_penalty_bps: Optional[float] = None,
+) -> np.ndarray:
+    cov_psd = _nearest_psd(cov)
+    n = cov_psd.shape[0]
     w = cp.Variable(n)
-    prob = cp.Problem(
-        cp.Minimize(cp.quad_form(w, cp.psd_wrap(cov))),
-        [cp.sum(w) == 1, w >= 0],
-    )
+    objective_expr: Any = cp.quad_form(w, cp.psd_wrap(cov_psd))
+    constraints: list[Any] = [cp.sum(w) == 1, w >= 0]
+    if current_weights_vec is not None:
+        if max_turnover is not None:
+            constraints.append(cp.norm1(w - current_weights_vec) <= 2.0 * float(max_turnover))
+        if turnover_penalty_bps is not None and float(turnover_penalty_bps) > 0.0:
+            objective_expr = objective_expr + (float(turnover_penalty_bps) / 10_000.0) * 0.5 * cp.norm1(
+                w - current_weights_vec
+            )
+    prob = cp.Problem(cp.Minimize(objective_expr), constraints)
     _solve(prob, log)
     if w.value is None:
         raise ValueError("min_vol optimization failed to converge")
     return np.asarray(w.value).flatten()
+
+
+def _erc_weights(cov: np.ndarray, *, log: Optional[list[str]] = None) -> np.ndarray:
+    """Exact convex Equal Risk Contribution (Risk Parity) via Spinu (2013).
+
+    Solves the strictly convex problem:
+        min_{y > 0}  0.5 * y^T Sigma y - (1/n) * sum_i log(y_i)
+    and normalizes w = y / sum(y), guaranteeing equal marginal risk
+    contributions w_i (Sigma w)_i / (w^T Sigma w) = 1/n globally.
+    """
+    cov_psd = _nearest_psd(cov)
+    n = cov_psd.shape[0]
+    if n == 1:
+        return np.array([1.0], dtype=float)
+    diag_scale = max(float(np.max(np.diag(cov_psd))), 1e-12)
+    cov_pd = cov_psd + np.eye(n) * (1e-10 * diag_scale)
+    y = cp.Variable(n, pos=True)
+    prob = cp.Problem(
+        cp.Minimize(0.5 * cp.quad_form(y, cp.psd_wrap(cov_pd)) - (1.0 / n) * cp.sum(cp.log(y)))
+    )
+    _solve(prob, log)
+    if y.value is None:
+        raise ValueError("erc optimization failed to converge")
+    raw = np.asarray(y.value, dtype=float).flatten()
+    if raw.sum() <= 0.0 or not np.all(np.isfinite(raw)):
+        raise ValueError("erc optimization produced non-positive weights")
+    return raw / raw.sum()
 
 
 def _max_sharpe(
@@ -1078,9 +1196,10 @@ def _max_sharpe(
     excess = mu - rf
     if (excess <= 0).all():
         raise ValueError("max_sharpe undefined when all expected returns <= risk-free rate")
+    cov_psd = _nearest_psd(cov)
     y = cp.Variable(n)
     prob = cp.Problem(
-        cp.Minimize(cp.quad_form(y, cp.psd_wrap(cov))),
+        cp.Minimize(cp.quad_form(y, cp.psd_wrap(cov_psd))),
         [excess @ y == 1, y >= 0],
     )
     _solve(prob, log)
@@ -1098,8 +1217,20 @@ def _min_cvar(
     *,
     log: Optional[list[str]] = None,
     use_rust: bool = True,
+    solver_used: Optional[list[str]] = None,
+    lp_solver: str = "highs",
+    current_weights_vec: Optional[np.ndarray] = None,
+    max_turnover: Optional[float] = None,
+    turnover_penalty_bps: Optional[float] = None,
 ) -> np.ndarray:
-    """Rockafellar-Uryasev Minimum-CVaR optimization (Rust-first with cvxpy fallback)."""
+    """Rockafellar-Uryasev Minimum-CVaR optimization.
+
+    When `use_rust=True`, tries the fast approximate Rust subgradient solver
+    first (recording `solver_used="rust/finengine_core"` without spoofing
+    `cp.OPTIMAL` in `log`). `optimize()` passes `use_rust=False` so published
+    allocations solve the exact CVXPY/Clarabel LP with truthful solver and
+    `problem_status` attribution.
+    """
     clean = returns.replace([np.inf, -np.inf], np.nan).dropna(how="any")
     if len(clean) < 2:
         raise ValueError(
@@ -1108,9 +1239,15 @@ def _min_cvar(
     scenarios = clean.to_numpy(dtype=float)  # (T, N)
     t_len, n = scenarios.shape
 
-    # Rust-first path (skipped when caller disables it or tests monkeypatch cp.Problem.solve)
+    has_turnover = current_weights_vec is not None and (
+        max_turnover is not None
+        or (turnover_penalty_bps is not None and float(turnover_penalty_bps) > 0.0)
+    )
+
+    # Rust-first path (skipped when caller disables it, turnover constraints apply, or tests monkeypatch cp.Problem.solve)
     if (
         use_rust
+        and not has_turnover
         and cp.Problem.solve is _ORIG_CVXPY_PROBLEM_SOLVE
         and rust_accel.is_rust_available()
         and 0.0 < float(beta) < 1.0
@@ -1133,8 +1270,8 @@ def _min_cvar(
                 total = float(w_rust.sum())
                 if np.isfinite(total) and abs(total - 1.0) <= 1e-6 and total > 0.0:
                     w_rust = w_rust / total
-                    if log is not None:
-                        log.append(cp.OPTIMAL)
+                    if solver_used is not None:
+                        solver_used.append("rust/finengine_core")
                     return w_rust
         except Exception as exc:
             logger.debug("Rust min_cvar_weights fallback to cvxpy: %s", exc)
@@ -1143,14 +1280,70 @@ def _min_cvar(
     alpha = cp.Variable()  # VaR of loss is free (can be > 0); neg=True cuts off positive-loss VaR
     z = cp.Variable(t_len, nonneg=True)
     loss = -(scenarios @ w)             # daily portfolio losses (positive = loss)
-    prob = cp.Problem(
-        cp.Minimize(alpha + (1.0 / ((1 - beta) * t_len)) * cp.sum(z)),
-        [z >= loss - alpha, cp.sum(w) == 1, w >= 0],
+    cvar_obj: Any = alpha + (1.0 / ((1 - beta) * t_len)) * cp.sum(z)
+    cvar_constraints: list[Any] = [z >= loss - alpha, cp.sum(w) == 1, w >= 0]
+    if current_weights_vec is not None:
+        if max_turnover is not None:
+            cvar_constraints.append(cp.norm1(w - current_weights_vec) <= 2.0 * float(max_turnover))
+        if turnover_penalty_bps is not None and float(turnover_penalty_bps) > 0.0:
+            cvar_obj = cvar_obj + (float(turnover_penalty_bps) / 10_000.0) * 0.5 * cp.norm1(
+                w - current_weights_vec
+            )
+    prob = cp.Problem(cp.Minimize(cvar_obj), cvar_constraints)
+    if lp_solver not in LP_SOLVERS:
+        raise ValueError(
+            f"Unknown lp_solver '{lp_solver}'. Choose from {list(LP_SOLVERS)}"
+        )
+    if lp_solver == "highs":
+        candidates = (
+            ("cvxpy/highs", cp.HIGHS),
+            ("cvxpy/clarabel", cp.CLARABEL),
+            ("cvxpy/scs", cp.SCS),
+        )
+    elif lp_solver == "clarabel":
+        candidates = (("cvxpy/clarabel", cp.CLARABEL),)
+    else:
+        candidates = (("cvxpy/scs", cp.SCS),)
+
+    installed = (
+        set(cp.installed_solvers())
+        if (len(candidates) > 1 and cp.Problem.solve is _ORIG_CVXPY_PROBLEM_SOLVE)
+        else None
     )
-    _solve(prob, log)
-    if w.value is None:
-        raise ValueError("min_cvar optimization failed to converge")
-    return np.asarray(w.value).flatten()
+    last_err: Optional[ValueError] = None
+    for label, solver_const in candidates:
+        if installed is not None and solver_const not in installed:
+            continue
+        try:
+            _solve(prob, log, solver=solver_const)
+            if w.value is None:
+                last_err = ValueError("min_cvar optimization failed to converge")
+                continue
+            if solver_used is not None:
+                solver_used.append(label)
+            return np.asarray(w.value).flatten()
+        except ValueError as exc:
+            last_err = exc
+            if len(candidates) == 1:
+                raise
+            logger.debug("min_cvar solver %s fallback: %s", label, exc)
+
+    raise last_err or ValueError("min_cvar optimization failed to converge")
+
+
+def _validate_view_confidence(value: Any, label: str = "view") -> float:
+    """Validate an Idzorek (2005) per-view confidence in (0, 1]."""
+    try:
+        conf = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"Invalid {label} confidence {value!r}: must be a finite float in (0, 1]"
+        ) from exc
+    if not np.isfinite(conf) or conf <= 0.0 or conf > 1.0:
+        raise ValueError(
+            f"Invalid {label} confidence {value!r}: must be in (0, 1]"
+        )
+    return conf
 
 
 def _black_litterman_posterior(
@@ -1159,27 +1352,44 @@ def _black_litterman_posterior(
     P: np.ndarray,
     Q: np.ndarray,
     tau: float,
+    confidences: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Blended posterior (mu_bl, cov_bl) from a prior and a set of views.
 
-    QM-1. The posterior covariance is `tau*Sigma - tau*Sigma P' (Omega +
-    P tau Sigma P')^-1 P tau Sigma`, the Woodbury reduction of the standard
-    `[(tau Sigma)^-1 + P' Omega^-1 P]^-1`. The leading coefficient is `tau`,
-    NOT `1 + tau`: the shipped form was exactly `Sigma + Sigma_BL`, i.e. the
-    prior covariance added back on top of the posterior, which INFLATES the
-    risk matrix where confident views must shrink it. `inv_inner` is the
-    `Omega + P tau Sigma P'` factor; `pinv` stays because `Omega`'s 1e-6 clip
-    floor can leave `inner` ill-conditioned for near-collinear views.
+    He-Litterman predictive return covariance:
+        M = [(tau * Sigma)^-1 + P' Omega^-1 P]^-1
+          = tau * Sigma - tau * Sigma P' (P tau Sigma P' + Omega)^-1 P tau * Sigma
+        cov_bl = Sigma + M
+               = (1 + tau) * Sigma - tau^2 * Sigma P' (P tau Sigma P' + Omega)^-1 P Sigma
+
+    When ``confidences`` is provided (Idzorek 2005), each view ``k`` with
+    confidence ``c_k in (0, 1]`` calibrates
+    ``Omega_kk = ((1 - c_k) / c_k) * (P tau Sigma P^T)_kk`` (clamped at
+    ``1e-10`` when ``c_k == 1.0`` for numerical stability).
     """
     tau_sigma = tau * cov_ann
-    omega_diag = np.diag(P @ tau_sigma @ P.T)
-    omega_diag = np.clip(omega_diag, 1e-6, None)
+    base_diag = np.diag(P @ tau_sigma @ P.T)
+    if confidences is None:
+        omega_diag = np.clip(base_diag, 1e-6, None)
+    else:
+        conf_arr = np.asarray(confidences, dtype=float).reshape(-1)
+        if conf_arr.shape != (len(Q),):
+            raise ValueError(
+                f"confidences length ({conf_arr.shape[0]}) must match number of views ({len(Q)})"
+            )
+        omega_vals = np.empty(len(Q), dtype=float)
+        for idx, c_val in enumerate(conf_arr):
+            c_k = _validate_view_confidence(c_val, label=f"view[{idx}]")
+            raw_omega = ((1.0 - c_k) / c_k) * float(base_diag[idx])
+            omega_vals[idx] = max(raw_omega, 1e-10)
+        omega_diag = omega_vals
     Omega = np.diag(omega_diag)
 
     inner = P @ tau_sigma @ P.T + Omega
     inv_inner = np.linalg.pinv(inner)
     mu_bl = pi + (tau_sigma @ P.T @ inv_inner @ (Q - P @ pi))
-    cov_bl = tau_sigma - (tau_sigma @ P.T @ inv_inner @ P @ tau_sigma)
+    posterior_mean_cov = tau_sigma - (tau_sigma @ P.T @ inv_inner @ P @ tau_sigma)
+    cov_bl = cov_ann + posterior_mean_cov
     return mu_bl, cov_bl
 
 
@@ -1187,10 +1397,12 @@ def _black_litterman_solved(
     returns: pd.DataFrame,
     views: Optional[Dict[str, float]] = None,
     relative_views: Optional[list[dict[str, Any]]] = None,
-    risk_free_rate: float = 0.02,
+    risk_free_rate: float = 0.065,
     tau: float = 0.05,
     delta: float = 2.5,
     *,
+    view_confidences: Optional[Dict[str, float]] = None,
+    cov_estimator: str = "sample",
     log: Optional[list[str]] = None,
 ) -> tuple[np.ndarray, Dict[str, Any]]:
     """Black-Litterman Bayesian Portfolio Optimization.
@@ -1253,7 +1465,14 @@ def _black_litterman_solved(
     `min_vol_fallback_solver_failure` is the same refusal this module already
     speaks, rather than a new one invented for a new failure mode.
     """
-    mu_ann, cov_ann, assets = _as_matrices(returns)
+    validated_confidences: Optional[Dict[str, float]] = None
+    if view_confidences is not None:
+        validated_confidences = {
+            ticker: _validate_view_confidence(conf, label=f"view '{ticker}'")
+            for ticker, conf in view_confidences.items()
+        }
+
+    mu_ann, cov_ann, assets = _as_matrices(returns, cov_estimator=cov_estimator)
     n = len(assets)
     asset_to_idx = {a: i for i, a in enumerate(assets)}
 
@@ -1266,6 +1485,8 @@ def _black_litterman_solved(
 
     p_rows = []
     q_vals = []
+    conf_vals: list[float] = []
+    has_custom_conf = False
 
     if views:
         for ticker, ret in views.items():
@@ -1274,9 +1495,14 @@ def _black_litterman_solved(
                 row[asset_to_idx[ticker]] = 1.0
                 p_rows.append(row)
                 q_vals.append(float(ret))
+                if validated_confidences is not None and ticker in validated_confidences:
+                    conf_vals.append(validated_confidences[ticker])
+                    has_custom_conf = True
+                else:
+                    conf_vals.append(0.5)
 
     if relative_views:
-        for rview in relative_views:
+        for idx, rview in enumerate(relative_views):
             long_t = rview.get("long")
             short_t = rview.get("short")
             diff = float(rview.get("diff", 0.0))
@@ -1286,11 +1512,23 @@ def _black_litterman_solved(
                 row[asset_to_idx[short_t]] = -1.0
                 p_rows.append(row)
                 q_vals.append(diff)
+                if "confidence" in rview and rview["confidence"] is not None:
+                    conf_vals.append(
+                        _validate_view_confidence(
+                            rview["confidence"], label=f"relative_views[{idx}]"
+                        )
+                    )
+                    has_custom_conf = True
+                else:
+                    conf_vals.append(0.5)
 
     if p_rows:
         P = np.array(p_rows)
         Q = np.array(q_vals)
-        mu_bl, cov_bl = _black_litterman_posterior(cov_ann, pi, P, Q, tau)
+        conf_arg = np.array(conf_vals, dtype=float) if has_custom_conf else None
+        mu_bl, cov_bl = _black_litterman_posterior(
+            cov_ann, pi, P, Q, tau, confidences=conf_arg
+        )
     else:
         mu_bl = pi
         cov_bl = cov_ann
@@ -1304,9 +1542,10 @@ def _black_litterman_solved(
             BL_PATH_NO_POSITIVE_EXCESS, None, assets
         )
 
+    cov_bl_psd = _nearest_psd(cov_bl)
     y = cp.Variable(n)
     prob = cp.Problem(
-        cp.Minimize(cp.quad_form(y, cp.psd_wrap(cov_bl))),
+        cp.Minimize(cp.quad_form(y, cp.psd_wrap(cov_bl_psd))),
         [excess @ y == 1, y >= 0],
     )
     # The checked helper, not `prob.solve`. A status it refuses - including
@@ -1395,9 +1634,12 @@ def _black_litterman(
     returns: pd.DataFrame,
     views: Optional[Dict[str, float]] = None,
     relative_views: Optional[list[dict[str, Any]]] = None,
-    risk_free_rate: float = 0.02,
+    risk_free_rate: float = 0.065,
     tau: float = 0.05,
     delta: float = 2.5,
+    *,
+    view_confidences: Optional[Dict[str, float]] = None,
+    cov_estimator: str = "sample",
 ) -> np.ndarray:
     """The published weight vector alone; see `_black_litterman_solved`.
 
@@ -1411,6 +1653,8 @@ def _black_litterman(
         risk_free_rate=risk_free_rate,
         tau=tau,
         delta=delta,
+        view_confidences=view_confidences,
+        cov_estimator=cov_estimator,
     )
     return weights
 
@@ -1418,13 +1662,18 @@ def _black_litterman(
 def optimize(
     returns: pd.DataFrame,
     strategy: str,
-    risk_free_rate: float = 0.02,
+    risk_free_rate: float = 0.065,
     views: Optional[Dict[str, float]] = None,
     relative_views: Optional[list[dict[str, Any]]] = None,
     beta: float = 0.95,
     current_weights: Optional[Mapping[str, float]] = None,
     *,
     include_uncertainty: bool = True,
+    cov_estimator: str = "sample",
+    view_confidences: Optional[Dict[str, float]] = None,
+    lp_solver: str = "highs",
+    max_turnover: Optional[float] = None,
+    turnover_penalty_bps: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Run one strategy over a wide returns frame.
 
@@ -1460,12 +1709,19 @@ def optimize(
     if strategy not in STRATEGIES:
         raise ValueError(f"Unknown strategy '{strategy}'. Choose from {list(STRATEGIES)}")
 
-    mu, cov, assets = _as_matrices(returns)
+    if cov_estimator == "sample":
+        mu, cov, assets = _as_matrices(returns)
+        cov_shrinkage: Optional[float] = None
+    else:
+        mu = returns.mean().values * TRADING_DAYS
+        cov, cov_shrinkage = _estimate_covariance(returns, cov_estimator=cov_estimator)
+        assets = list(returns.columns)
     excluded: list[str] = []
     excluded_reasons: Dict[str, str] = {}
     # Per-call, not module state: `optimize` runs in a threadpool, so a
     # module-level log would interleave statuses between concurrent books.
     solve_log: list[str] = []
+    solver_used: list[str] = []
     # EL-2: only `black_litterman` rewrites a solver answer after the solve, so
     # only it produces clip evidence. `None` means "this strategy has no
     # post-solve clip", which `_long_only_clip_block` states rather than hides.
@@ -1488,8 +1744,32 @@ def optimize(
             # by loosening that guard.
             solved = solved.reindex(assets).fillna(0.0)
     else:
+        w_curr_vec: Optional[np.ndarray] = None
+        if max_turnover is not None:
+            if not np.isfinite(float(max_turnover)) or float(max_turnover) < 0.0 or float(max_turnover) > 1.0:
+                raise ValueError("max_turnover must be a finite float in [0.0, 1.0]")
+        if turnover_penalty_bps is not None:
+            if not np.isfinite(float(turnover_penalty_bps)) or float(turnover_penalty_bps) < 0.0:
+                raise ValueError("turnover_penalty_bps must be a finite non-negative float")
+        if current_weights is not None and (max_turnover is not None or turnover_penalty_bps is not None):
+            raw_curr = np.array([float(current_weights.get(a, 0.0)) for a in assets], dtype=float)
+            if np.all(np.isfinite(raw_curr)) and float(raw_curr.sum()) > 0.0:
+                w_curr_vec = np.clip(raw_curr, 0.0, None)
+                w_curr_vec = w_curr_vec / float(w_curr_vec.sum())
+
         if strategy == "min_vol":
-            solved = pd.Series(_min_vol(cov, log=solve_log), index=assets)
+            solved = pd.Series(
+                _min_vol(
+                    cov,
+                    log=solve_log,
+                    current_weights_vec=w_curr_vec,
+                    max_turnover=max_turnover,
+                    turnover_penalty_bps=turnover_penalty_bps,
+                ),
+                index=assets,
+            )
+        elif strategy in ("erc", "risk_parity"):
+            solved = pd.Series(_erc_weights(cov, log=solve_log), index=assets)
         elif strategy == "max_sharpe":
             solved = pd.Series(
                 _max_sharpe(mu, cov, risk_free_rate, log=solve_log), index=assets
@@ -1504,11 +1784,26 @@ def optimize(
                 views=views,
                 relative_views=relative_views,
                 risk_free_rate=risk_free_rate,
+                view_confidences=view_confidences,
+                cov_estimator=cov_estimator,
                 log=solve_log,
             )
             solved = pd.Series(bl_weights, index=assets)
         else:
-            solved = pd.Series(_min_cvar(returns, beta=beta, log=solve_log), index=assets)
+            solved = pd.Series(
+                _min_cvar(
+                    returns,
+                    beta=beta,
+                    log=solve_log,
+                    use_rust=False,
+                    solver_used=solver_used,
+                    lp_solver=lp_solver,
+                    current_weights_vec=w_curr_vec,
+                    max_turnover=max_turnover,
+                    turnover_penalty_bps=turnover_penalty_bps,
+                ),
+                index=assets,
+            )
 
     w_vec = _weight_vector(solved, assets)
     w_vec = np.clip(w_vec, 0.0, None)
@@ -1521,11 +1816,17 @@ def optimize(
 
     return {
         "strategy": strategy,
+        "cov_estimator": cov_estimator,
+        "cov_shrinkage": cov_shrinkage,
         "weights": {a: round(float(x), WEIGHT_DECIMALS) for a, x in zip(assets, w_vec)},
         "expected_annual_return": _round_or_none(moments["expected_annual_return"], MOMENT_DECIMALS),
         "expected_annual_volatility": _round_or_none(moments["expected_annual_volatility"], MOMENT_DECIMALS),
         "expected_sharpe": _round_or_none(moments["expected_sharpe"], MOMENT_DECIMALS),
-        "solver": "cvxpy/clarabel" if strategy != "hrp" else "hierarchical-bisection",
+        "solver": (
+            "hierarchical-bisection"
+            if strategy == "hrp"
+            else (solver_used[-1] if solver_used else "cvxpy/clarabel")
+        ),
         # The cvxpy status of the solve these weights ARE, so a reader can see
         # which it was instead of inferring it from `solver`. `None` means no
         # cvxpy solve ran at all (`hrp`), never "the solve went well" - and the

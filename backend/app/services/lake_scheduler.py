@@ -193,11 +193,15 @@ class LakeRefreshScheduler:
 
         return self.get_status()
 
+    def _on_refresh_done(self, task: asyncio.Task[Dict[str, Any]]) -> None:
+        if self._active_refresh is task:
+            self._active_refresh = None
+
     async def trigger_refresh(self, datasets: Optional[List[str]] = None) -> Dict[str, Any]:
         """Run a non-blocking refresh; overlapping triggers coalesce onto the active run."""
         active = self._active_refresh
         if active is not None and not active.done():
-            result = await active
+            result = await asyncio.shield(active)
             return {**result, "coalesced": True}
 
         async with self._get_lock():
@@ -209,12 +213,13 @@ class LakeRefreshScheduler:
                 coalesced = False
                 task = asyncio.create_task(self._execute_refresh(datasets))
                 self._active_refresh = task
+                task.add_done_callback(self._on_refresh_done)
 
         try:
-            result = await task
+            result = await asyncio.shield(task)
             return {**result, "coalesced": coalesced}
         finally:
-            if not coalesced and self._active_refresh is task:
+            if not coalesced and self._active_refresh is task and task.done():
                 self._active_refresh = None
 
     async def _run_loop(self) -> None:
@@ -222,7 +227,14 @@ class LakeRefreshScheduler:
         try:
             while True:
                 await asyncio.sleep(interval_seconds)
-                await self.trigger_refresh()
+                try:
+                    await self.trigger_refresh()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    self.last_status = "error"
+                    self.last_error = f"{type(exc).__name__}: {exc}"
+                    logger.warning("Periodic lake refresh loop error: %s", type(exc).__name__)
         except asyncio.CancelledError:
             raise
 

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowUpRight,
   BookOpen,
   Briefcase,
@@ -14,16 +15,21 @@ import {
   FileText,
   GitBranch,
   IndianRupee,
+  Layers,
   Printer,
   Receipt,
   RefreshCw,
+  Scale,
   TrendingUp,
   Upload,
+  Users,
 } from 'lucide-react';
 
-import apiClient, {
+import {
+  dataApi,
   ledgerApi,
   portfolioApi,
+  type FamilyConsolidatedResponse,
   type LedgerCsvImportResponse,
   type LedgerTaxReportResponse,
 } from '@/lib/api';
@@ -36,9 +42,11 @@ import {
 } from '@/lib/exportUtils';
 import { formatCurrency, formatPercentage, toDateOnlyString } from '@/lib/utils';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import type { PortfolioPosition, PortfolioSummary, PortfolioXirrResponse } from '@/types';
 
 type ActiveModal = 'tax' | 'import' | 'corporate-action' | null;
+type ActiveTab = 'overview' | 'family';
 type BrokerFormat = 'auto' | 'zerodha' | 'groww' | 'generic';
 type CorporateActionType = 'SPLIT' | 'BONUS' | 'DEMERGER';
 
@@ -90,6 +98,27 @@ function toFiniteNumber(val: unknown): number | null {
 
 function asRecord(val: unknown): Record<string, unknown> {
   return val && typeof val === 'object' ? (val as Record<string, unknown>) : {};
+}
+
+function formatFamilyPct(val: number | null | undefined): string {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return 'N/A';
+  return `${val >= 0 ? '+' : ''}${val.toFixed(2)}%`;
+}
+
+function formatWeightPct(val: number | null | undefined): string {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return 'N/A';
+  return `${val.toFixed(2)}%`;
+}
+
+function extractPortfolioLabel(entry: Record<string, unknown>, fallbackIndex: number): string {
+  const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : null;
+  const owner = typeof entry.owner === 'string' && entry.owner.trim() ? entry.owner.trim() : null;
+  const pid = entry.portfolio_id ?? entry.id;
+  if (name && owner) return `${name} (${owner})`;
+  if (name) return name;
+  if (owner) return owner;
+  if (pid !== undefined && pid !== null) return `Portfolio #${String(pid)}`;
+  return `Account ${fallbackIndex + 1}`;
 }
 
 function normalizeTaxReport(raw: LedgerTaxReportResponse, fallbackFy: string): NormalizedTaxSummary {
@@ -170,12 +199,23 @@ function PortfolioPageContent() {
   const searchParams = useSearchParams();
   const isMountedRef = useRef<boolean>(true);
   const handledActionRef = useRef<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [portfolioId, setPortfolioId] = useState<string>('default');
   const [portfolio, setPortfolio] = useState<PortfolioSummary | null>(null);
   const [xirrData, setXirrData] = useState<PortfolioXirrResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+
+  // Portfolio maintenance actions state
+  const [normalizingWeights, setNormalizingWeights] = useState<boolean>(false);
+  const [refreshingPrices, setRefreshingPrices] = useState<boolean>(false);
+
+  // Family / Household Consolidated state
+  const [familyData, setFamilyData] = useState<FamilyConsolidatedResponse | null>(null);
+  const [familyLoading, setFamilyLoading] = useState<boolean>(false);
+  const [familyError, setFamilyError] = useState<string | null>(null);
+  const [familyLoadedOnce, setFamilyLoadedOnce] = useState<boolean>(false);
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
 
@@ -245,9 +285,38 @@ function PortfolioPageContent() {
     }
   }, []);
 
+  const loadFamilyConsolidated = useCallback(async () => {
+    if (!isMountedRef.current) return;
+    if (typeof portfolioApi?.getFamilyConsolidated !== 'function') return;
+    setFamilyLoading(true);
+    setFamilyError(null);
+    try {
+      const res = await portfolioApi.getFamilyConsolidated();
+      if (!isMountedRef.current) return;
+      setFamilyData(res);
+      setFamilyLoadedOnce(true);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setFamilyData(null);
+      setFamilyError(
+        err instanceof Error ? err.message : 'Failed to load family consolidated portfolio view.'
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setFamilyLoading(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     void loadPortfolio();
   }, [loadPortfolio]);
+
+  useEffect(() => {
+    if (activeTab === 'family' && !familyLoadedOnce && !familyLoading) {
+      void loadFamilyConsolidated();
+    }
+  }, [activeTab, familyLoadedOnce, familyLoading, loadFamilyConsolidated]);
 
   const positions = useMemo<PortfolioPosition[]>(
     () => portfolio?.positions ?? [],
@@ -278,6 +347,69 @@ function PortfolioPageContent() {
   }, [positions, portfolio]);
 
   const activePortfolioId = portfolioId.trim() || 'default';
+
+  // --- Normalize Weights & Force Refresh Prices ---
+  const handleNormalizeWeights = async () => {
+    if (typeof portfolioApi?.normalizeWeights !== 'function') return;
+    setNormalizingWeights(true);
+    setError(null);
+    try {
+      const res = await portfolioApi.normalizeWeights();
+      if (!isMountedRef.current) return;
+      setBannerMessage(res?.message || 'Portfolio weights normalized to 100%.');
+      await loadPortfolio();
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to normalize portfolio weights.');
+    } finally {
+      if (isMountedRef.current) {
+        setNormalizingWeights(false);
+      }
+    }
+  };
+
+  const handleForceRefreshPrices = async () => {
+    if (typeof dataApi?.refreshData !== 'function') return;
+    const tickers = Array.from(
+      new Set(positions.map((p) => p.ticker).filter((t): t is string => Boolean(t && t.trim())))
+    );
+    if (tickers.length === 0) return;
+
+    setRefreshingPrices(true);
+    setError(null);
+    try {
+      const res = (await dataApi.refreshData(tickers)) as unknown as {
+        refreshed?: string[] | number;
+        failed?: string[] | number;
+        message?: string;
+      };
+      if (!isMountedRef.current) return;
+      const refreshedCount = Array.isArray(res?.refreshed)
+        ? res.refreshed.length
+        : typeof res?.refreshed === 'number'
+        ? res.refreshed
+        : tickers.length;
+      const failedCount = Array.isArray(res?.failed)
+        ? res.failed.length
+        : typeof res?.failed === 'number'
+        ? res.failed
+        : 0;
+      setBannerMessage(
+        res?.message ||
+          `Refreshed live prices for ${refreshedCount} ticker(s)${
+            failedCount > 0 ? ` (${failedCount} failed)` : ''
+          }.`
+      );
+      await loadPortfolio();
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to force refresh held ticker prices.');
+    } finally {
+      if (isMountedRef.current) {
+        setRefreshingPrices(false);
+      }
+    }
+  };
 
   // --- Tax Report Handlers ---
   const fetchTaxReport = useCallback(
@@ -310,8 +442,13 @@ function PortfolioPageContent() {
     void fetchTaxReport(selectedFy);
   }, [fetchTaxReport, selectedFy]);
 
-  // Honor ?action=tax|import|corp-action deep-links from /dashboard/ledger
+  // Honor ?action=tax|import|corp-action and ?tab=family deep-links
   useEffect(() => {
+    const rawTab = searchParams?.get('tab')?.trim().toLowerCase() ?? null;
+    if (rawTab === 'family') {
+      setActiveTab('family');
+    }
+
     const rawAction = searchParams?.get('action')?.trim().toLowerCase() ?? null;
     if (!rawAction || handledActionRef.current === rawAction) {
       return;
@@ -334,7 +471,7 @@ function PortfolioPageContent() {
 
   const handleFyChange = (fy: string) => {
     setSelectedFy(fy);
-    fetchTaxReport(fy);
+    void fetchTaxReport(fy);
   };
 
   const handleExportTaxCsv = () => {
@@ -533,11 +670,12 @@ function PortfolioPageContent() {
 
     setCaLoading(true);
     try {
-      const response = await apiClient.post<CorporateActionResponse>(
-        `/portfolio/portfolios/${encodeURIComponent(activePortfolioId)}/corporate-action`,
-        body
-      );
-      setCaResult(response.data);
+      const parsedPid = Number(activePortfolioId);
+      const targetPortfolioId = (
+        Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : activePortfolioId
+      ) as unknown as number;
+      const response = await ledgerApi.applyCorporateAction(targetPortfolioId, body);
+      setCaResult(response as CorporateActionResponse);
       setBannerMessage(
         `Applied ${caType} (${ratioNum}x) on ${cleanTicker} effective ${caDate}.`
       );
@@ -682,30 +820,59 @@ function PortfolioPageContent() {
       ? formatPercentage(xirrData.xirr)
       : 'N/A';
 
+  const familyValuationComplete = Boolean(familyData?.valuation_complete);
+  const familyMarketValueDisplay =
+    familyData &&
+    familyValuationComplete &&
+    typeof familyData.total_market_value === 'number' &&
+    Number.isFinite(familyData.total_market_value)
+      ? formatCurrency(familyData.total_market_value, 'INR')
+      : 'N/A';
+  const familyCostBasisDisplay =
+    familyData &&
+    typeof familyData.total_cost_basis === 'number' &&
+    Number.isFinite(familyData.total_cost_basis)
+      ? formatCurrency(familyData.total_cost_basis, 'INR')
+      : 'N/A';
+  const familyUnrealizedPnlValue =
+    familyData &&
+    familyValuationComplete &&
+    typeof familyData.unrealized_pnl === 'number' &&
+    Number.isFinite(familyData.unrealized_pnl)
+      ? familyData.unrealized_pnl
+      : null;
+  const familyUnrealizedPctValue =
+    familyData &&
+    familyValuationComplete &&
+    typeof familyData.unrealized_pnl_pct === 'number' &&
+    Number.isFinite(familyData.unrealized_pnl_pct)
+      ? familyData.unrealized_pnl_pct
+      : null;
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 lg:p-6 space-y-6">
+    <div className="space-y-6 text-slate-900 dark:text-slate-100">
       {/* Institutional Header & Action Toolbar */}
-      <div className="bg-slate-900/90 backdrop-blur border border-slate-800 p-4 rounded-xl shadow-lg space-y-4">
+      <div className="bg-white dark:bg-slate-900/90 backdrop-blur border border-slate-200 dark:border-slate-800 p-4 rounded-xl shadow-sm dark:shadow-lg space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-blue-600/20 text-blue-400 rounded-lg border border-blue-500/30">
+            <div className="p-2.5 bg-blue-50 dark:bg-blue-600/20 text-blue-600 dark:text-blue-400 rounded-lg border border-blue-200 dark:border-blue-500/30">
               <Briefcase className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+              <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
                 Portfolio &amp; Institutional Ledger
-                <span className="px-2 py-0.5 text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded">
+                <span className="px-2 py-0.5 text-xs font-medium bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 rounded">
                   FIFO / Indian Tax
                 </span>
               </h1>
-              <p className="text-xs text-slate-400">
-                Holdings valuation, STCG/LTCG tax reporting, broker CSV import, corporate actions &amp; tear-sheet exports
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Holdings valuation, household consolidation, STCG/LTCG tax reporting, broker CSV import &amp; corporate actions
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor="portfolio-id-input" className="text-xs text-slate-400 font-medium">
+            <label htmlFor="portfolio-id-input" className="text-xs text-slate-600 dark:text-slate-400 font-medium">
               Portfolio ID:
             </label>
             <input
@@ -713,14 +880,14 @@ function PortfolioPageContent() {
               type="text"
               value={portfolioId}
               onChange={(e) => setPortfolioId(e.target.value)}
-              className="w-28 px-2.5 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+              className="w-28 px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="default"
             />
             <button
               type="button"
               onClick={loadPortfolio}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/40 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-600/20 dark:hover:bg-blue-600/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/40 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -728,18 +895,60 @@ function PortfolioPageContent() {
           </div>
         </div>
 
+        {/* View Switcher Tabs */}
+        <div
+          role="tablist"
+          aria-label="Portfolio views"
+          className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200 dark:border-slate-800"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
+            data-testid="portfolio-overview-tab"
+            onClick={() => setActiveTab('overview')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+              activeTab === 'overview'
+                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            <span>Portfolio Overview</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'family'}
+            data-testid="family-consolidated-tab"
+            onClick={() => setActiveTab('family')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+              activeTab === 'family'
+                ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Family / Household Consolidated</span>
+          </button>
+        </div>
+
         {/* Institutional Action Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={openTaxModal}
-              data-testid="open-tax-report-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 rounded-lg text-xs font-semibold transition-colors"
-            >
-              <Receipt className="w-3.5 h-3.5" />
-              <span>Indian Tax Report (STCG/LTCG)</span>
-            </button>
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={openTaxModal}
+                data-testid="open-tax-report-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-600/20 dark:hover:bg-emerald-600/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/40 rounded-lg text-xs font-semibold transition-colors"
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Indian Tax Report (STCG/LTCG)</span>
+              </button>
+              {activeModal !== 'tax' && <MetricHelp metricKey="tax_stcg_ltcg" />}
+            </div>
 
             <button
               type="button"
@@ -749,7 +958,7 @@ function PortfolioPageContent() {
                 setActiveModal('import');
               }}
               data-testid="open-import-csv-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 rounded-lg text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-600/20 dark:hover:bg-indigo-600/30 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/40 rounded-lg text-xs font-semibold transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Import Tradebook CSV</span>
@@ -763,18 +972,40 @@ function PortfolioPageContent() {
                 setActiveModal('corporate-action');
               }}
               data-testid="open-corporate-action-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-50 hover:bg-amber-100 dark:bg-amber-600/20 dark:hover:bg-amber-600/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/40 rounded-lg text-xs font-semibold transition-colors"
             >
               <GitBranch className="w-3.5 h-3.5" />
               <span>Apply Corporate Action</span>
             </button>
 
+            <button
+              type="button"
+              onClick={handleNormalizeWeights}
+              disabled={normalizingWeights || positions.length === 0}
+              data-testid="normalize-weights-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-violet-50 hover:bg-violet-100 dark:bg-violet-600/20 dark:hover:bg-violet-600/30 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-500/40 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              <Scale className={`w-3.5 h-3.5 ${normalizingWeights ? 'animate-pulse' : ''}`} />
+              <span>{normalizingWeights ? 'Normalizing...' : 'Normalize Weights to 100%'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleForceRefreshPrices}
+              disabled={refreshingPrices || positions.length === 0}
+              data-testid="force-refresh-prices-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-cyan-50 hover:bg-cyan-100 dark:bg-cyan-600/20 dark:hover:bg-cyan-600/30 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-500/40 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingPrices ? 'animate-spin' : ''}`} />
+              <span>{refreshingPrices ? 'Refreshing Prices...' : 'Force Refresh Prices'}</span>
+            </button>
+
             <Link
               href="/dashboard/ledger"
               data-testid="full-transaction-ledger-link"
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors"
             >
-              <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+              <BookOpen className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
               <span>Full Transaction Ledger</span>
               <ArrowUpRight className="w-3 h-3 opacity-80" />
             </Link>
@@ -786,9 +1017,9 @@ function PortfolioPageContent() {
               onClick={handleExportPortfolioCsv}
               disabled={positions.length === 0}
               data-testid="export-portfolio-csv-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
             >
-              <Download className="w-3.5 h-3.5 text-blue-400" />
+              <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
               <span>CSV</span>
             </button>
 
@@ -797,9 +1028,9 @@ function PortfolioPageContent() {
               onClick={handleExportPortfolioExcel}
               disabled={positions.length === 0}
               data-testid="export-portfolio-xls-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>Excel (.xls)</span>
             </button>
 
@@ -808,9 +1039,9 @@ function PortfolioPageContent() {
               onClick={handlePrintPortfolioTearSheet}
               disabled={positions.length === 0}
               data-testid="export-portfolio-pdf-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
             >
-              <Printer className="w-3.5 h-3.5 text-purple-400" />
+              <Printer className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
               <span>PDF Tear-Sheet</span>
             </button>
           </div>
@@ -820,16 +1051,16 @@ function PortfolioPageContent() {
       {error && (
         <div
           data-testid="portfolio-error"
-          className="bg-red-950/40 border border-red-800 text-red-200 p-4 rounded-xl flex items-center justify-between gap-3 text-xs"
+          className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 p-4 rounded-xl flex items-center justify-between gap-3 text-xs"
         >
           <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
             <span>{error}</span>
           </div>
           <button
             type="button"
             onClick={loadPortfolio}
-            className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded font-semibold"
+            className="px-3 py-1 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-red-200 dark:border-slate-700 rounded font-semibold"
           >
             Retry
           </button>
@@ -839,189 +1070,642 @@ function PortfolioPageContent() {
       {bannerMessage && (
         <div
           data-testid="portfolio-action-banner"
-          className="bg-emerald-950/40 border border-emerald-700/60 text-emerald-200 p-3.5 rounded-xl flex items-center justify-between gap-3 text-xs"
+          className="bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-700/60 text-emerald-800 dark:text-emerald-200 p-3.5 rounded-xl flex items-center justify-between gap-3 text-xs"
         >
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>{bannerMessage}</span>
           </div>
           <button
             type="button"
             onClick={() => setBannerMessage(null)}
-            className="text-emerald-300 hover:text-white font-semibold"
+            className="text-emerald-700 dark:text-emerald-300 hover:text-emerald-950 dark:hover:text-white font-semibold"
           >
             Dismiss
           </button>
         </div>
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Total Market Value</span>
-            <IndianRupee className="w-4 h-4 text-blue-400" />
-          </div>
-          <div className="text-xl font-bold text-white mt-1.5 font-mono">
-            {loading ? '...' : formatCurrency(portfolioTotals.totalValue, 'INR')}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            {positions.length} active position{positions.length === 1 ? '' : 's'}
-          </div>
-        </div>
+      {activeTab === 'overview' ? (
+        <>
+          {/* KPI Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                <span>Total Market Value</span>
+                <IndianRupee className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              </div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white mt-1.5 font-mono tabular-nums">
+                {loading ? '...' : formatCurrency(portfolioTotals.totalValue, 'INR')}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {positions.length} active position{positions.length === 1 ? '' : 's'}
+              </div>
+            </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Total Cost Basis</span>
-            <FileText className="w-4 h-4 text-slate-400" />
-          </div>
-          <div className="text-xl font-bold text-white mt-1.5 font-mono">
-            {loading ? '...' : formatCurrency(portfolioTotals.totalCost, 'INR')}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1">Base Currency: INR</div>
-        </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                <span>Total Cost Basis</span>
+                <FileText className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              </div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white mt-1.5 font-mono tabular-nums">
+                {loading ? '...' : formatCurrency(portfolioTotals.totalCost, 'INR')}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Base Currency: INR</div>
+            </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Unrealized P&amp;L</span>
-            <TrendingUp className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div
-            className={`text-xl font-bold mt-1.5 font-mono ${
-              portfolioTotals.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-            }`}
-          >
-            {loading ? '...' : formatCurrency(portfolioTotals.unrealizedPnl, 'INR')}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1 font-mono">
-            {portfolioTotals.unrealizedPct !== null
-              ? formatPercentage(portfolioTotals.unrealizedPct)
-              : 'N/A'}
-          </div>
-        </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                <span>Unrealized P&amp;L</span>
+                <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <div
+                className={`text-xl font-bold mt-1.5 font-mono tabular-nums ${
+                  portfolioTotals.unrealizedPnl >= 0
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {loading ? '...' : formatCurrency(portfolioTotals.unrealizedPnl, 'INR')}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+                {portfolioTotals.unrealizedPct !== null
+                  ? formatPercentage(portfolioTotals.unrealizedPct)
+                  : 'N/A'}
+              </div>
+            </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Portfolio XIRR</span>
-            <Receipt className="w-4 h-4 text-indigo-400" />
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  <span>Portfolio XIRR</span>
+                  <MetricHelp metricKey="portfolio_xirr" />
+                </span>
+                <Receipt className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              </div>
+              <div className="text-xl font-bold text-slate-900 dark:text-white mt-1.5 font-mono tabular-nums">
+                {loading ? '...' : xirrDisplay}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                {xirrData?.status ? `Status: ${xirrData.status}` : 'Ledger cash-flow annualized'}
+              </div>
+            </div>
           </div>
-          <div className="text-xl font-bold text-white mt-1.5 font-mono">
-            {loading ? '...' : xirrDisplay}
-          </div>
-          <div className="text-[11px] text-slate-400 mt-1">
-            {xirrData?.status ? `Status: ${xirrData.status}` : 'Ledger cash-flow annualized'}
-          </div>
-        </div>
-      </div>
 
-      {/* Holdings Table */}
-      <section className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-bold text-white uppercase tracking-wider">
-              Portfolio Holdings ({positions.length})
-            </h2>
-            <p className="text-xs text-slate-400">
-              Live mark-to-market positions synced with the FIFO ledger
-            </p>
-          </div>
-        </div>
+          {/* Holdings Table */}
+          <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-lg">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                  Portfolio Holdings ({positions.length})
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Live mark-to-market positions synced with the FIFO ledger
+                </p>
+              </div>
+            </div>
 
-        {loading ? (
-          <div className="p-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
-            <RefreshCw className="w-4 h-4 animate-spin text-blue-400" />
-            <span>Loading portfolio holdings...</span>
-          </div>
-        ) : positions.length === 0 ? (
-          <div className="p-10 text-center text-xs text-slate-400 space-y-2">
-            <p>No positions found in this portfolio.</p>
-            <p>Use &ldquo;Import Tradebook CSV&rdquo; to load Zerodha Kite, Groww, or Generic trades.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left text-slate-300">
-              <thead className="bg-slate-950 text-slate-400 uppercase font-mono border-b border-slate-800">
-                <tr>
-                  <th className="py-2.5 px-4">Ticker</th>
-                  <th className="py-2.5 px-4">Sector</th>
-                  <th className="py-2.5 px-4 text-right">Qty</th>
-                  <th className="py-2.5 px-4 text-right">Avg Buy</th>
-                  <th className="py-2.5 px-4 text-right">LTP</th>
-                  <th className="py-2.5 px-4 text-right">Market Value</th>
-                  <th className="py-2.5 px-4 text-right">Weight</th>
-                  <th className="py-2.5 px-4 text-right">Unrealized P&amp;L</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800 font-mono">
-                {positions.map((pos) => {
-                  const buy = pos.buy_price_base ?? pos.buy_price;
-                  const ltp = pos.last_price_base ?? pos.last_price;
-                  const mv = pos.current_value_base ?? pos.market_value_base ?? pos.current_value ?? pos.market_value;
-                  const pnl = pos.unrealized_gain_loss_base ?? pos.unrealized_gain_loss;
-                  return (
-                    <tr key={pos.id ?? pos.ticker} className="hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 font-sans">
-                        <div className="font-semibold text-white">{pos.ticker}</div>
-                        {pos.custom_name && (
-                          <div className="text-[11px] text-slate-400">{pos.custom_name}</div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4 font-sans text-slate-400">{pos.sector || 'N/A'}</td>
-                      <td className="py-2.5 px-4 text-right">
-                        {typeof pos.quantity === 'number' && Number.isFinite(pos.quantity)
-                          ? pos.quantity.toLocaleString('en-IN', { maximumFractionDigits: 4 })
-                          : 'N/A'}
-                      </td>
-                      <td className="py-2.5 px-4 text-right">{formatCurrency(buy, 'INR')}</td>
-                      <td className="py-2.5 px-4 text-right">{formatCurrency(ltp, 'INR')}</td>
-                      <td className="py-2.5 px-4 text-right font-semibold text-white">
-                        {formatCurrency(mv, 'INR')}
-                      </td>
-                      <td className="py-2.5 px-4 text-right">
-                        {typeof pos.weight === 'number' && Number.isFinite(pos.weight)
-                          ? `${(pos.weight * 100).toFixed(2)}%`
-                          : 'N/A'}
-                      </td>
-                      <td
-                        className={`py-2.5 px-4 text-right font-semibold ${
-                          typeof pnl === 'number' && Number.isFinite(pnl)
-                            ? pnl >= 0
-                              ? 'text-emerald-400'
-                              : 'text-rose-400'
-                            : 'text-slate-400'
-                        }`}
-                      >
-                        {formatCurrency(pnl, 'INR')}
-                      </td>
+            {loading ? (
+              <div className="p-10 text-center text-xs text-slate-600 dark:text-slate-400 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+                <span>Loading portfolio holdings...</span>
+              </div>
+            ) : positions.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-600 dark:text-slate-400 space-y-3">
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">No positions found in this portfolio.</p>
+                <p>Use &ldquo;Import Tradebook CSV&rdquo; to load Zerodha Kite, Groww, or Generic trades, or add holdings manually.</p>
+                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportError(null);
+                      setImportResult(null);
+                      setActiveModal('import');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Import Tradebook CSV
+                  </button>
+                  <Link
+                    href="/portfolio/manage"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors"
+                  >
+                    Manage Holdings
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left text-slate-700 dark:text-slate-300 tabular-nums">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 uppercase font-mono border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="py-2.5 px-4">Ticker</th>
+                      <th className="py-2.5 px-4">Sector</th>
+                      <th className="py-2.5 px-4 text-right">Qty</th>
+                      <th className="py-2.5 px-4 text-right">Avg Buy</th>
+                      <th className="py-2.5 px-4 text-right">LTP</th>
+                      <th className="py-2.5 px-4 text-right">Market Value</th>
+                      <th className="py-2.5 px-4 text-right">Weight</th>
+                      <th className="py-2.5 px-4 text-right">Unrealized P&amp;L</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
+                    {positions.map((pos) => {
+                      const buy = pos.buy_price_base ?? pos.buy_price;
+                      const ltp = pos.last_price_base ?? pos.last_price;
+                      const mv = pos.current_value_base ?? pos.market_value_base ?? pos.current_value ?? pos.market_value;
+                      const pnl = pos.unrealized_gain_loss_base ?? pos.unrealized_gain_loss;
+                      return (
+                        <tr key={pos.id ?? pos.ticker} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-4 font-sans">
+                            <Link
+                              href={`/dashboard/equity-research?ticker=${encodeURIComponent(pos.ticker)}`}
+                              className="font-semibold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                            >
+                              {pos.ticker}
+                            </Link>
+                            {pos.custom_name && (
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">{pos.custom_name}</div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-4 font-sans text-slate-600 dark:text-slate-400">{pos.sector || 'N/A'}</td>
+                          <td className="py-2.5 px-4 text-right">
+                            {typeof pos.quantity === 'number' && Number.isFinite(pos.quantity)
+                              ? pos.quantity.toLocaleString('en-IN', { maximumFractionDigits: 4 })
+                              : 'N/A'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right">{formatCurrency(buy, 'INR')}</td>
+                          <td className="py-2.5 px-4 text-right">{formatCurrency(ltp, 'INR')}</td>
+                          <td className="py-2.5 px-4 text-right font-semibold text-slate-900 dark:text-white">
+                            {formatCurrency(mv, 'INR')}
+                          </td>
+                          <td className="py-2.5 px-4 text-right">
+                            {typeof pos.weight === 'number' && Number.isFinite(pos.weight)
+                              ? `${(pos.weight * 100).toFixed(2)}%`
+                              : 'N/A'}
+                          </td>
+                          <td
+                            className={`py-2.5 px-4 text-right font-semibold ${
+                              typeof pnl === 'number' && Number.isFinite(pnl)
+                                ? pnl >= 0
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {formatCurrency(pnl, 'INR')}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      ) : (
+        /* Family / Household Consolidated Tab Panel */
+        <section
+          data-testid="family-consolidated-panel"
+          role="tabpanel"
+          aria-label="Family and Household Consolidated Portfolio"
+          className="space-y-6"
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Users className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Family / Household Consolidated View
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Unified holdings, hidden cross-account stock overlap (Self / Spouse / HUF / Parents), and household sector exposure
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={loadFamilyConsolidated}
+              disabled={familyLoading}
+              data-testid="refresh-family-consolidated-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${familyLoading ? 'animate-spin' : ''}`} />
+              <span>Refresh Household</span>
+            </button>
           </div>
-        )}
-      </section>
+
+          {familyError && (
+            <div
+              data-testid="family-consolidated-error"
+              className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 p-4 rounded-xl flex items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                <span>{familyError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={loadFamilyConsolidated}
+                className="px-3 py-1 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-red-200 dark:border-slate-700 rounded font-semibold"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {familyLoading ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-xs text-slate-600 dark:text-slate-400 flex items-center justify-center gap-2">
+              <RefreshCw className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
+              <span>Aggregating household portfolios...</span>
+            </div>
+          ) : !familyData ? (
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-xs text-slate-600 dark:text-slate-400">
+              No household consolidation data available yet.
+            </div>
+          ) : (
+            <>
+              {(!familyData.valuation_complete || familyData.unpriced_position_count > 0) && (
+                <div
+                  data-testid="family-valuation-incomplete-banner"
+                  className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 p-3.5 rounded-xl flex items-center gap-2.5 text-xs"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <span>
+                    Valuation incomplete: {familyData.unpriced_position_count} position(s) lack live prices.
+                    Affected household totals are shown as N/A rather than partial estimates.
+                  </span>
+                </div>
+              )}
+
+              {/* Household Totals KPI Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+                  <div className="text-xs text-slate-600 dark:text-slate-400">Household Portfolios</div>
+                  <div
+                    data-testid="family-portfolio-count"
+                    className="text-xl font-bold text-slate-900 dark:text-white mt-1.5 font-mono tabular-nums"
+                  >
+                    {familyData.portfolio_count}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {familyData.total_positions} positions · {familyData.unique_ticker_count} unique ·{' '}
+                    {familyData.overlapping_ticker_count} overlapping
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+                  <div className="text-xs text-slate-600 dark:text-slate-400">Household Cost Basis</div>
+                  <div
+                    data-testid="family-cost-basis"
+                    className="text-xl font-bold text-slate-900 dark:text-white mt-1.5 font-mono tabular-nums"
+                  >
+                    {familyCostBasisDisplay}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Combined invested capital</div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+                  <div className="text-xs text-slate-600 dark:text-slate-400">Household Market Value</div>
+                  <div
+                    data-testid="family-market-value"
+                    className="text-xl font-bold text-slate-900 dark:text-white mt-1.5 font-mono tabular-nums"
+                  >
+                    {familyMarketValueDisplay}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    {familyValuationComplete ? 'Valuation complete' : 'Incomplete pricing'}
+                  </div>
+                </div>
+
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+                  <div className="text-xs text-slate-600 dark:text-slate-400">Household Unrealized P&amp;L</div>
+                  <div
+                    data-testid="family-unrealized-pnl"
+                    className={`text-xl font-bold mt-1.5 font-mono tabular-nums ${
+                      familyUnrealizedPnlValue === null
+                        ? 'text-slate-500 dark:text-slate-400'
+                        : familyUnrealizedPnlValue >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {familyUnrealizedPnlValue !== null
+                      ? formatCurrency(familyUnrealizedPnlValue, 'INR')
+                      : 'N/A'}
+                  </div>
+                  <div
+                    data-testid="family-unrealized-pnl-pct"
+                    className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums"
+                  >
+                    {familyUnrealizedPctValue !== null ? formatFamilyPct(familyUnrealizedPctValue) : 'N/A'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Per-Portfolio Summary Cards */}
+              {familyData.portfolios.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                    Included Accounts ({familyData.portfolios.length})
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {familyData.portfolios.map((acct, idx) => {
+                      const mv = toFiniteNumber(acct.total_market_value);
+                      const cost = toFiniteNumber(acct.total_cost_basis);
+                      const pnl = toFiniteNumber(acct.unrealized_pnl);
+                      const pnlPct = toFiniteNumber(acct.unrealized_pnl_pct);
+                      return (
+                        <div
+                          key={String(acct.portfolio_id ?? acct.id ?? idx)}
+                          data-testid={`family-portfolio-card-${acct.portfolio_id ?? acct.id ?? idx}`}
+                          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                              {acct.name || `Portfolio #${acct.portfolio_id ?? acct.id ?? idx + 1}`}
+                            </span>
+                            {acct.owner && (
+                              <span className="px-2 py-0.5 text-[11px] font-medium rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                                {acct.owner}
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums pt-1">
+                            <div>
+                              <span className="block font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                                Market Value
+                              </span>
+                              <span className="font-semibold text-slate-900 dark:text-white">
+                                {mv !== null ? formatCurrency(mv, 'INR') : 'N/A'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                                Cost Basis
+                              </span>
+                              <span className="text-slate-700 dark:text-slate-300">
+                                {cost !== null ? formatCurrency(cost, 'INR') : 'N/A'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                                Unrealized P&amp;L
+                              </span>
+                              <span
+                                className={
+                                  pnl === null
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : pnl >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                    : 'text-rose-600 dark:text-rose-400 font-semibold'
+                                }
+                              >
+                                {pnl !== null ? formatCurrency(pnl, 'INR') : 'N/A'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block font-sans text-[11px] text-slate-500 dark:text-slate-400">
+                                Positions / Return
+                              </span>
+                              <span className="text-slate-700 dark:text-slate-300">
+                                {acct.position_count ?? 0} · {formatFamilyPct(pnlPct)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Overlapping Stocks Across Accounts Alert Table */}
+              <div
+                data-testid="overlapping-tickers-section"
+                className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 rounded-xl overflow-hidden shadow-sm"
+              >
+                <div className="p-4 bg-amber-50/70 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-800/60 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <div>
+                      <h3 className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                        Overlapping Stocks Across Accounts ({familyData.overlapping_tickers.length})
+                      </h3>
+                      <p className="text-xs text-amber-800 dark:text-amber-300/80">
+                        Hidden concentration held across multiple Self / Spouse / HUF / Parents demat accounts
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    href="/dashboard/optimize"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors shrink-0"
+                  >
+                    Review Rebalance →
+                  </Link>
+                </div>
+
+                {familyData.overlapping_tickers.length === 0 ? (
+                  <div className="p-4 text-xs text-slate-600 dark:text-slate-400">
+                    No overlapping tickers detected across household accounts.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left text-slate-700 dark:text-slate-300 tabular-nums">
+                      <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 uppercase font-mono border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2.5 px-4">Ticker</th>
+                          <th className="py-2.5 px-4 text-right">Accounts</th>
+                          <th className="py-2.5 px-4">Held In</th>
+                          <th className="py-2.5 px-4 text-right">Combined Market Value</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
+                        {familyData.overlapping_tickers.map((overlap) => {
+                          const mv = toFiniteNumber(overlap.total_market_value);
+                          const accountLabels = Array.isArray(overlap.portfolios)
+                            ? overlap.portfolios.map((p, i) => extractPortfolioLabel(asRecord(p), i))
+                            : [];
+                          return (
+                            <tr key={overlap.ticker} className="hover:bg-amber-50/40 dark:hover:bg-amber-950/20">
+                              <td className="py-2.5 px-4 font-sans font-semibold text-slate-900 dark:text-white">
+                                <Link
+                                  href={`/dashboard/equity-research?ticker=${encodeURIComponent(overlap.ticker)}`}
+                                  className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                                >
+                                  {overlap.ticker}
+                                </Link>
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-semibold">
+                                  {overlap.portfolio_count ?? accountLabels.length}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 font-sans text-slate-600 dark:text-slate-300">
+                                {accountLabels.length > 0 ? accountLabels.join(', ') : 'Multiple accounts'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-semibold text-slate-900 dark:text-white">
+                                {mv !== null ? formatCurrency(mv, 'INR') : 'N/A'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Consolidated Holdings Table */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
+                <div className="p-4 border-b border-slate-200 dark:border-slate-800">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                    Consolidated Household Holdings ({familyData.consolidated_holdings.length})
+                  </h3>
+                </div>
+                {familyData.consolidated_holdings.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-600 dark:text-slate-400">
+                    No consolidated holdings found.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left text-slate-700 dark:text-slate-300 tabular-nums">
+                      <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 uppercase font-mono border-b border-slate-200 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2.5 px-4">Ticker</th>
+                          <th className="py-2.5 px-4">Sector</th>
+                          <th className="py-2.5 px-4 text-right">Accounts</th>
+                          <th className="py-2.5 px-4 text-right">Total Qty</th>
+                          <th className="py-2.5 px-4 text-right">Wtd Avg Buy</th>
+                          <th className="py-2.5 px-4 text-right">LTP</th>
+                          <th className="py-2.5 px-4 text-right">Market Value</th>
+                          <th className="py-2.5 px-4 text-right">Weight</th>
+                          <th className="py-2.5 px-4 text-right">Unrealized P&amp;L</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
+                        {familyData.consolidated_holdings.map((h) => {
+                          const buy = toFiniteNumber(h.weighted_avg_buy_price);
+                          const ltp = toFiniteNumber(h.last_price);
+                          const mv = toFiniteNumber(h.total_market_value);
+                          const pnl = toFiniteNumber(h.unrealized_pnl);
+                          const wt = toFiniteNumber(h.weight_pct);
+                          return (
+                            <tr key={h.ticker} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="py-2.5 px-4 font-sans">
+                                <div className="font-semibold text-slate-900 dark:text-white">{h.ticker}</div>
+                                {h.custom_name && (
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {h.custom_name}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-4 font-sans text-slate-600 dark:text-slate-400">
+                                {h.sector || 'N/A'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">{h.portfolio_count ?? 1}</td>
+                              <td className="py-2.5 px-4 text-right">
+                                {typeof h.total_quantity === 'number' && Number.isFinite(h.total_quantity)
+                                  ? h.total_quantity.toLocaleString('en-IN', { maximumFractionDigits: 4 })
+                                  : 'N/A'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                {buy !== null ? formatCurrency(buy, 'INR') : 'N/A'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">
+                                {ltp !== null ? formatCurrency(ltp, 'INR') : 'N/A'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-semibold text-slate-900 dark:text-white">
+                                {mv !== null ? formatCurrency(mv, 'INR') : 'N/A'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right">{formatWeightPct(wt)}</td>
+                              <td
+                                className={`py-2.5 px-4 text-right font-semibold ${
+                                  pnl === null
+                                    ? 'text-slate-500 dark:text-slate-400'
+                                    : pnl >= 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {pnl !== null ? formatCurrency(pnl, 'INR') : 'N/A'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Consolidated Sector Allocation */}
+              {familyData.sector_allocation.length > 0 && (
+                <div
+                  data-testid="family-sector-allocation"
+                  className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm space-y-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                      Consolidated Sector Allocation
+                    </h3>
+                  </div>
+                  <div className="space-y-2.5">
+                    {familyData.sector_allocation.map((sec) => {
+                      const wt = toFiniteNumber(sec.weight_pct);
+                      const mv = toFiniteNumber(sec.market_value);
+                      const widthPct = wt !== null ? Math.min(100, Math.max(0, wt)) : 0;
+                      return (
+                        <div key={sec.sector} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-slate-800 dark:text-slate-200">{sec.sector}</span>
+                            <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                              {mv !== null ? formatCurrency(mv, 'INR') : 'N/A'} · {formatWeightPct(wt)}
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            {wt !== null && (
+                              <div
+                                className="h-full rounded-full bg-indigo-600 dark:bg-indigo-500"
+                                style={{ width: `${widthPct}%` }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {/* Modal 1: Indian Tax Report (STCG / LTCG) */}
       <Dialog open={activeModal === 'tax'} onOpenChange={(open) => !open && setActiveModal(null)}>
         <DialogContent
           overlayClassName="bg-black/70 backdrop-blur-sm"
-          className="max-w-4xl max-h-[88vh] flex flex-col gap-0 p-0 sm:rounded-xl bg-slate-900 border-slate-700 text-slate-100"
+          className="max-w-4xl max-h-[88vh] flex flex-col gap-0 p-0 sm:rounded-xl bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
         >
-          <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-            <DialogTitle className="text-sm font-bold text-white flex items-center gap-2">
-              <Receipt className="w-4 h-4 text-emerald-400" />
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <DialogTitle className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Receipt className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               <span>Indian Capital Gains Tax Report (STCG / LTCG)</span>
+              {activeModal === 'tax' && <MetricHelp metricKey="tax_stcg_ltcg" />}
             </DialogTitle>
             <div className="flex items-center gap-2">
-              <label htmlFor="tax-fy-select" className="text-xs text-slate-400">
+              <label htmlFor="tax-fy-select" className="text-xs text-slate-600 dark:text-slate-400">
                 Financial Year:
               </label>
               <select
                 id="tax-fy-select"
                 value={selectedFy}
                 onChange={(e) => handleFyChange(e.target.value)}
-                className="px-2.5 py-1 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
               >
                 {FY_OPTIONS.map((fy) => (
                   <option key={fy} value={fy}>
@@ -1033,7 +1717,7 @@ function PortfolioPageContent() {
                 type="button"
                 onClick={handleExportTaxCsv}
                 disabled={!taxReport}
-                className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded text-xs font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded text-xs font-semibold disabled:opacity-50"
               >
                 <Download className="w-3 h-3" />
                 <span>CSV</span>
@@ -1042,7 +1726,7 @@ function PortfolioPageContent() {
                 type="button"
                 onClick={handleExportTaxPdf}
                 disabled={!taxReport}
-                className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 rounded text-xs font-semibold disabled:opacity-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-600/20 dark:hover:bg-emerald-600/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/40 rounded text-xs font-semibold disabled:opacity-50"
               >
                 <Printer className="w-3 h-3" />
                 <span>PDF</span>
@@ -1052,80 +1736,94 @@ function PortfolioPageContent() {
 
           <div className="p-4 overflow-y-auto space-y-4">
             {taxLoading && (
-              <div className="py-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
-                <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
+              <div className="py-10 text-center text-xs text-slate-600 dark:text-slate-400 flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-emerald-600 dark:text-emerald-400" />
                 <span>Computing FIFO STCG/LTCG tax report for {selectedFy}...</span>
               </div>
             )}
 
             {taxError && (
-              <div className="p-3 rounded-lg bg-red-950/40 border border-red-800 text-red-200 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
-                <span>{taxError}</span>
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+                  <span>{taxError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchTaxReport(selectedFy)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
               </div>
             )}
 
             {!taxLoading && taxReport && (
               <>
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div className="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                    <div className="text-[11px] text-slate-400">STCG Net (Sec 111A)</div>
+                  <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">STCG Net (Sec 111A)</div>
                     <div
-                      className={`text-base font-bold font-mono mt-1 ${
-                        taxReport.stcgNet >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      className={`text-base font-bold font-mono tabular-nums mt-1 ${
+                        taxReport.stcgNet >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
                       {formatCurrency(taxReport.stcgNet, 'INR')}
                     </div>
                   </div>
 
-                  <div className="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                    <div className="text-[11px] text-slate-400">LTCG Net (Sec 112A)</div>
+                  <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">LTCG Net (Sec 112A)</div>
                     <div
-                      className={`text-base font-bold font-mono mt-1 ${
-                        taxReport.ltcgNet >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      className={`text-base font-bold font-mono tabular-nums mt-1 ${
+                        taxReport.ltcgNet >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
                       {formatCurrency(taxReport.ltcgNet, 'INR')}
                     </div>
                   </div>
 
-                  <div className="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                    <div className="text-[11px] text-slate-400">₹1.25L Exemption Applied</div>
-                    <div className="text-base font-bold font-mono text-cyan-300 mt-1">
+                  <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">₹1.25L Exemption Applied</div>
+                    <div className="text-base font-bold font-mono tabular-nums text-cyan-700 dark:text-cyan-300 mt-1">
                       {formatCurrency(taxReport.ltcgExemptionUsed, 'INR')}
                     </div>
                   </div>
 
-                  <div className="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                    <div className="text-[11px] text-slate-400">Taxable LTCG</div>
-                    <div className="text-base font-bold font-mono text-amber-300 mt-1">
+                  <div className="bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">Taxable LTCG</div>
+                    <div className="text-base font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300 mt-1">
                       {formatCurrency(taxReport.taxableLtcg, 'INR')}
                     </div>
                   </div>
                 </div>
 
                 {taxReport.estimatedTax !== null && (
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3.5 py-2.5 text-xs flex items-center justify-between">
-                    <span className="text-slate-400">Estimated Total Capital Gains Tax</span>
-                    <span className="font-mono font-bold text-white">
+                  <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5 text-xs flex items-center justify-between">
+                    <span className="text-slate-600 dark:text-slate-400">Estimated Total Capital Gains Tax</span>
+                    <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
                       {formatCurrency(taxReport.estimatedTax, 'INR')}
                     </span>
                   </div>
                 )}
 
-                <div className="border border-slate-800 rounded-lg overflow-hidden">
-                  <div className="px-3.5 py-2 bg-slate-950 border-b border-slate-800 text-xs font-semibold text-slate-300">
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+                  <div className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Realized Trades ({taxReport.trades.length})
                   </div>
                   {taxReport.trades.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-slate-400">
+                    <div className="p-6 text-center text-xs text-slate-600 dark:text-slate-400">
                       No realized disposals recorded for {taxReport.financialYear}.
                     </div>
                   ) : (
                     <div className="overflow-x-auto max-h-72">
-                      <table className="w-full text-xs text-left text-slate-300">
-                        <thead className="bg-slate-950/80 text-slate-400 font-mono border-b border-slate-800 sticky top-0">
+                      <table className="w-full text-xs text-left text-slate-700 dark:text-slate-300 tabular-nums">
+                        <thead className="bg-slate-50 dark:bg-slate-950/80 text-slate-600 dark:text-slate-400 font-mono border-b border-slate-200 dark:border-slate-800 sticky top-0">
                           <tr>
                             <th className="py-2 px-3">Ticker</th>
                             <th className="py-2 px-3">Acquired</th>
@@ -1136,10 +1834,10 @@ function PortfolioPageContent() {
                             <th className="py-2 px-3 text-right">Realized P&amp;L</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800 font-mono">
+                        <tbody className="divide-y divide-slate-200 dark:divide-slate-800 font-mono">
                           {taxReport.trades.map((row, idx) => (
-                            <tr key={`${row.ticker}-${row.disposal_date}-${idx}`} className="hover:bg-slate-800/40">
-                              <td className="py-2 px-3 font-sans font-semibold text-white">{row.ticker}</td>
+                            <tr key={`${row.ticker}-${row.disposal_date}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="py-2 px-3 font-sans font-semibold text-slate-900 dark:text-white">{row.ticker}</td>
                               <td className="py-2 px-3">{row.acquired_date}</td>
                               <td className="py-2 px-3">{row.disposal_date}</td>
                               <td className="py-2 px-3 text-right">
@@ -1149,8 +1847,8 @@ function PortfolioPageContent() {
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                                     row.term_class === 'LTCG'
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : 'bg-amber-500/20 text-amber-300'
+                                      ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
                                   }`}
                                 >
                                   {row.term_class}
@@ -1164,10 +1862,10 @@ function PortfolioPageContent() {
                               <td
                                 className={`py-2 px-3 text-right font-semibold ${
                                   row.realized_pnl_net === null
-                                    ? 'text-slate-400'
+                                    ? 'text-slate-500 dark:text-slate-400'
                                     : row.realized_pnl_net >= 0
-                                    ? 'text-emerald-400'
-                                    : 'text-rose-400'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
                                 }`}
                               >
                                 {row.realized_pnl_net !== null
@@ -1191,11 +1889,11 @@ function PortfolioPageContent() {
       <Dialog open={activeModal === 'import'} onOpenChange={(open) => !open && setActiveModal(null)}>
         <DialogContent
           overlayClassName="bg-black/70 backdrop-blur-sm"
-          className="max-w-2xl max-h-[88vh] flex flex-col gap-0 p-0 sm:rounded-xl bg-slate-900 border-slate-700 text-slate-100"
+          className="max-w-2xl max-h-[88vh] flex flex-col gap-0 p-0 sm:rounded-xl bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
         >
-          <div className="p-4 border-b border-slate-800">
-            <DialogTitle className="text-sm font-bold text-white flex items-center gap-2">
-              <Upload className="w-4 h-4 text-indigo-400" />
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800">
+            <DialogTitle className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Upload className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               <span>Import Tradebook CSV (Zerodha Kite / Groww / Generic)</span>
             </DialogTitle>
           </div>
@@ -1203,14 +1901,14 @@ function PortfolioPageContent() {
           <form onSubmit={handleImportCsvSubmit} className="p-4 space-y-4 overflow-y-auto">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="csv-broker-select" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="csv-broker-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Broker Format
                 </label>
                 <select
                   id="csv-broker-select"
                   value={brokerFormat}
                   onChange={(e) => setBrokerFormat(e.target.value as BrokerFormat)}
-                  className="w-full px-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 >
                   <option value="auto">Auto-Detect (Zerodha / Groww / Generic)</option>
                   <option value="zerodha">Zerodha Kite Tradebook</option>
@@ -1220,7 +1918,7 @@ function PortfolioPageContent() {
               </div>
 
               <div>
-                <label htmlFor="csv-file-input" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="csv-file-input" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Upload CSV File
                 </label>
                 <input
@@ -1228,13 +1926,13 @@ function PortfolioPageContent() {
                   type="file"
                   accept=".csv,text/csv"
                   onChange={handleCsvFileChange}
-                  className="w-full text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-indigo-600/30 file:text-indigo-200 hover:file:bg-indigo-600/50"
+                  className="w-full text-xs text-slate-700 dark:text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-indigo-100 dark:file:bg-indigo-600/30 file:text-indigo-700 dark:file:text-indigo-200 hover:file:bg-indigo-200 dark:hover:file:bg-indigo-600/50"
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="csv-paste-textarea" className="block text-xs font-medium text-slate-300 mb-1">
+              <label htmlFor="csv-paste-textarea" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Or Paste CSV Content
               </label>
               <textarea
@@ -1243,21 +1941,21 @@ function PortfolioPageContent() {
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
                 placeholder="symbol,trade_date,trade_type,quantity,price&#10;RELIANCE,2024-04-10,buy,10,2950.50"
-                className="w-full p-3 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-indigo-500"
+                className="w-full p-3 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
 
             {importError && (
-              <div className="p-3 rounded-lg bg-red-950/40 border border-red-800 text-red-200 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
                 <span>{importError}</span>
               </div>
             )}
 
             {importResult && (
-              <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-700/60 text-emerald-200 text-xs space-y-1.5">
+              <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-700/60 text-emerald-800 dark:text-emerald-200 text-xs space-y-1.5">
                 <div className="font-semibold flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>Import Summary</span>
                 </div>
                 <div className="grid grid-cols-3 gap-2 font-mono">
@@ -1266,7 +1964,7 @@ function PortfolioPageContent() {
                   <div>Errors: {importResult.errors?.length ?? 0}</div>
                 </div>
                 {importResult.errors && importResult.errors.length > 0 && (
-                  <ul className="list-disc pl-4 text-amber-300 space-y-0.5 pt-1">
+                  <ul className="list-disc pl-4 text-amber-700 dark:text-amber-300 space-y-0.5 pt-1">
                     {importResult.errors.slice(0, 5).map((errLine, idx) => (
                       <li key={idx}>{errLine}</li>
                     ))}
@@ -1275,11 +1973,11 @@ function PortfolioPageContent() {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}
-                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold"
+                className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold"
               >
                 Close
               </button>
@@ -1307,11 +2005,11 @@ function PortfolioPageContent() {
       >
         <DialogContent
           overlayClassName="bg-black/70 backdrop-blur-sm"
-          className="max-w-lg max-h-[88vh] flex flex-col gap-0 p-0 sm:rounded-xl bg-slate-900 border-slate-700 text-slate-100"
+          className="max-w-lg max-h-[88vh] flex flex-col gap-0 p-0 sm:rounded-xl bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
         >
-          <div className="p-4 border-b border-slate-800">
-            <DialogTitle className="text-sm font-bold text-white flex items-center gap-2">
-              <GitBranch className="w-4 h-4 text-amber-400" />
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800">
+            <DialogTitle className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-amber-600 dark:text-amber-400" />
               <span>Apply Corporate Action (Split / Bonus / Demerger)</span>
             </DialogTitle>
           </div>
@@ -1319,7 +2017,7 @@ function PortfolioPageContent() {
           <form onSubmit={handleCorporateActionSubmit} className="p-4 space-y-4 overflow-y-auto">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="ca-ticker" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="ca-ticker" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Ticker
                 </label>
                 <input
@@ -1329,19 +2027,19 @@ function PortfolioPageContent() {
                   value={caTicker}
                   onChange={(e) => setCaTicker(e.target.value)}
                   placeholder="e.g. RELIANCE.NS"
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 />
               </div>
 
               <div>
-                <label htmlFor="ca-type" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="ca-type" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Action Type
                 </label>
                 <select
                   id="ca-type"
                   value={caType}
                   onChange={(e) => setCaType(e.target.value as CorporateActionType)}
-                  className="w-full px-3 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  className="w-full px-3 py-1.5 text-xs bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 >
                   <option value="SPLIT">SPLIT</option>
                   <option value="BONUS">BONUS</option>
@@ -1350,7 +2048,7 @@ function PortfolioPageContent() {
               </div>
 
               <div>
-                <label htmlFor="ca-ratio" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="ca-ratio" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Ratio
                 </label>
                 <input
@@ -1362,12 +2060,12 @@ function PortfolioPageContent() {
                   value={caRatio}
                   onChange={(e) => setCaRatio(e.target.value)}
                   placeholder="e.g. 2 for 2:1"
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 />
               </div>
 
               <div>
-                <label htmlFor="ca-effective-date" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="ca-effective-date" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Effective Date
                 </label>
                 <input
@@ -1376,12 +2074,12 @@ function PortfolioPageContent() {
                   required
                   value={caDate}
                   onChange={(e) => setCaDate(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 />
               </div>
 
               <div>
-                <label htmlFor="ca-demerged-ticker" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="ca-demerged-ticker" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Demerged Ticker {caType === 'DEMERGER' ? '(Required)' : '(Optional)'}
                 </label>
                 <input
@@ -1391,12 +2089,12 @@ function PortfolioPageContent() {
                   value={caDemergedTicker}
                   onChange={(e) => setCaDemergedTicker(e.target.value)}
                   placeholder="e.g. JIOFIN.NS"
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 />
               </div>
 
               <div>
-                <label htmlFor="ca-cost-alloc" className="block text-xs font-medium text-slate-300 mb-1">
+                <label htmlFor="ca-cost-alloc" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                   Cost Allocation % {caType === 'DEMERGER' ? '(Required)' : '(Optional)'}
                 </label>
                 <input
@@ -1409,21 +2107,21 @@ function PortfolioPageContent() {
                   value={caCostAllocPct}
                   onChange={(e) => setCaCostAllocPct(e.target.value)}
                   placeholder="e.g. 4.68"
-                  className="w-full px-3 py-1.5 text-xs font-mono bg-slate-950 border border-slate-700 rounded-lg text-white"
+                  className="w-full px-3 py-1.5 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white"
                 />
               </div>
             </div>
 
             {caError && (
-              <div className="p-3 rounded-lg bg-red-950/40 border border-red-800 text-red-200 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+              <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
                 <span>{caError}</span>
               </div>
             )}
 
             {caResult && (
-              <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-700/60 text-emerald-200 text-xs flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-700/60 text-emerald-800 dark:text-emerald-200 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>
                   Corporate action {caResult.action_type ?? caType} applied to{' '}
                   {caResult.ticker ?? caTicker.toUpperCase()} effective{' '}
@@ -1432,11 +2130,11 @@ function PortfolioPageContent() {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setActiveModal(null)}
-                className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-xs font-semibold"
+                className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg text-xs font-semibold"
               >
                 Close
               </button>
@@ -1464,8 +2162,8 @@ export default function PortfolioPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-slate-950 text-slate-400 p-6 text-xs flex items-center gap-2">
-          <RefreshCw className="w-4 h-4 animate-spin text-blue-400" />
+        <div className="py-6 text-slate-600 dark:text-slate-400 text-xs flex items-center gap-2">
+          <RefreshCw className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
           <span>Loading portfolio workspace...</span>
         </div>
       }

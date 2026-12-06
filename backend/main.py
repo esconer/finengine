@@ -14,10 +14,15 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from contextlib import asynccontextmanager, suppress
+from datetime import date, datetime
+from decimal import Decimal
 import asyncio
-import json
 import math
 import time
+import numpy as np
+import orjson
+import pandas as pd
+from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.types import Receive, Scope, Send
 from typing import Callable, Any
@@ -26,7 +31,7 @@ from app.config import settings
 from app.core.observability import ObservabilityMiddleware, metrics_registry
 from app.db.database import init_db, close_db_connections
 from app.db.migrations import run_startup_migrations
-from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives, macro, filings_alerts
+from app.api import portfolio, data, analytics, websocket, equity_research, ai_context, ledger, mutual_funds, derivatives, macro, filings_alerts, health_brief, decision_engine
 from app.services.lake_scheduler import lake_scheduler
 from app.services.sqlite_backup_service import backup_scheduler
 from app.utils.logger import setup_logger
@@ -65,27 +70,53 @@ def _sanitize_json_value(value: Any) -> Any:
     return value
 
 
-class SafeJSONResponse(JSONResponse):
-    """RFC 8259 compliant JSONResponse that degrades NaN/Inf to null instead of 500."""
+_ORJSON_OPTIONS = orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_NON_STR_KEYS
+
+
+def _orjson_default(obj: Any) -> Any:
+    """Fallback serializer for types not natively handled by orjson."""
+    if isinstance(obj, Decimal):
+        val = float(obj)
+        return val if math.isfinite(val) else None
+    if isinstance(obj, (datetime, date)):
+        if pd.isna(obj):
+            return None
+        return obj.isoformat()
+    if isinstance(obj, (set, frozenset)):
+        return list(obj)
+    if isinstance(obj, BaseModel):
+        return obj.model_dump(mode="json")
+    if isinstance(obj, np.generic):
+        val = obj.item()
+        if isinstance(val, float) and not math.isfinite(val):
+            return None
+        return val
+    raise TypeError(f"Type is not JSON serializable: {type(obj).__name__}")
+
+
+class FinEngineORJSONResponse(JSONResponse):
+    """RFC 8259 compliant orjson Response with NumPy/Decimal/date/Pydantic support."""
+
+    media_type = "application/json"
 
     def render(self, content: Any) -> bytes:
-        try:
-            serialized = json.dumps(
-                content,
-                ensure_ascii=False,
-                allow_nan=False,
-                indent=None,
-                separators=(",", ":"),
-            )
-        except ValueError:
-            serialized = json.dumps(
-                _sanitize_json_value(content),
-                ensure_ascii=False,
-                allow_nan=False,
-                indent=None,
-                separators=(",", ":"),
-            )
-        return serialized.encode("utf-8")
+        return orjson.dumps(
+            content,
+            default=_orjson_default,
+            option=_ORJSON_OPTIONS,
+        )
+
+
+# Backward-compatible alias preserved for existing tests and exception handlers.
+SafeJSONResponse = FinEngineORJSONResponse
+
+
+def _configure_pandas_acceleration() -> None:
+    """Keep Bottleneck disabled so pandas.std() matches NumPy two-pass IEEE-754 round-off."""
+    pd.set_option("compute.use_bottleneck", False)
+
+
+_configure_pandas_acceleration()
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -116,6 +147,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 async def lifespan(app: FastAPI):
     """Application lifespan events"""
     logger.info("Starting Daisy Risk Engine Backend")
+    _configure_pandas_acceleration()
 
     # Initialize database
     await init_db()
@@ -168,7 +200,7 @@ app = FastAPI(
     version="0.1.0",
     docs_url="/docs",
     redoc_url="/redoc",
-    default_response_class=SafeJSONResponse,
+    default_response_class=FinEngineORJSONResponse,
     lifespan=lifespan,
 )
 
@@ -235,6 +267,18 @@ app.include_router(
     ledger.router,
     prefix="/api/v1/portfolio",
     tags=["Portfolio Ledger"],
+)
+
+app.include_router(
+    health_brief.router,
+    prefix="/api/v1/portfolio",
+    tags=["Portfolio Health Brief"],
+)
+
+app.include_router(
+    decision_engine.router,
+    prefix="/api/v1/decisions",
+    tags=["Portfolio Decision & Action Center"],
 )
 
 app.include_router(

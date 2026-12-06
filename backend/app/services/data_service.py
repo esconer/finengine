@@ -118,15 +118,57 @@ def _date_bounds(start: str, end: str) -> DateBounds:
     return DateBounds(start_dt, end_dt)
 
 
+def _to_naive_dates_series(values: Any) -> pd.Series:
+    """Parse dates into tz-naive midnight Timestamps in exchange-local wall time.
+
+    Never converts tz-aware timestamps to UTC before stripping timezone, so
+    exchange-local midnights (e.g. IST ``+05:30``) stay on their true calendar day.
+    """
+    if isinstance(values, pd.DatetimeIndex):
+        naive_idx = values.tz_localize(None) if values.tz is not None else values
+        return pd.Series(naive_idx.normalize(), index=values, dtype="datetime64[ns]")
+
+    series = values if isinstance(values, pd.Series) else pd.Series(values)
+    idx = series.index
+    if isinstance(series.dtype, pd.DatetimeTZDtype):
+        return series.dt.tz_localize(None).dt.normalize()
+    if pd.api.types.is_datetime64_any_dtype(series.dtype):
+        return series.dt.normalize()
+
+    try:
+        parsed = pd.to_datetime(series, errors="coerce")
+        if isinstance(parsed.dtype, pd.DatetimeTZDtype):
+            return parsed.dt.tz_localize(None).dt.normalize()
+        if pd.api.types.is_datetime64_any_dtype(parsed.dtype):
+            return parsed.dt.normalize()
+    except (TypeError, ValueError):
+        pass
+
+    # Mixed tz-aware / DST-offset / naive object Series: strip tz per element in local wall time.
+    stripped = []
+    for item in series:
+        if pd.isna(item):
+            stripped.append(pd.NaT)
+            continue
+        ts = pd.to_datetime(item, errors="coerce")
+        if pd.isna(ts):
+            stripped.append(pd.NaT)
+            continue
+        if getattr(ts, "tzinfo", None) is not None:
+            ts = ts.tz_localize(None)
+        stripped.append(ts.normalize())
+    return pd.Series(stripped, index=idx, dtype="datetime64[ns]")
+
+
 def _frame_dates(df: Optional[pd.DataFrame]) -> pd.Series:
     if df is None or df.empty:
         return pd.Series(dtype="datetime64[ns]")
     if "date" in getattr(df, "columns", []):
-        dates = pd.to_datetime(df["date"], errors="coerce", utc=True)
-        return dates.dropna().dt.tz_localize(None).sort_values()
+        dates = _to_naive_dates_series(df["date"])
+        return dates.dropna().sort_values()
     if isinstance(getattr(df, "index", None), pd.DatetimeIndex):
-        dates = pd.to_datetime(df.index, errors="coerce", utc=True)
-        return pd.Series(dates.tz_localize(None), index=df.index).sort_values()
+        dates = _to_naive_dates_series(df.index)
+        return dates.dropna().sort_values()
     return pd.Series(dtype="datetime64[ns]")
 
 
@@ -370,7 +412,8 @@ class DataService:
         """
         return canonical_ticker(ticker)
 
-    def _is_indian_ticker(self, ticker: str) -> bool:
+    @staticmethod
+    def _is_indian_ticker(ticker: str) -> bool:
         """Check if ticker is an Indian stock or Indian benchmark index."""
         t = ticker.upper().strip()
         return (
@@ -481,24 +524,21 @@ class DataService:
     def _frame_bounds(df: pd.DataFrame):
         """(min, max) Timestamp of a frame's dates, None when undeterminable."""
         try:
-            if "date" in getattr(df, "columns", []):
-                d = pd.to_datetime(df["date"], errors="coerce", utc=True).dt.tz_localize(None)
-            elif isinstance(getattr(df, "index", None), pd.DatetimeIndex):
-                d = pd.to_datetime(df.index, errors="coerce", utc=True).tz_localize(None)
-            else:
+            dates = _frame_dates(df)
+            if dates.empty:
                 return None
-            if d.empty:
-                return None
-            return (d.min(), d.max())
+            return (dates.iloc[0], dates.iloc[-1])
         except Exception:
             return None
 
     @staticmethod
     def _slice_window(df: pd.DataFrame, req_start, req_end) -> pd.DataFrame:
         """Return the [start, end] slice of a column-shape frame."""
-        d = pd.to_datetime(df["date"], errors="coerce", utc=True).dt.tz_localize(None)
-        start = pd.Timestamp(req_start).tz_localize(None) if pd.Timestamp(req_start).tzinfo else pd.Timestamp(req_start)
-        end = pd.Timestamp(req_end).tz_localize(None) if pd.Timestamp(req_end).tzinfo else pd.Timestamp(req_end)
+        d = _to_naive_dates_series(df["date"])
+        start_ts = pd.Timestamp(req_start)
+        start = (start_ts.tz_localize(None) if start_ts.tzinfo else start_ts).normalize()
+        end_ts = pd.Timestamp(req_end)
+        end = (end_ts.tz_localize(None) if end_ts.tzinfo else end_ts).normalize()
         return df[(d >= start) & (d <= end)].copy()
 
     @staticmethod
@@ -1122,7 +1162,7 @@ class DataService:
             value = out.get(key)
             out[key] = None if value is None else _safe_numeric(value)
         out["source"] = out.get("source") or "unknown"
-        out["is_indian"] = out["ticker"].endswith((".NS", ".BO"))
+        out["is_indian"] = DataService._is_indian_ticker(out["ticker"])
         expected_currency = "INR" if out["is_indian"] else "USD"
         provided_currency = out.get("currency")
         if isinstance(provided_currency, str) and provided_currency.strip():
@@ -1722,7 +1762,7 @@ class DataService:
                 df[col] = pd.to_numeric(df[col], errors='coerce')
 
             df['volume'] = pd.to_numeric(df['volume'], errors='coerce')
-            df['date'] = pd.to_datetime(df['date'])
+            df['date'] = _to_naive_dates_series(df['date'])
 
             # Remove rows with NaN values
             df = df.dropna()

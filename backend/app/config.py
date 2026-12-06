@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     cache_ttl_minutes: int = Field(default=60, ge=0)
 
     # Analytics
-    risk_free_rate: float = Field(default=0.02, allow_inf_nan=False)  # 2% annual risk-free rate
+    risk_free_rate: float = Field(default=0.065, allow_inf_nan=False)  # 6.5% India 364D T-Bill / G-Sec baseline
 
     # Alpha Vantage fallback (free tier per key: 25 req/day, 5 req/min).
     # Provide ONE key via ALPHA_VANTAGE_API_KEY or several via

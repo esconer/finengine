@@ -9,6 +9,7 @@ import math
 import numpy as np
 import pandas as pd
 
+from app.services import rust_accel
 from app.services.optimization_service import STRATEGIES, optimize
 
 _DEFAULT_OPTIMIZE = optimize
@@ -47,11 +48,10 @@ TRADING_DAYS = 252
 #:     sell leg  = 10.3740 bps
 #:     ROUND TRIP = 22.2481 bps
 #:
-#: 22.2481 is the "~22-23bps" this default is measured against; it is NOT the
-#: value to pass in, because the one-way application halves it: 22.2481 / 2 =
-#: 11.1240, rounded to 11.1. The previous default of 10.0 therefore modelled a
-#: 20.0 bps round trip -- understated by ~11%, not by the ~2x that comparing
-#: the raw literal against the round trip suggests.
+#: 22.2481 is the "~22-23bps" statutory round trip; the one-way average rate is
+#: 22.2481 / 2 = 11.12405 bps, rounded to 11.125 bps. Applied to two-way traded
+#: notional (`sum|dw| = 2.0 * turnover`), a 100% A->B rotation (`turnover = 1.0`,
+#: selling 100% A and buying 100% B) pays `2.0 * 11.125 = 22.25 bps`.
 #:
 #: WHAT THIS IS NOT, said here rather than left for a reader to infer:
 #:   * UNDATED. Finance Act 2026 (assent 30-Mar-2026; NSE Circular Ref 02/2026
@@ -64,7 +64,7 @@ TRADING_DAYS = 252
 #:   * SYMMETRIC. Stamp duty is buy-only, so the buy leg costs 1.5 bps more
 #:     than the sell leg and one scalar cannot express that. This default
 #:     averages the two legs rather than asserting either.
-DEFAULT_TRANSACTION_COST_BPS = 11.1
+DEFAULT_TRANSACTION_COST_BPS = 11.125
 
 DEFAULT_FILING_LAG_DAYS = 45
 _SURVIVORSHIP_WARNING_DEFAULT = (
@@ -104,29 +104,22 @@ def _is_snapshot_schedule(
         return False
 
 
-def filter_pit_universe(
+def _filter_pit_universe_with_mask(
     returns: pd.DataFrame,
     pit_constituents: Mapping[Any, Any] | None = None,
-) -> tuple[pd.DataFrame, Dict[str, Any]]:
-    """Mask out-of-universe return bars using point-in-time constituent windows.
-
-    Supports two ``pit_constituents`` formats:
-    1. Ticker-keyed: ``{ticker: (entry_date, exit_date)}`` (or ``{ticker: entry_date}``),
-       where either bound may be ``None`` for open-ended membership.
-    2. Snapshot-date-keyed: ``{snapshot_date: [active_tickers...]}`` where each
-       snapshot remains active until the next snapshot date.
-
-    Returns ``(masked_returns, metadata)`` where excluded bars are set to ``NaN``
-    and ``metadata`` reports ``pit_filtered``, ``excluded_pre_entry_bars``,
-    ``excluded_post_exit_bars``, and ``survivorship_warning``.
-    """
+) -> tuple[pd.DataFrame, np.ndarray, Dict[str, Any]]:
+    """Internal PIT filter returning ``(masked_returns, active_bool_matrix, metadata)``."""
     if pit_constituents is None:
-        return returns.copy(), {
-            "pit_filtered": False,
-            "excluded_pre_entry_bars": 0,
-            "excluded_post_exit_bars": 0,
-            "survivorship_warning": _SURVIVORSHIP_WARNING_DEFAULT,
-        }
+        return (
+            returns.copy(),
+            np.ones((len(returns), len(returns.columns)), dtype=bool),
+            {
+                "pit_filtered": False,
+                "excluded_pre_entry_bars": 0,
+                "excluded_post_exit_bars": 0,
+                "survivorship_warning": _SURVIVORSHIP_WARNING_DEFAULT,
+            },
+        )
 
     masked = returns.copy().astype(float)
     try:
@@ -151,28 +144,48 @@ def filter_pit_universe(
                 if ticker not in first_seen:
                     first_seen[ticker] = snap_dt
 
-        active_matrix = np.zeros((len(masked), len(masked.columns)), dtype=bool)
-        snap_dates = [s[0] for s in snapshots]
-        snap_sets = [s[1] for s in snapshots]
+        n_rows_pit = len(masked)
+        cols_list = [str(c) for c in masked.columns]
+        n_cols_pit = len(cols_list)
+        col_to_idx = {c: idx for idx, c in enumerate(cols_list)}
 
-        for row_idx, bar_dt in enumerate(idx_dates):
-            # Latest snapshot <= bar_dt
-            pos = int(np.searchsorted(snap_dates, bar_dt, side="right")) - 1
-            active_now = snap_sets[pos] if pos >= 0 else set()
-            for col_idx, col in enumerate(masked.columns):
-                if col in active_now:
-                    active_matrix[row_idx, col_idx] = True
-                else:
-                    entry_dt = first_seen.get(col)
-                    if entry_dt is None or bar_dt < entry_dt:
-                        excluded_pre_entry += 1
-                    else:
-                        excluded_post_exit += 1
+        # Vectorized O(S * N + T) lookup replacing the O(T * N) Python cell loop.
+        # Row 0 of snap_table is all-False (bars strictly before the first snapshot).
+        snap_table = np.zeros((len(snapshots) + 1, n_cols_pit), dtype=bool)
+        for s_idx, (_snap_dt, members) in enumerate(snapshots):
+            for ticker in members:
+                c_idx = col_to_idx.get(ticker)
+                if c_idx is not None:
+                    snap_table[s_idx + 1, c_idx] = True
 
-        masked = masked.where(pd.DataFrame(active_matrix, index=masked.index, columns=masked.columns))
+        idx_ns = idx_dates.to_numpy(dtype="datetime64[ns]").view("int64")
+        snap_ns = pd.DatetimeIndex([s[0] for s in snapshots]).to_numpy(dtype="datetime64[ns]").view("int64")
+        # searchsorted(side="right") returns count of snapshots <= bar_dt, in [0, len(snapshots)]
+        pos = np.searchsorted(snap_ns, idx_ns, side="right")
+        active_matrix = snap_table[pos] if n_rows_pit > 0 else np.zeros((0, n_cols_pit), dtype=bool)
+
+        max_i64 = np.iinfo(np.int64).max
+        first_seen_ns = np.array(
+            [
+                pd.Timestamp(first_seen[c]).as_unit("ns").value if c in first_seen else max_i64
+                for c in cols_list
+            ],
+            dtype=np.int64,
+        )
+        inactive_mask = ~active_matrix
+        pre_entry_mask = inactive_mask & (idx_ns[:, None] < first_seen_ns[None, :])
+        excluded_pre_entry = int(pre_entry_mask.sum())
+        excluded_post_exit = int(inactive_mask.sum()) - excluded_pre_entry
+
+        masked = pd.DataFrame(
+            np.where(active_matrix, masked.to_numpy(dtype=float), np.nan),
+            index=masked.index,
+            columns=masked.columns,
+        )
     else:
+        active_matrix = np.ones((len(masked), len(masked.columns)), dtype=bool)
         missing_cols: list[str] = []
-        for col in masked.columns:
+        for col_idx, col in enumerate(masked.columns):
             if col not in pit_constituents:
                 missing_cols.append(str(col))
                 continue
@@ -196,10 +209,12 @@ def filter_pit_universe(
             if entry_ts is not None:
                 pre_mask = idx_dates < entry_ts
                 excluded_pre_entry += int(pre_mask.sum())
+                active_matrix[pre_mask, col_idx] = False
                 masked.loc[pre_mask, col] = np.nan
             if exit_ts is not None:
                 post_mask = idx_dates > exit_ts
                 excluded_post_exit += int(post_mask.sum())
+                active_matrix[post_mask, col_idx] = False
                 masked.loc[post_mask, col] = np.nan
 
         if missing_cols:
@@ -207,12 +222,32 @@ def filter_pit_universe(
                 f"Missing PIT constituent windows for: {', '.join(sorted(missing_cols))}"
             )
 
-    return masked, {
+    return masked, active_matrix, {
         "pit_filtered": True,
         "excluded_pre_entry_bars": int(excluded_pre_entry),
         "excluded_post_exit_bars": int(excluded_post_exit),
         "survivorship_warning": survivorship_warning,
     }
+
+
+def filter_pit_universe(
+    returns: pd.DataFrame,
+    pit_constituents: Mapping[Any, Any] | None = None,
+) -> tuple[pd.DataFrame, Dict[str, Any]]:
+    """Mask out-of-universe return bars using point-in-time constituent windows.
+
+    Supports two ``pit_constituents`` formats:
+    1. Ticker-keyed: ``{ticker: (entry_date, exit_date)}`` (or ``{ticker: entry_date}``),
+       where either bound may be ``None`` for open-ended membership.
+    2. Snapshot-date-keyed: ``{snapshot_date: [active_tickers...]}`` where each
+       snapshot remains active until the next snapshot date.
+
+    Returns ``(masked_returns, metadata)`` where excluded bars are set to ``NaN``
+    and ``metadata`` reports ``pit_filtered``, ``excluded_pre_entry_bars``,
+    ``excluded_post_exit_bars``, and ``survivorship_warning``.
+    """
+    masked, _active_matrix, meta = _filter_pit_universe_with_mask(returns, pit_constituents)
+    return masked, meta
 
 
 def apply_filing_lag(
@@ -269,7 +304,7 @@ def run_walk_forward_backtest(
     rebalance_freq_days: int = 21,
     lookback_days: int = 252,
     transaction_cost_bps: float = DEFAULT_TRANSACTION_COST_BPS,
-    risk_free_rate: float = 0.02,
+    risk_free_rate: float = 0.065,
     pit_constituents: Mapping[Any, Any] | None = None,
     filing_lag_days: int = DEFAULT_FILING_LAG_DAYS,
 ) -> Dict[str, Any]:
@@ -314,8 +349,6 @@ def run_walk_forward_backtest(
         )
     if returns.empty or len(returns.columns) == 0:
         raise ValueError("returns must contain at least one asset")
-    if not np.isfinite(returns.to_numpy(dtype=float)).all():
-        raise ValueError("returns must contain only finite values")
 
     # A frame shorter than the requested window cannot answer the request, so
     # the window is reduced -- but the reduction is a DIFFERENT quantity from
@@ -332,12 +365,27 @@ def run_walk_forward_backtest(
         requested_windows_honoured = False
 
     assets = list(returns.columns)
-    pit_masked_returns, pit_meta = filter_pit_universe(returns, pit_constituents)
-    pit_active_mask = pit_masked_returns.notna() if pit_meta["pit_filtered"] else None
+    pit_masked_returns, pit_active_bool, pit_meta = _filter_pit_universe_with_mask(
+        returns, pit_constituents
+    )
+    # Validate finiteness AFTER PIT masking so real IPO/delisting frames with
+    # NaN pre-entry or post-exit bars are accepted while any non-finite bar
+    # inside an active constituent window is still rejected.
+    if pit_meta["pit_filtered"]:
+        active_vals = pit_masked_returns.to_numpy(dtype=float)[pit_active_bool]
+        if active_vals.size > 0 and not np.isfinite(active_vals).all():
+            raise ValueError("returns must contain only finite values on active PIT bars")
+        pit_active_mask = pd.DataFrame(
+            pit_active_bool, index=returns.index, columns=returns.columns
+        )
+    else:
+        if not np.isfinite(returns.to_numpy(dtype=float)).all():
+            raise ValueError("returns must contain only finite values")
+        pit_active_mask = None
 
-    # One-way rate applied to one-way turnover: a full exit and re-entry pays
-    # 2 * this, i.e. one round trip. See DEFAULT_TRANSACTION_COST_BPS for the
-    # statutory derivation and why the default is 11.1 and not 22.2.
+    # One-way rate applied to two-way traded notional (2.0 * turnover = sum|dw|):
+    # a 100% A->B rotation (turnover = 1.0) sells 1.0 and buys 1.0, paying
+    # 2 * transaction_cost_bps (22.25 bps at the 11.125 bps default).
     cost_factor = transaction_cost_bps / 10000.0
 
     # Rebalance schedule indices. The final boundary must be len(returns)
@@ -347,43 +395,47 @@ def run_walk_forward_backtest(
     if not rebalance_indices or rebalance_indices[-1] != len(returns):
         rebalance_indices.append(len(returns))
 
-    daily_strategy_returns = []
-    daily_benchmark_returns = []
-    rebalance_events = []
-
     # Strategy weights are self-financing: after each day, holdings drift with
     # their realised returns until the next scheduled boundary.  The benchmark
     # is an explicitly labelled equal-weight buy-and-hold basket (also drifting,
     # with no rebalance or costs), so the two curves remain economically
     # comparable without hidden daily rebalancing.
+    rebal_starts = [
+        rebalance_indices[i]
+        for i in range(len(rebalance_indices) - 1)
+        if rebalance_indices[i + 1] > rebalance_indices[i]
+    ]
+    if not rebal_starts:
+        raise ValueError("Backtest produced zero out-of-sample return days.")
+
+    sim_source = pit_masked_returns if pit_active_mask is not None else returns
+    sim_returns_mat = np.ascontiguousarray(sim_source.to_numpy(dtype=np.float64))
+
     if pit_active_mask is not None:
-        first_active = pit_active_mask.iloc[rebalance_indices[0]].to_numpy(dtype=bool)
+        first_active = pit_active_bool[rebal_starts[0]]
         if first_active.any():
             init_w = np.where(first_active, 1.0 / float(first_active.sum()), 0.0)
         else:
-            init_w = np.zeros(len(assets), dtype=float)
-        current_weights = init_w.copy()
-        bench_bh_weights = init_w.copy()
+            init_w = np.zeros(len(assets), dtype=np.float64)
     else:
-        current_weights = np.ones(len(assets)) / len(assets)
-        bench_bh_weights = np.ones(len(assets)) / len(assets)
-    total_turnover = 0.0
+        init_w = np.full(len(assets), 1.0 / float(len(assets)), dtype=np.float64)
 
-    for i in range(len(rebalance_indices) - 1):
-        t_start = rebalance_indices[i]
-        t_end = rebalance_indices[i + 1]
-        if t_end <= t_start:
-            continue
-
+    # Phase 1: Compute target weights at each rebalance boundary.
+    # If every optimizer call succeeds (the common case), the entire walk-forward
+    # PnL simulation runs in a single Rust kernel call with zero Python day-loop.
+    # If an optimizer call fails, we compute the exact drifted weights up to that
+    # boundary so weight-retention semantics remain 100% identical.
+    target_weights_rows: list[np.ndarray] = []
+    for r_idx, t_start in enumerate(rebal_starts):
         if pit_active_mask is not None:
-            active_flags = pit_active_mask.iloc[t_start].to_numpy(dtype=bool)
+            active_flags = pit_active_bool[t_start]
             active_assets = [a for a, is_on in zip(assets, active_flags) if is_on]
         else:
             active_flags = np.ones(len(assets), dtype=bool)
             active_assets = assets
 
         if not active_assets:
-            new_weights = np.zeros(len(assets), dtype=float)
+            new_weights = np.zeros(len(assets), dtype=np.float64)
         elif len(active_assets) == 1 or strategy == "equal_weight":
             new_weights = np.where(active_flags, 1.0 / float(len(active_assets)), 0.0)
         else:
@@ -409,7 +461,7 @@ def run_walk_forward_backtest(
                         )
                     new_weights = np.array(
                         [opt_res["weights"].get(a, 0.0) if is_on else 0.0 for a, is_on in zip(assets, active_flags)],
-                        dtype=float,
+                        dtype=np.float64,
                     )
                     new_weights = np.clip(new_weights, 0.0, None)
                     if new_weights.sum() > 0 and np.isfinite(new_weights).all():
@@ -418,87 +470,99 @@ def run_walk_forward_backtest(
                         new_weights = np.where(active_flags, 1.0 / float(len(active_assets)), 0.0)
                 except Exception as e:  # noqa: BLE001
                     logger.warning(f"Optimization failed on day {t_start} for {strategy}: {e}. Retaining previous weights.")
-                    retained = np.where(active_flags, current_weights, 0.0)
+                    # Recover drifted weights from previous holding period
+                    if r_idx == 0:
+                        prev_w = init_w.copy()
+                    else:
+                        prev_w = target_weights_rows[-1].copy()
+                        prev_start = rebal_starts[r_idx - 1]
+                        for t_prev in range(prev_start, t_start):
+                            raw_r = sim_returns_mat[t_prev]
+                            fin = np.isfinite(raw_r)
+                            if not fin.all() and (prev_w > 0.0).any() and not fin[prev_w > 0.0].all():
+                                rem = np.where(fin, prev_w, 0.0)
+                                s_rem = float(rem.sum())
+                                prev_w = rem / s_rem if s_rem > 0.0 else np.zeros_like(prev_w)
+                            safe_r = np.where(fin, raw_r, 0.0)
+                            g_r = float(prev_w @ safe_r)
+                            denom = 1.0 + g_r
+                            if denom <= 1e-12 or not np.isfinite(denom):
+                                raise ValueError("backtest encountered non-positive/non-finite simulated wealth") from e
+                            prev_w = prev_w * (1.0 + safe_r) / denom
+                    retained = np.where(active_flags, prev_w, 0.0)
                     if retained.sum() > 0:
                         new_weights = retained / retained.sum()
                     else:
                         new_weights = np.where(active_flags, 1.0 / float(len(active_assets)), 0.0)
 
-        # One-way turnover: sum|Δw| double-counts (10% A→B reads 0.2 turnover),
-        # so halve it before applying the cost rate.  Turnover is measured from
-        # the drifted pre-boundary holdings, not from yesterday's target.
-        turnover = float(0.5 * np.sum(np.abs(new_weights - current_weights)))
-        total_turnover += turnover
-        cost_penalty = turnover * cost_factor
+        target_weights_rows.append(new_weights)
 
-        current_weights = new_weights.copy()
-        rebalance_date = str(returns.index[t_start])[:10] if hasattr(returns.index[t_start], "strftime") else str(returns.index[t_start])
+    target_weights_mat = np.vstack(target_weights_rows)
+
+    # Phase 2: Run full walk-forward strategy PnL in pure Rust.
+    strat_rets, strat_cum, turnovers_arr, _total_cost_drag = rust_accel.backtest_walkforward_pnl(
+        sim_returns_mat,
+        target_weights_mat,
+        rebal_starts,
+        transaction_cost_bps,
+        initial_weights=init_w,
+    )
+    total_turnover = float(np.sum(turnovers_arr))
+
+    rebalance_events = []
+    for r_idx, t_start in enumerate(rebal_starts):
+        turnover = float(turnovers_arr[r_idx])
+        cost_penalty = 2.0 * turnover * cost_factor
+        rebalance_date = (
+            str(returns.index[t_start])[:10]
+            if hasattr(returns.index[t_start], "strftime")
+            else str(returns.index[t_start])
+        )
         rebalance_events.append({
             "date": rebalance_date,
             "turnover": round(turnover, 4),
             "cost_penalty": round(cost_penalty, 6),
-            "weights": {a: round(float(w), 4) for a, w in zip(assets, new_weights)}
+            "weights": {a: round(float(w), 4) for a, w in zip(assets, target_weights_rows[r_idx])},
         })
 
-        test_chunk = pit_masked_returns.iloc[t_start:t_end] if pit_active_mask is not None else returns.iloc[t_start:t_end]
-        chunk_vals = test_chunk.to_numpy(dtype=float)
-        chunk_index = test_chunk.index
-
-        for offset, row_name in enumerate(chunk_index):
-            raw_row = chunk_vals[offset]
-            if pit_active_mask is not None:
-                bar_active = np.isfinite(raw_row)
-                row = np.where(bar_active, raw_row, 0.0)
-                if (current_weights > 0.0).any() and not bar_active[current_weights > 0.0].all():
-                    rem = np.where(bar_active, current_weights, 0.0)
-                    rem_sum = float(rem.sum())
-                    current_weights = rem / rem_sum if rem_sum > 0.0 else np.zeros_like(current_weights)
-                if (bench_bh_weights > 0.0).any() and not bar_active[bench_bh_weights > 0.0].all():
-                    b_rem = np.where(bar_active, bench_bh_weights, 0.0)
-                    b_sum = float(b_rem.sum())
-                    bench_bh_weights = b_rem / b_sum if b_sum > 0.0 else np.zeros_like(bench_bh_weights)
-                if float(bench_bh_weights.sum()) == 0.0 and bar_active.any():
-                    bench_bh_weights = np.where(bar_active, 1.0 / float(bar_active.sum()), 0.0)
-            else:
-                row = raw_row
-            gross_strat_ret = float(current_weights @ row)
+    # Phase 3: Compute equal-weight buy-and-hold benchmark curve.
+    # In non-PIT mode (or when initial active basket never fully delists),
+    # delegate directly to the Rust PnL kernel with zero transaction costs.
+    if pit_active_mask is None:
+        bench_rets, bench_cum, _, _ = rust_accel.backtest_walkforward_pnl(
+            sim_returns_mat,
+            init_w[None, :],
+            [rebal_starts[0]],
+            0.0,
+            initial_weights=init_w,
+        )
+    else:
+        bench_bh_weights = init_w.copy()
+        sim_slice = sim_returns_mat[rebal_starts[0]:]
+        bench_rets = np.empty(len(sim_slice), dtype=np.float64)
+        for offset in range(len(sim_slice)):
+            raw_row = sim_slice[offset]
+            bar_active = np.isfinite(raw_row)
+            row = np.where(bar_active, raw_row, 0.0)
+            if (bench_bh_weights > 0.0).any() and not bar_active[bench_bh_weights > 0.0].all():
+                b_rem = np.where(bar_active, bench_bh_weights, 0.0)
+                b_sum = float(b_rem.sum())
+                bench_bh_weights = b_rem / b_sum if b_sum > 0.0 else np.zeros_like(bench_bh_weights)
+            if float(bench_bh_weights.sum()) == 0.0 and bar_active.any():
+                bench_bh_weights = np.where(bar_active, 1.0 / float(bar_active.sum()), 0.0)
             gross_bench_ret = float(bench_bh_weights @ row)
-
-            day_strat_ret = gross_strat_ret
-            if offset == 0:
-                # Pay scheduled-boundary friction on capital before earning the
-                # first return of the new holding period.
-                day_strat_ret = (1.0 - cost_penalty) * (1.0 + gross_strat_ret) - 1.0
-
-            strat_denominator = 1.0 + gross_strat_ret
             bench_denominator = 1.0 + gross_bench_ret
-            if (
-                strat_denominator <= 1e-12
-                or bench_denominator <= 1e-12
-                or not np.isfinite(strat_denominator)
-                or not np.isfinite(bench_denominator)
-            ):
+            if bench_denominator <= 1e-12 or not np.isfinite(bench_denominator):
                 raise ValueError("backtest encountered non-positive/non-finite simulated wealth")
-
-            # w[t+1] = w[t] * (1 + r[t]) / (1 + w[t]ᵀr[t]).
-            current_weights = current_weights * (1.0 + row) / strat_denominator
             bench_bh_weights = bench_bh_weights * (1.0 + row) / bench_denominator
+            bench_rets[offset] = gross_bench_ret
+        bench_cum = np.cumprod(1.0 + bench_rets)
 
-            date_str = str(row_name)[:10] if hasattr(row_name, "strftime") else str(row_name)
-            daily_strategy_returns.append((date_str, day_strat_ret))
-            daily_benchmark_returns.append((date_str, gross_bench_ret))
-
-    if not daily_strategy_returns:
-        raise ValueError("Backtest produced zero out-of-sample return days.")
-
-    strat_rets = np.array([r for _, r in daily_strategy_returns])
-    bench_rets = np.array([r for _, r in daily_benchmark_returns])
-    dates = [d for d, _ in daily_strategy_returns]
-
-    # Include initial wealth 1.0 as the first peak.  The first out-of-sample
-    # loss must be able to create a drawdown immediately.
-    strat_cum = np.cumprod(1.0 + strat_rets)
-    bench_cum = np.cumprod(1.0 + bench_rets)
+    sim_index = returns.index[rebal_starts[0]:]
+    if isinstance(sim_index, pd.DatetimeIndex):
+        dates = sim_index.strftime("%Y-%m-%d").tolist()
+    else:
+        dates = [str(d)[:10] if hasattr(d, "strftime") else str(d) for d in sim_index]
     strat_wealth = np.concatenate(([1.0], strat_cum))
     bench_wealth = np.concatenate(([1.0], bench_cum))
 
@@ -682,7 +746,7 @@ class BacktestService:
         rebalance_freq_days: int = 21,
         lookback_days: int = 252,
         transaction_cost_bps: float = DEFAULT_TRANSACTION_COST_BPS,
-        risk_free_rate: float = 0.02,
+        risk_free_rate: float = 0.065,
         pit_constituents: Mapping[Any, Any] | None = None,
         filing_lag_days: int | None = None,
     ) -> Dict[str, Any]:

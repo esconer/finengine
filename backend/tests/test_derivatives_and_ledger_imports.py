@@ -350,16 +350,23 @@ async def test_corporate_actions_split_bonus_demerger(ledger_db: AsyncSession):
     assert split_res["lots"][0]["remaining_quantity"] == pytest.approx(500.0)
     assert split_res["lots"][0]["unit_cost"] == pytest.approx(400.0)
 
-    # 2) 1:1 BONUS on 2023-01-10 -> 1000 shares @ 200
+    # 2) 1:1 BONUS on 2023-01-10 (Indian IT Act Sec 55(2)(aa)(iiia) & Sec 2(42A)):
+    # Original lot stays 500 @ 400 (acquired 2022-01-10); new bonus lot is 500 @ 0.0 (acquired 2023-01-10)
     bonus_res = await apply_corporate_action(
         ledger_db, "default", "RELIANCE.NS", "BONUS", ratio=1.0, effective_date="2023-01-10"
     )
-    assert bonus_res["lots"][0]["remaining_quantity"] == pytest.approx(1000.0)
-    assert bonus_res["lots"][0]["unit_cost"] == pytest.approx(200.0)
+    assert len(bonus_res["lots"]) == 2
+    assert bonus_res["lots"][0]["remaining_quantity"] == pytest.approx(500.0)
+    assert bonus_res["lots"][0]["unit_cost"] == pytest.approx(400.0)
+    assert bonus_res["lots"][0]["acquired_date"].startswith("2022-01-10")
+    assert bonus_res["lots"][1]["remaining_quantity"] == pytest.approx(500.0)
+    assert bonus_res["lots"][1]["unit_cost"] == pytest.approx(0.0)
+    assert bonus_res["lots"][1]["acquired_date"].startswith("2023-01-10")
 
     # 3) DEMERGER on 2023-07-20: 1:1 JIOFIN.NS with 5% cost allocation
-    # Parent retains 95% -> 1000 @ 190 (total 190,000)
-    # Demerged gets 5%  -> 1000 @ 10  (total 10,000), inheriting acquired_date 2022-01-10!
+    # Parent retains 95% -> Lot 0: 500 @ 380 (190,000), Lot 1 (bonus): 500 @ 0 (0)
+    # Demerged gets 5%  -> Lot 0: 500 @ 20 (10,000, acquired 2022-01-10),
+    #                      Lot 1: 500 @ 0  (0, acquired 2023-01-10)
     dem_res = await apply_corporate_action(
         ledger_db,
         "default",
@@ -370,22 +377,31 @@ async def test_corporate_actions_split_bonus_demerger(ledger_db: AsyncSession):
         cost_allocation_pct=5.0,
         demerged_ticker="JIOFIN.NS",
     )
-    assert dem_res["parent_lots"][0]["remaining_quantity"] == pytest.approx(1000.0)
-    assert dem_res["parent_lots"][0]["unit_cost"] == pytest.approx(190.0)
-    assert dem_res["demerged_lots"][0]["remaining_quantity"] == pytest.approx(1000.0)
-    assert dem_res["demerged_lots"][0]["unit_cost"] == pytest.approx(10.0)
+    assert len(dem_res["parent_lots"]) == 2
+    assert dem_res["parent_lots"][0]["remaining_quantity"] == pytest.approx(500.0)
+    assert dem_res["parent_lots"][0]["unit_cost"] == pytest.approx(380.0)
+    assert dem_res["parent_lots"][1]["remaining_quantity"] == pytest.approx(500.0)
+    assert dem_res["parent_lots"][1]["unit_cost"] == pytest.approx(0.0)
+    assert len(dem_res["demerged_lots"]) == 2
+    assert dem_res["demerged_lots"][0]["remaining_quantity"] == pytest.approx(500.0)
+    assert dem_res["demerged_lots"][0]["unit_cost"] == pytest.approx(20.0)
     assert dem_res["demerged_lots"][0]["acquired_date"].startswith("2022-01-10")
+    assert dem_res["demerged_lots"][1]["remaining_quantity"] == pytest.approx(500.0)
+    assert dem_res["demerged_lots"][1]["unit_cost"] == pytest.approx(0.0)
+    assert dem_res["demerged_lots"][1]["acquired_date"].startswith("2023-01-10")
 
-    # Total cost basis strictly conserved
-    parent_cost = dem_res["parent_lots"][0]["remaining_quantity"] * dem_res["parent_lots"][0]["unit_cost"]
-    demerged_cost = dem_res["demerged_lots"][0]["remaining_quantity"] * dem_res["demerged_lots"][0]["unit_cost"]
+    # Total cost basis strictly conserved across all lots
+    parent_cost = sum(lot["remaining_quantity"] * lot["unit_cost"] for lot in dem_res["parent_lots"])
+    demerged_cost = sum(lot["remaining_quantity"] * lot["unit_cost"] for lot in dem_res["demerged_lots"])
     assert parent_cost + demerged_cost == pytest.approx(200000.0)
 
     # Historical XIRR cashflows completely uncorrupted
     xirr_after = await compute_portfolio_xirr(ledger_db, current_market_value=250000.0, as_of="2024-01-10")
     assert xirr_after["xirr"] == pytest.approx(xirr_before["xirr"], abs=1e-9)
 
-    # Subsequent SELL of demerged entity on 2023-09-01 is LTCG because it inherited 2022-01-10 acquired_date!
+    # Subsequent SELL of 1000 JIOFIN.NS on 2023-09-01 splits into:
+    # - 500 original-derived shares (acquired 2022-01-10 -> LTCG): (250 - 20) * 500 = 115,000
+    # - 500 bonus-derived shares (acquired 2023-01-10 -> STCG):    (250 - 0) * 500  = 125,000
     await record_transaction(
         ledger_db,
         {
@@ -398,8 +414,8 @@ async def test_corporate_actions_split_bonus_demerger(ledger_db: AsyncSession):
         },
     )
     tax_rep = await generate_indian_tax_report(ledger_db, "default", financial_year="FY2023-24")
-    assert tax_rep["summary"]["ltcg_net"] == pytest.approx((250.0 - 10.0) * 1000.0)
-    assert tax_rep["summary"]["stcg_net"] == pytest.approx(0.0)
+    assert tax_rep["summary"]["ltcg_net"] == pytest.approx((250.0 - 20.0) * 500.0)
+    assert tax_rep["summary"]["stcg_net"] == pytest.approx((250.0 - 0.0) * 500.0)
 
 
 # ---------------------------------------------------------------------------

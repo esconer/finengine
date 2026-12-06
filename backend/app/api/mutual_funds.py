@@ -1,17 +1,45 @@
-"""Mutual Funds API router backed by bfinance v3 LakeClient (AMFI NAVs, AUM & scheme metadata)."""
+"""Mutual Funds API router backed by bfinance v3 LakeClient (AMFI NAVs, AUM, scheme metadata & X-Ray)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.database import get_db_session
 from app.services.market_data_gateway import MarketDataGateway
+from app.services.mf_xray_service import (
+    PortfolioNotFoundError,
+    compute_portfolio_id_xray,
+    compute_portfolio_xray,
+)
 from app.utils.logger import setup_logger
 
 logger = setup_logger(__name__)
 router = APIRouter()
+
+
+class MfXrayRequest(BaseModel):
+    """Request payload for ad-hoc Mutual Fund + Direct Equity X-Ray analysis."""
+
+    direct_equities: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Direct equity holdings (isin/symbol/name/sector/value_inr)",
+    )
+    mutual_funds: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Mutual fund holdings (scheme_code/isin/name/value_inr)",
+    )
+    expected_cagr_pct: float = Field(
+        default=12.0,
+        ge=-50.0,
+        le=100.0,
+        description="Expected pre-TER annual return (%) for 10-year compounded savings",
+    )
 
 
 @router.get("/search")
@@ -67,6 +95,54 @@ async def get_mutual_fund_aum(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Mutual fund AUM request failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Internal server error") from exc
+
+
+@router.post("/xray")
+async def post_mutual_fund_xray(payload: MfXrayRequest) -> Dict[str, Any]:
+    """Compute unified look-through holdings, overlap matrix, and TER audit."""
+    try:
+        return await asyncio.to_thread(
+            compute_portfolio_xray,
+            payload.direct_equities,
+            payload.mutual_funds,
+            expected_cagr_pct=payload.expected_cagr_pct,
+        )
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Mutual fund X-Ray failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=500, detail="Internal server error") from exc
+
+
+@router.get("/portfolios/{portfolio_id}/xray")
+async def get_portfolio_mutual_fund_xray(
+    portfolio_id: str,
+    expected_cagr_pct: float = Query(
+        default=12.0,
+        ge=-50.0,
+        le=100.0,
+        description="Expected pre-TER annual return (%) for 10-year compounded savings",
+    ),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Compute Mutual Fund X-Ray for a saved SQLite portfolio."""
+    try:
+        return await compute_portfolio_id_xray(
+            db,
+            portfolio_id,
+            expected_cagr_pct=expected_cagr_pct,
+        )
+    except HTTPException:
+        raise
+    except PortfolioNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Portfolio mutual fund X-Ray failed: %s", type(exc).__name__)
         raise HTTPException(status_code=500, detail="Internal server error") from exc
 
 

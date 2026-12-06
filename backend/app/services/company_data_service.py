@@ -48,6 +48,14 @@ def _normalize(ticker: str) -> str:
     return canonical_ticker(ticker)
 
 
+def _first_not_none(*values: Any) -> Any:
+    """Return the first value that is explicitly not None (preserving 0.0)."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
 def _yf_retry(func, max_retries: int = 3, base_delay: float = 2.0):
     """Exponential backoff around yfinance rate limits (TradingAgents)."""
     from yfinance.exceptions import YFRateLimitError
@@ -208,20 +216,44 @@ class CompanyDataService:
                     # bfinance Ratios.market_cap is ₹ Cr; the house contract
                     # for `market_cap` is absolute ₹ (yfinance marketCap,
                     # bfinance info["marketCap"] = r.market_cap * 1e7) (B-01).
-                    "market_cap": (r.market_cap * 1e7) if r.market_cap else info.get("marketCap"),
-                    "pe_ratio_ttm": r.stock_pe or info.get("trailingPE"),
+                    "market_cap": (
+                        (r.market_cap * 1e7)
+                        if r.market_cap is not None
+                        else info.get("marketCap")
+                    ),
+                    "pe_ratio_ttm": _first_not_none(r.stock_pe, info.get("trailingPE")),
                     "forward_pe": info.get("forwardPE"),
-                    "peg_ratio": r.peg_ratio or info.get("pegRatio"),
-                    "price_to_book": r.price_to_book or info.get("priceToBook") or (r.current_price / r.book_value if r.current_price and r.book_value else None),
-                    "eps_ttm": r.eps_ttm or info.get("trailingEps"),
+                    "peg_ratio": _first_not_none(r.peg_ratio, info.get("pegRatio")),
+                    "price_to_book": _first_not_none(
+                        r.price_to_book,
+                        info.get("priceToBook"),
+                        (
+                            r.current_price / r.book_value
+                            if isinstance(r.current_price, (int, float))
+                            and not isinstance(r.current_price, bool)
+                            and isinstance(r.book_value, (int, float))
+                            and not isinstance(r.book_value, bool)
+                            and r.book_value > 0
+                            else None
+                        ),
+                    ),
+                    "eps_ttm": _first_not_none(r.eps_ttm, info.get("trailingEps")),
                     "forward_eps": info.get("forwardEps"),
-                    "dividend_yield": r.dividend_yield if r.dividend_yield is not None else info.get("dividendYield"),
-                    "week_52_high": r.high_52w or info.get("fiftyTwoWeekHigh"),
-                    "week_52_low": r.low_52w or info.get("fiftyTwoWeekLow"),
-                    "return_on_equity": r.roe if r.roe is not None else info.get("returnOnEquity"),
+                    "dividend_yield": _first_not_none(r.dividend_yield, info.get("dividendYield")),
+                    "week_52_high": _first_not_none(r.high_52w, info.get("fiftyTwoWeekHigh")),
+                    "week_52_low": _first_not_none(r.low_52w, info.get("fiftyTwoWeekLow")),
+                    "return_on_equity": (
+                        r.roe
+                        if r.roe is not None
+                        else (
+                            info["returnOnEquity"] * 100.0
+                            if info.get("returnOnEquity") is not None
+                            else None
+                        )
+                    ),
                     "return_on_capital_employed": r.roce,
-                    "debt_to_equity": r.debt_to_equity or info.get("debtToEquity"),
-                    "book_value": r.book_value or info.get("bookValue"),
+                    "debt_to_equity": _first_not_none(r.debt_to_equity, info.get("debtToEquity")),
+                    "book_value": _first_not_none(r.book_value, info.get("bookValue")),
                     "face_value": r.face_value,
                     "piotroski_score": getattr(t, 'piotroski_score', None),
                     "graham_number": getattr(t, 'graham_number', None),
@@ -298,6 +330,10 @@ class CompanyDataService:
                         # yfinance emits a fraction (0.145); house contract is
                         # percent to match the bfinance tier's Ratios.roe (B-03).
                         val = val * 100
+                    elif our_key == "debt_to_equity":
+                        # yfinance emits debtToEquity as a percentage (45.0 for 0.45x);
+                        # house contract is ratio to match bfinance Ratios.debt_to_equity.
+                        val = val / 100.0
                     out[our_key] = val
 
             if len(out) <= 2:  # only ticker/source -> stub info dict
@@ -430,7 +466,7 @@ class CompanyDataService:
         if curr_date:
             cutoff = pd.Timestamp(curr_date)
             parsed = pd.to_datetime(frame.columns, errors="coerce")
-            keep = [column for column, stamp in zip(frame.columns, parsed) if pd.isna(stamp) or stamp <= cutoff]
+            keep = [column for column, stamp in zip(frame.columns, parsed) if pd.notna(stamp) and stamp <= cutoff]
             frame = frame[keep]
         periods = [str(column)[:10] for column in frame.columns]
         metrics: Dict[str, Dict[str, Any]] = {}

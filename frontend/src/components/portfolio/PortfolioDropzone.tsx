@@ -177,7 +177,11 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
                 auto_normalize: true
             };
 
-            await apiClient.post('/portfolio/bulk_add', payload);
+            if (typeof portfolioApi.bulkAddPositions === 'function') {
+                await portfolioApi.bulkAddPositions(payload);
+            } else {
+                await apiClient.post('/portfolio/bulk_add', payload);
+            }
             onSuccess();
             onClose();
         } catch (err: any) {
@@ -194,19 +198,19 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
         <Dialog open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
             <DialogContent
                 closeOnOutsideClick={false}
-                className="p-0 gap-0 bg-slate-900 border-slate-700 max-w-2xl max-h-[90vh] grid-rows-[auto_1fr_auto]"
-                overlayClassName="bg-black/70 backdrop-blur-sm"
+                className="p-0 gap-0 bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 max-w-2xl max-h-[90vh] grid-rows-[auto_1fr_auto]"
+                overlayClassName="bg-black/50 dark:bg-black/70 backdrop-blur-sm"
             >
                 {/* Header */}
-                <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800 bg-slate-900/50">
+                <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
                     <div className="flex items-center space-x-2">
-                        <UploadCloud className="h-5 w-5 text-blue-400" />
-                        <DialogTitle className="text-lg font-semibold text-white">Import Portfolio (CSV)</DialogTitle>
+                        <UploadCloud className="h-5 w-5 text-blue-600 dark:text-blue-400" />
+                        <DialogTitle className="text-lg font-semibold text-slate-900 dark:text-white">Import Portfolio (CSV)</DialogTitle>
                     </div>
                     <button
                         onClick={onClose}
                         aria-label="Close"
-                        className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                        className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white p-1 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 transition"
                     >
                         <X className="h-5 w-5" />
                     </button>
@@ -215,8 +219,8 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
                 {/* Body */}
                 <div className="p-6 space-y-4 overflow-y-auto min-h-0">
                     {/* Supported brokers notice */}
-                    <DialogDescription className="p-3 bg-blue-950/40 border border-blue-800/60 rounded-lg text-xs text-blue-300">
-                        <span className="font-semibold text-blue-200">Supported Formats:</span> Direct exports from <strong>Zerodha Kite</strong> (Holdings CSV), <strong>Groww</strong>, <strong>AngelOne</strong>, <strong>Upstox</strong>, or generic CSV (<code className="bg-blue-900/50 px-1 py-0.5 rounded">ticker,quantity,buy_price</code> + optional <code className="bg-blue-900/50 px-1 py-0.5 rounded">purchase_date</code>).
+                    <DialogDescription className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 rounded-lg text-xs text-blue-800 dark:text-blue-300">
+                        <span className="font-semibold text-blue-900 dark:text-blue-200">Supported Formats:</span> Direct exports from <strong>Zerodha Kite</strong> (Holdings CSV), <strong>Groww</strong>, <strong>AngelOne</strong>, <strong>Upstox</strong>, or generic CSV (<code className="bg-blue-100 dark:bg-blue-900/50 px-1 py-0.5 rounded">ticker,quantity,buy_price</code> + optional <code className="bg-blue-100 dark:bg-blue-900/50 px-1 py-0.5 rounded">purchase_date</code>).
                     </DialogDescription>
 
                     {/* Dropzone Area */}
@@ -237,7 +241,7 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
                         className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition flex flex-col items-center justify-center space-y-3 ${
                             isDragging
                                 ? 'border-blue-500 bg-blue-500/10'
-                                : 'border-slate-700 hover:border-slate-500 bg-slate-800/40 hover:bg-slate-800/70'
+                                : 'border-slate-300 hover:border-slate-400 bg-slate-50 hover:bg-slate-100 dark:border-slate-700 dark:hover:border-slate-500 dark:bg-slate-800/40 dark:hover:bg-slate-800/70'
                         }`}
                     >
                         <input
@@ -251,21 +255,21 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
                                 }
                             }}
                         />
-                        <div className="p-3 bg-blue-500/10 text-blue-400 rounded-full">
+                        <div className="p-3 bg-blue-100 dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded-full">
                             <UploadCloud className="h-8 w-8" />
                         </div>
                         <div>
-                            <p className="text-sm font-medium text-white">
+                            <p className="text-sm font-medium text-slate-900 dark:text-white">
                                 {fileName ? `Selected: ${fileName}` : 'Click to upload or drag and drop tradebook CSV'}
                             </p>
-                            <p className="text-xs text-slate-400 mt-1">UTF-8 formatted CSV or text file</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">UTF-8 formatted CSV or text file</p>
                         </div>
                     </div>
 
                     {/* Error message */}
                     {parseError && (
-                        <div className="p-3 bg-red-950/40 border border-red-800/60 rounded-lg flex items-center space-x-2 text-xs text-red-300">
-                            <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
+                        <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg flex items-center space-x-2 text-xs text-red-700 dark:text-red-300">
+                            <AlertCircle className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" />
                             <span>{parseError}</span>
                         </div>
                     )}
@@ -273,16 +277,16 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
                     {/* Preview Table */}
                     {parsedRows.length > 0 && (
                         <div className="space-y-2">
-                            <div className="flex items-center justify-between text-xs text-slate-400">
-                                <span className="flex items-center space-x-1 text-emerald-400 font-medium">
+                            <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
+                                <span className="flex items-center space-x-1 text-emerald-700 dark:text-emerald-400 font-medium">
                                     <CheckCircle2 className="h-4 w-4" />
                                     <span>Detected {parsedRows.length} valid positions</span>
                                 </span>
-                                <span>Est. Cost: <strong className="text-white">₹{totalEstimatedCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong></span>
+                                <span>Est. Cost: <strong className="text-slate-900 dark:text-white">₹{totalEstimatedCost.toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong></span>
                             </div>
-                            <div className="max-h-48 overflow-y-auto border border-slate-800 rounded-lg bg-slate-950/60">
+                            <div className="max-h-48 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-950/60">
                                 <table className="w-full text-left text-xs">
-                                    <thead className="bg-slate-800/80 text-slate-300 sticky top-0">
+                                    <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 sticky top-0">
                                         <tr>
                                             <th className="py-2 px-3">Ticker</th>
                                             <th className="py-2 px-3 text-right">Quantity</th>
@@ -291,20 +295,20 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
                                             <th className="py-2 px-3 text-right">Total Invested</th>
                                         </tr>
                                     </thead>
-                                    <tbody className="divide-y divide-slate-800 text-slate-200">
+                                    <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
                                         {parsedRows.map((r, i) => (
-                                            <tr key={i} className="hover:bg-slate-800/30">
-                                                <td className="py-2 px-3 font-mono font-medium text-blue-300">{r.ticker}</td>
+                                            <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                                                <td className="py-2 px-3 font-mono font-medium text-blue-700 dark:text-blue-300">{r.ticker}</td>
                                                 <td className="py-2 px-3 text-right">{r.quantity}</td>
                                                 <td className="py-2 px-3 text-right">₹{r.buy_price.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                                                 <td className="py-2 px-3 text-right font-mono">{r.added_on || '—'}</td>
-                                                <td className="py-2 px-3 text-right text-slate-300">₹{(r.quantity * r.buy_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
+                                                <td className="py-2 px-3 text-right text-slate-700 dark:text-slate-300">₹{(r.quantity * r.buy_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
                                             </tr>
                                         ))}
                                     </tbody>
                                 </table>
                             </div>
-                            <label className="flex items-start space-x-2 text-xs text-slate-300 cursor-pointer pt-1">
+                            <label className="flex items-start space-x-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
                                 <input
                                     type="checkbox"
                                     checked={ackWeights}
@@ -318,11 +322,11 @@ export function PortfolioDropzone({ isOpen, onClose, onSuccess }: PortfolioDropz
                 </div>
 
                 {/* Footer */}
-                <div className="flex items-center justify-end space-x-3 px-6 py-4 border-t border-slate-800 bg-slate-900/50">
+                <div className="flex items-center justify-end space-x-3 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
                     <button
                         onClick={onClose}
                         disabled={isSubmitting}
-                        className="px-4 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg transition disabled:opacity-50"
+                        className="px-4 py-2 text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-200 hover:bg-slate-300 dark:text-slate-300 dark:hover:text-white dark:bg-slate-800 dark:hover:bg-slate-700 rounded-lg transition disabled:opacity-50"
                     >
                         Cancel
                     </button>

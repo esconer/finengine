@@ -238,22 +238,22 @@ class TestPortfolioAPIEndpoints:
         resp_bad_qty = await async_client.post("/api/v1/portfolio/bulk_add", json={
             "positions": [{"ticker": "TCS.NS", "weight": 0.5, "quantity": -5.0, "buy_price": 100.0}]
         })
-        assert resp_bad_qty.status_code in [400, 422]
+        assert resp_bad_qty.status_code == 422
 
         resp_bad_price = await async_client.post("/api/v1/portfolio/bulk_add", json={
             "positions": [{"ticker": "TCS.NS", "weight": 0.5, "quantity": 5.0, "buy_price": -100.0}]
         })
-        assert resp_bad_price.status_code in [400, 422]
+        assert resp_bad_price.status_code == 422
 
         resp_bad_weight = await async_client.post("/api/v1/portfolio/bulk_add", json={
             "positions": [{"ticker": "TCS.NS", "weight": 1.5, "quantity": 5.0, "buy_price": 100.0}]
         })
-        assert resp_bad_weight.status_code in [400, 422]
+        assert resp_bad_weight.status_code == 422
 
         resp_bad_ticker = await async_client.post("/api/v1/portfolio/bulk_add", json={
             "positions": [{"ticker": "", "weight": 0.5, "quantity": 5.0, "buy_price": 100.0}]
         })
-        assert resp_bad_ticker.status_code in [400, 422]
+        assert resp_bad_ticker.status_code == 422
 
         # 2. External ticker validation failure
         mock_ds = Mock()
@@ -293,7 +293,7 @@ class TestPortfolioAPIEndpoints:
                 "auto_normalize": True
             }
             resp_bulk = await async_client.post("/api/v1/portfolio/bulk_add", json=payload)
-            assert resp_bulk.status_code in [200, 400]
+            assert resp_bulk.status_code == 200
             data = resp_bulk.json()
             assert "added" in data or "added_count" in data or "positions" in data
             assert data["failed"] == 1
@@ -424,13 +424,13 @@ class TestPortfolioAPIEndpoints:
 
             # PUT update validation errors
             resp_bad_w = await async_client.put("/api/v1/portfolio/MARUTI.NS", json={"weight": 1.5})
-            assert resp_bad_w.status_code in [400, 422]
+            assert resp_bad_w.status_code == 422
 
             resp_bad_q = await async_client.put("/api/v1/portfolio/MARUTI.NS", json={"quantity": -1.0})
-            assert resp_bad_q.status_code in [400, 422]
+            assert resp_bad_q.status_code == 422
 
             resp_bad_p = await async_client.put("/api/v1/portfolio/MARUTI.NS", json={"buy_price": 0.0})
-            assert resp_bad_p.status_code in [400, 422]
+            assert resp_bad_p.status_code == 422
 
             # PUT 404
             resp_put_404 = await async_client.put("/api/v1/portfolio/NONEXISTENT", json={"quantity": 20.0})

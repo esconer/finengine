@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Daisy Risk Engine",
+  title: "FinEngine",
   description:
     "Portfolio risk management and quantitative analytics terminal for Indian equities",
 };

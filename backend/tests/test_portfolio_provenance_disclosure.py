@@ -263,11 +263,6 @@ class TestAd16SnapshotConsistencyIsMeasured:
         # reader is told which value the single date is wrong for.
         assert "as_of 2026-09-25 dates only the newest leg" in warning
 
-    def test_the_old_adjective_carries_none_of_this(self) -> None:
-        """Control: the pre-fix value names no count, no spread and no leg."""
-        for token in ("2", "3", "spread", "AAA.NS", "BBB.NS"):
-            assert token not in "best_effort"
-
 
 class TestAd16PerPositionPriceAsOf:
     @pytest.mark.asyncio

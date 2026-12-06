@@ -50,9 +50,15 @@ async def get_risk_contribution(
         # portfolio vol. Holding-period truncation stays disclosed, but only as
         # clearly ancillary context: the model evidence carries its own window,
         # observation count and annualization flag.
-        returns_df, port_ret, _ = await _core._build_wide_returns(
-            ticker_list, weights, start, end, data_service,
-        )
+        try:
+            returns_df, port_ret, _ = await _core._build_wide_returns(
+                ticker_list, weights, start, end, data_service,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail="Insufficient common return history for risk contribution",
+            ) from exc
         # The holding window is the SAME question every section answers, so it
         # is resolved by the same rule rather than from the stored import dates
         # alone - the buy-price inference needs price evidence, and answering
@@ -173,23 +179,27 @@ async def get_risk_contribution(
         tail = port_ret <= var_95
         cvar_rc = {}
         if tail.any():
-            tail_dates = port_ret.index[port_ret <= var_95]
-            tail_returns = returns_df.loc[returns_df.index.isin(tail_dates)]
+            tail_dates = port_ret.index[tail]
+            tail_returns = returns_df.reindex(tail_dates)
             weight_frame = pd.Series({a: float(w[i]) for i, a in enumerate(assets)})
             weight_frame = weight_frame.where(np.isfinite(weight_frame) & (weight_frame > 0.0), 0.0)
             active_weight = tail_returns.notna().mul(weight_frame, axis=1).sum(axis=1)
+            valid_tail_dates = active_weight.index[active_weight > 0.0]
+            tail_returns = tail_returns.loc[valid_tail_dates]
+            active_weight = active_weight.loc[valid_tail_dates]
             comp = []
             comp_assets = []
             for a in assets:
                 if a in cvar_excluded_assets:
                     continue
-                contribution = tail_returns[a].mul(float(w[assets.index(a)]))
-                contribution = contribution.div(active_weight.where(active_weight > 0.0))
-                valid_contribution = contribution.replace([np.inf, -np.inf], np.nan).dropna()
-                if valid_contribution.empty:
+                contribution = tail_returns[a].mul(float(weight_frame[a])).div(active_weight)
+                clean_contribution = contribution.replace([np.inf, -np.inf], np.nan)
+                if clean_contribution.dropna().empty:
                     cvar_excluded_assets.add(a)
                     continue
-                comp_es = float(valid_contribution.mean())
+                # Average over the common aligned tail-day mask (missing days have 0 active contribution)
+                # so per-asset Euler CVaR contributions sum cleanly to portfolio_cvar_95_daily.
+                comp_es = float(clean_contribution.fillna(0.0).mean())
                 if np.isfinite(comp_es):
                     comp.append(comp_es)
                     comp_assets.append(a)

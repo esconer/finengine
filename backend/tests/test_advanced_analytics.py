@@ -274,7 +274,8 @@ class TestOptimizerEndpoint:
             ctx1, ctx2 = patch_market(frames=frames)
             with ctx1, ctx2:
                 resp = await async_client.post(
-                    "/api/v1/analytics/optimize/run", json={"strategy": strategy}
+                    "/api/v1/analytics/optimize/run",
+                    json={"strategy": strategy, "risk_free_rate": 0.02},
                 )
             assert resp.status_code == 200, f"{strategy}: {resp.text}"
             assert abs(sum(resp.json()["weights"].values()) - 1.0) < 1e-6

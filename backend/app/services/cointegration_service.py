@@ -1,3 +1,4 @@
+import inspect
 """
 Cointegration Pairs Scanner Service
 Implements Engle-Granger two-step test, Johansen rank test, OLS hedge ratio estimation,
@@ -5,6 +6,7 @@ Ornstein-Uhlenbeck (OU) mean-reversion speed/half-life, spread z-scores, and cac
 """
 
 import asyncio
+import os
 import warnings
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
@@ -14,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 from arch.unitroot import ADF, KPSS
+import statsmodels.api as sm
 from statsmodels.tsa.stattools import coint
 from statsmodels.tsa.vector_ar.vecm import coint_johansen
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -152,10 +155,9 @@ SIGNAL_ZSCORE_THRESHOLD_BASIS = (
 )
 
 SIGNAL_NOTIONAL_CONVENTION = (
-    "hedge_ratio_beta is the OLS slope of P_A on P_B, so the hedge-neutral "
-    "position is 1 unit of notional in A against hedge_ratio_beta units of "
-    "notional in B. 'One unit' is currency value, not share count, and no FX "
-    "conversion is applied."
+    "hedge_ratio_beta is the level-OLS slope of P_A on P_B, so the hedge-neutral "
+    "position is 1 share of A against hedge_ratio_beta shares of B. 'One unit' is "
+    "share count (not currency notional), and no FX conversion is applied."
 )
 
 # The correction that gates a directive. Bonferroni, not Benjamini-Hochberg:
@@ -864,8 +866,8 @@ def build_pair_signal(
     size_error = _size_ratio_error(beta)
     return (
         f"{head} ({verb} {ticker_a} 1.0 : {ticker_b} {_finite_text(beta)}; "
-        f"hedge_ratio_beta={_finite_text(beta)} units of {ticker_b} per 1 unit "
-        f"of {ticker_a} currency notional - read 1:1 this mis-sizes by "
+        f"hedge_ratio_beta={_finite_text(beta)} shares of {ticker_b} per 1 share "
+        f"of {ticker_a} - read 1:1 this mis-sizes by "
         f"{size_error:.1f}x; spread z={float(zscore):+.4f} past the published "
         f"threshold +/-{SIGNAL_ZSCORE_THRESHOLD:g}; engle_granger "
         f"p={p_text} < corrected {corrected_threshold:.6g} = {alpha:g}/"
@@ -1393,7 +1395,7 @@ def assess_pair_stationarity(
             "leg_a_verdict": verdict_a,
             "leg_b_verdict": verdict_b,
             "reason": (
-                f"{' and '.join(stationary)} failed to reject the unit root while "
+                f"{' and '.join(stationary)} rejected the unit root while "
                 f"failing to reject stationarity on the same leg: both tests agree "
                 f"that leg is already stationary. Engle-Granger tests a RELATIONSHIP "
                 f"between two I(1) series, so a low p-value here is a regression of "
@@ -1453,6 +1455,7 @@ def analyze_pair_cointegration(
     series_b: pd.Series,
     p_value_threshold: float = 0.05,
     include_spread_series: bool = False,
+    precomputed_leg_stationarity: Optional[Dict[str, Tuple[pd.Index, Dict[str, Any]]]] = None,
 ) -> Optional[CointPairResult]:
     """
     Analyze a single pair of price series for cointegration.
@@ -1556,8 +1559,25 @@ def analyze_pair_cointegration(
     # same sample. This runs whether or not Engle-Granger was positive, so a
     # negative pair also carries its legs' stationarity rather than leaving the
     # reader to assume it was checked.
-    stationarity_leg_a = assess_leg_stationarity(p_a, ticker_a)
-    stationarity_leg_b = assess_leg_stationarity(p_b, ticker_b)
+    cached_a = (
+        precomputed_leg_stationarity.get(ticker_a)
+        if precomputed_leg_stationarity is not None
+        else None
+    )
+    if cached_a is not None and df.index.equals(cached_a[0]):
+        stationarity_leg_a = dict(cached_a[1])
+    else:
+        stationarity_leg_a = assess_leg_stationarity(p_a, ticker_a)
+
+    cached_b = (
+        precomputed_leg_stationarity.get(ticker_b)
+        if precomputed_leg_stationarity is not None
+        else None
+    )
+    if cached_b is not None and df.index.equals(cached_b[0]):
+        stationarity_leg_b = dict(cached_b[1])
+    else:
+        stationarity_leg_b = assess_leg_stationarity(p_b, ticker_b)
     stationarity_gate = assess_pair_stationarity(stationarity_leg_a, stationarity_leg_b)
 
     # 2. OLS Hedge Ratio (beta) and Intercept (alpha): P_A = alpha + beta * P_B + epsilon
@@ -1596,17 +1616,27 @@ def analyze_pair_cointegration(
     try:
         _n = int(len(p_b))
         if _n > 2:
-            _deg, _cov = np.polyfit(p_b, p_a, 1, cov=True)
-            _diag = np.diag(np.asarray(_cov, dtype=float))
-            if np.all(np.isfinite(_diag)) and float(_diag[0]) >= 0.0:
-                beta_std_error = float(np.sqrt(_diag[0]))
-                alpha_std_error = float(np.sqrt(_diag[1]))
+            _hac_lags = kpss_bandwidth(_n)
+            _x = sm.add_constant(p_b, has_constant="add")
+            _ols_hac = sm.OLS(p_a, _x).fit(
+                cov_type="HAC",
+                cov_kwds={"maxlags": _hac_lags},
+            )
+            _bse = np.asarray(_ols_hac.bse, dtype=float)
+            if (
+                _bse.size == 2
+                and np.all(np.isfinite(_bse))
+                and float(_bse[0]) >= 0.0
+                and float(_bse[1]) >= 0.0
+            ):
+                alpha_std_error = float(_bse[0])
+                beta_std_error = float(_bse[1])
                 hedge_regression_observations = _n
                 hedge_regression_std_error_basis = (
-                    "ols_standard_error_from_polyfit_covariance_df_n_minus_2"
+                    f"ols_hac_newey_west_bartlett_maxlags_{_hac_lags}"
                 )
     except Exception as exc:  # pragma: no cover - defensive
-        logger.debug(f"OLS hedge ratio SE unavailable for {ticker_a}-{ticker_b}: {exc}")
+        logger.debug(f"OLS HAC hedge ratio SE unavailable for {ticker_a}-{ticker_b}: {exc}")
 
     # 3. Spread time series: z_t = P_A - (alpha + beta * P_B)
     spread = p_a - (alpha + beta * p_b)
@@ -2058,6 +2088,21 @@ class CointegrationService:
             except Exception as e:
                 logger.debug(f"DB cache write error: {e}")
 
+    def pre_screen_pairs(
+        self,
+        price_data: Dict[str, pd.Series],
+        max_half_life: float = 60.0,
+        adf_t_threshold: float = -2.0,
+        adf_lags: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Fast Rust-accelerated rayon parallel OLS + OU half-life + DF pre-screen."""
+        return batch_screen_cointegration_pairs(
+            price_data,
+            max_half_life=max_half_life,
+            adf_t_threshold=adf_t_threshold,
+            adf_lags=adf_lags,
+        )
+
     async def scan_pairs(
         self,
         price_data: Dict[str, pd.Series],
@@ -2065,6 +2110,8 @@ class CointegrationService:
         max_half_life: Optional[int] = 60,
         include_spread_series: bool = False,
         lookback_days: Optional[int] = None,
+        use_rust_prefilter: bool = False,
+        prefilter_adf_t_threshold: float = -2.0,
     ) -> CointScannerResponse:
         """
         Scan all pairwise combinations in the universe for cointegration.
@@ -2124,16 +2171,22 @@ class CointegrationService:
         # Fence late cache writes if a purge/source switch happens while the
         # pair's statsmodels analysis is running.
         cache_generation = get_cache_generation()
-        scanned_count = 0
+        scanned_count = len(pair_combinations)
+        analyzed_count = 0
         all_results: List[CointPairResult] = []
 
-        for t1, t2 in pair_combinations:
-            scanned_count += 1
+        # Step 1: Check cache sequentially (safe for shared AsyncSession) and
+        # partition pairs into cached hits vs uncached compute jobs.
+        pair_entries: List[Tuple[str, str, int, str, Optional[CointPairResult]]] = []
+        uncached_indices: List[int] = []
+        uncached_tickers: set[str] = set()
+
+        for idx, (t1, t2) in enumerate(pair_combinations):
             s1 = price_data[t1]
             s2 = price_data[t2]
+            overlap_obs = int(pd.DataFrame({"a": s1, "b": s2}).dropna().shape[0])
             coverage = _history_coverage(s1, s2)
 
-            # Check cache first
             cached_result = await self._get_cached_pair(
                 t1,
                 t2,
@@ -2144,23 +2197,109 @@ class CointegrationService:
                 history_coverage=coverage,
                 cache_generation=cache_generation,
             )
+            pair_entries.append((t1, t2, overlap_obs, coverage, cached_result))
+            if cached_result is None:
+                uncached_indices.append(idx)
+                if overlap_obs >= MIN_PAIR_OBSERVATIONS:
+                    uncached_tickers.add(t1)
+                    uncached_tickers.add(t2)
+
+        # Optional Rust parallel OU/ADF pre-filter: narrows uncached pairs to
+        # stationary mean-reverting candidates before full statsmodels verification,
+        # while still preserving every stationarity/collinearity refusal invariant.
+        if use_rust_prefilter and uncached_indices:
+            hl_cap = float(max_half_life) if max_half_life is not None else 252.0
+            screen_hits = await asyncio.to_thread(
+                batch_screen_cointegration_pairs,
+                price_data,
+                max_half_life=hl_cap,
+                adf_t_threshold=prefilter_adf_t_threshold,
+            )
+            passed_pairs = {(h["ticker_a"], h["ticker_b"]) for h in screen_hits}
+            uncached_indices = [
+                job_idx
+                for job_idx in uncached_indices
+                if (pair_entries[job_idx][0], pair_entries[job_idx][1]) in passed_pairs
+            ]
+            uncached_tickers = {
+                t
+                for job_idx in uncached_indices
+                if pair_entries[job_idx][2] >= MIN_PAIR_OBSERVATIONS
+                for t in (pair_entries[job_idx][0], pair_entries[job_idx][1])
+            }
+
+        # Step 2: Pre-compute per-ticker leg stationarity ONCE per unique
+        # ticker (N calls instead of N*(N-1) calls) when indices are unique.
+        # Pair analysis only reuses the cached verdict when its overlap index
+        # equals the ticker's full clean index, preserving exact parity on
+        # uneven histories.
+        max_workers = min(8, max(2, os.cpu_count() or 4))
+        sem = asyncio.Semaphore(max_workers)
+        precomputed_stationarity: Dict[str, Tuple[pd.Index, Dict[str, Any]]] = {}
+
+        if uncached_tickers:
+            async def _compute_leg_stationarity(
+                ticker: str,
+            ) -> Optional[Tuple[str, pd.Index, Dict[str, Any]]]:
+                clean_s = price_data[ticker].dropna()
+                if len(clean_s) < MIN_PAIR_OBSERVATIONS or not clean_s.index.is_unique:
+                    return None
+                async with sem:
+                    verdict = await asyncio.to_thread(
+                        assess_leg_stationarity,
+                        clean_s.to_numpy(dtype=float),
+                        ticker,
+                    )
+                return ticker, clean_s.index, verdict
+
+            leg_results = await asyncio.gather(
+                *(_compute_leg_stationarity(t) for t in sorted(uncached_tickers))
+            )
+            for leg_item in leg_results:
+                if leg_item is not None:
+                    ticker_k, clean_idx, verdict_dict = leg_item
+                    precomputed_stationarity[ticker_k] = (clean_idx, verdict_dict)
+
+        # Step 3: Evaluate uncached candidate pairs concurrently under bounded
+        # semaphore while preserving deterministic pair_combinations ordering.
+        computed_by_idx: Dict[int, Optional[CointPairResult]] = {}
+        if uncached_indices:
+            async def _compute_pair(job_idx: int) -> Tuple[int, Optional[CointPairResult]]:
+                t1, t2, _ov, _cov, _cached = pair_entries[job_idx]
+                async with sem:
+                    _ap_kwargs = {
+                        "ticker_a": t1,
+                        "ticker_b": t2,
+                        "series_a": price_data[t1],
+                        "series_b": price_data[t2],
+                        "p_value_threshold": p_value_threshold,
+                        "include_spread_series": include_spread_series,
+                    }
+                    if "precomputed_leg_stationarity" in inspect.signature(analyze_pair_cointegration).parameters:
+                        _ap_kwargs["precomputed_leg_stationarity"] = precomputed_stationarity
+                    res = await asyncio.to_thread(
+                        analyze_pair_cointegration,
+                        **_ap_kwargs,
+                    )
+                return job_idx, res
+
+            pair_outputs = await asyncio.gather(
+                *(_compute_pair(job_idx) for job_idx in uncached_indices)
+            )
+            for job_idx, pair_res in pair_outputs:
+                computed_by_idx[job_idx] = pair_res
+
+        # Step 4: Reassemble in deterministic pair_combinations order and write
+        # newly computed results to cache sequentially.
+        for idx, (t1, t2, overlap_obs, coverage, cached_result) in enumerate(pair_entries):
             if cached_result is not None:
+                analyzed_count += 1
                 all_results.append(cached_result)
                 continue
 
-            # analyze_pair_cointegration is CPU-bound statsmodels work; run in a
-            # worker thread so the event loop stays responsive during scans.
-            pair_res = await asyncio.to_thread(
-                analyze_pair_cointegration,
-                ticker_a=t1,
-                ticker_b=t2,
-                series_a=s1,
-                series_b=s2,
-                p_value_threshold=p_value_threshold,
-                include_spread_series=include_spread_series,
-            )
-
+            pair_res = computed_by_idx.get(idx)
             if pair_res is not None:
+                analyzed_count += 1
                 await self._set_cached_pair(
                     t1,
                     t2,
@@ -2173,6 +2312,11 @@ class CointegrationService:
                     cache_generation=cache_generation,
                 )
                 all_results.append(pair_res)
+            elif overlap_obs >= MIN_PAIR_OBSERVATIONS:
+                # Pair had enough overlap to enter Engle-Granger (e.g., refused
+                # as collinear), so it remains in the tested family; pairs
+                # skipped for < MIN_PAIR_OBSERVATIONS overlap are excluded.
+                analyzed_count += 1
 
         # Filter and rank pairs
         # Primary rank: cointegrated first, then ascending p-value
@@ -2239,7 +2383,7 @@ class CointegrationService:
         pairs_with_depth = apply_signal_directives(
             pairs_with_depth,
             family_alpha=p_value_threshold,
-            comparisons_made=scanned_count,
+            comparisons_made=analyzed_count,
         )
 
         unpairable = sorted(set(tickers) - returned_universe)
@@ -2250,7 +2394,7 @@ class CointegrationService:
             universe_size=n,
             requested_universe_size=n,
             scanned_pairs_count=scanned_count,
-            analyzed_pairs_count=scanned_count,
+            analyzed_pairs_count=analyzed_count,
             cointegrated_pairs_count=cointegrated_count,
             returned_pairs_count=len(pairs_with_depth),
             returned_cointegrated_pairs_count=returned_cointegrated,
@@ -2298,3 +2442,50 @@ def compute_fast_cointegration_spread(
         "r_squared": float(r_squared),
         "adf_t_stat": float(adf_t_stat),
     }
+
+
+def batch_screen_cointegration_pairs(
+    price_data: Dict[str, pd.Series],
+    max_half_life: float = 60.0,
+    adf_t_threshold: float = -2.86,
+    adf_lags: int = 0,
+) -> List[Dict[str, Any]]:
+    """Rust-accelerated rayon parallel OLS + OU half-life + DF pre-screener.
+
+    Aligns positive close prices into a `(T, N)` log-price matrix and screens
+    all `N*(N-1)/2` pairs via `rust_accel.batch_ou_adf_screen`. Non-positive or
+    non-finite prices are masked to `NaN` so collinear/zero-variance/degenerate
+    pairs are skipped cleanly with zero NaN leakage.
+    """
+    from app.services import rust_accel
+
+    tickers = sorted(
+        t for t, s in price_data.items() if s is not None and not s.empty
+    )
+    if len(tickers) < 2:
+        return []
+
+    aligned = pd.concat(
+        {t: pd.to_numeric(price_data[t], errors="coerce") for t in tickers},
+        axis=1,
+    )
+    vals = aligned.to_numpy(dtype=np.float64, copy=True)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log_prices = np.where(np.isfinite(vals) & (vals > 0.0), np.log(vals), np.nan)
+
+    candidates = rust_accel.batch_ou_adf_screen(
+        log_prices,
+        max_half_life=float(max_half_life),
+        adf_t_threshold=float(adf_t_threshold),
+        adf_lags=int(adf_lags),
+    )
+    return [
+        {
+            "ticker_a": tickers[i],
+            "ticker_b": tickers[j],
+            "beta": float(beta),
+            "half_life": float(half_life),
+            "adf_t": float(adf_t),
+        }
+        for (i, j, beta, half_life, adf_t) in candidates
+    ]

@@ -180,21 +180,6 @@ def test_a_measured_window_outside_the_scope_is_not_compared_as_a_holding_window
 # ---------------------------------------------------------------------------
 
 
-def test_a_measured_window_may_not_be_back_dated_to_the_holding_window():
-    """`measured_window.start` is a MEASUREMENT. Overwriting it with the
-    holding-window start would make the rule happy and the payload a lie."""
-    block = {
-        "covered_days_scope": MEASURED,
-        "days": 20,
-        "start": MEASURED_START,
-        "end": "2026-09-25",
-        "holding_window_start": HOLDING_START,
-        "holding_window_to_measured_start_gap_days": 22,
-    }
-    assert block["start"] != block["holding_window_start"]
-    assert block["holding_window_to_measured_start_gap_days"] > 0
-
-
 def test_the_wide_frame_count_is_not_narrowed_to_match_the_whole_book_count():
     """`covered_days=39` must survive the fix. Making it 20 would agree the
     numbers by discarding the partially-covered dates the wide frame keeps on

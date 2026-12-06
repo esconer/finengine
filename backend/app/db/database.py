@@ -68,7 +68,12 @@ async def init_db() -> None:
     url = make_url(settings.database_url)
     if url.get_backend_name() == "sqlite":
         database = url.database or ""
-        is_memory = database == ":memory:" or "mode=memory" in (url.query.get("uri", "") or "")
+        is_memory = (
+            database == ":memory:"
+            or "mode=memory" in database
+            or url.query.get("mode") == "memory"
+            or "mode=memory" in (url.query.get("uri", "") or "")
+        )
         if not is_memory:
             db_path = resolve_sqlite_database_path(settings.database_url)
             # SQLite backup/table rebuilds are synchronous. Keep startup async
@@ -121,6 +126,8 @@ def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA temp_store=MEMORY")
         cursor.execute("PRAGMA mmap_size=268435456")  # 256MB
+        cursor.execute("PRAGMA cache_size=-64000")  # 64MB page cache
+        cursor.execute("PRAGMA wal_autocheckpoint=1000")
     finally:
         cursor.close()
 

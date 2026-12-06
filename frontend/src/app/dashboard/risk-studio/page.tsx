@@ -1,8 +1,10 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import { LoadingState } from '@/components/ui/LoadingState';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import {
   Dialog,
   DialogContent,
@@ -13,7 +15,8 @@ import {
   SectionProvenance,
   sectionCoverage,
 } from '@/components/provenance/SectionProvenance';
-import apiClient from '@/lib/api';
+import apiClient, { type TailCorrMethod } from '@/lib/api';
+import { useUIStore } from '@/lib/store';
 import { escapeCsvCell } from '@/lib/utils';
 import {
   ShieldAlert,
@@ -183,11 +186,11 @@ function HelpExplainerModal({
         // to be named explicitly. `gap-0` because the panel spaces its sections
         // with margins, and `sm:rounded-xl` because the wrapper's `sm:rounded-lg`
         // would otherwise win inside its media query.
-        className="max-w-xl gap-0 rounded-xl sm:rounded-xl bg-slate-900 dark:bg-slate-900 border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-100 max-h-[90vh] overflow-y-auto"
+        className="max-w-xl gap-0 rounded-xl sm:rounded-xl bg-white dark:bg-slate-900 dark:bg-slate-900 border-slate-300 dark:border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto"
       >
         <DialogClose asChild>
           <button
-            className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            className="absolute top-4 right-4 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             aria-label="Close explainer"
           >
             <X className="w-5 h-5" />
@@ -198,28 +201,28 @@ function HelpExplainerModal({
           <div className="p-2 bg-indigo-500/20 text-indigo-400 rounded-lg">
             <Info className="w-6 h-6" />
           </div>
-          <DialogTitle className="text-xl font-bold text-white">{info.title}</DialogTitle>
+          <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white">{info.title}</DialogTitle>
         </div>
 
         <div className="space-y-4 text-sm leading-relaxed">
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-indigo-400 uppercase tracking-wider mb-1">What This Means</h4>
-            <p className="text-slate-200">{info.what}</p>
+            <p className="text-slate-800 dark:text-slate-200">{info.what}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-indigo-400 uppercase tracking-wider mb-1">How It Is Inferred</h4>
-            <p className="text-slate-300">{info.howInferred}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howInferred}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-indigo-400 uppercase tracking-wider mb-1">Why It Is Important</h4>
-            <p className="text-slate-300">{info.whyImportant}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.whyImportant}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-indigo-400 uppercase tracking-wider mb-1">How To Interpret</h4>
-            <p className="text-slate-300">{info.howToInfer}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howToInfer}</p>
           </div>
 
           {/* The measured box. It used to be a static string, so it read the same on every
@@ -228,9 +231,9 @@ function HelpExplainerModal({
             plausible figure. */}
           <div
             data-testid="explainer-measured"
-            className="bg-indigo-950/40 p-3 rounded-lg border border-indigo-800/50 text-indigo-200 text-xs font-medium"
+            className="bg-indigo-50 dark:bg-indigo-950/40 p-3 rounded-lg border border-indigo-200 dark:border-indigo-800/50 text-indigo-900 dark:text-indigo-200 text-xs font-medium"
           >
-            📊 <span className="font-semibold text-indigo-300">Measured On This Book:</span>
+            📊 <span className="font-semibold text-indigo-700 dark:text-indigo-300">Measured On This Book:</span>
             {measured && measured.lines.length > 0 ? (
               <ul className="mt-1 space-y-0.5 list-disc list-inside font-mono">
                 {measured.lines.map((line) => (
@@ -266,7 +269,7 @@ function HelpBtn({ onClick, label }: { onClick: () => void; label?: string }) {
         e.stopPropagation();
         onClick();
       }}
-      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-indigo-400 rounded-full hover:bg-slate-800/60 transition-colors"
+      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-indigo-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors"
       title={label || 'Click to understand this metric'}
       aria-label={label || 'Explainer info'}
     >
@@ -276,8 +279,12 @@ function HelpBtn({ onClick, label }: { onClick: () => void; label?: string }) {
 }
 
 export default function RiskStudioPage() {
+  const experienceMode = useUIStore((s) => s?.experienceMode);
+  const isProMode = experienceMode === 'pro';
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [tailUpdating, setTailUpdating] = useState(false);
+  const [corrMethod, setCorrMethod] = useState<TailCorrMethod>('pearson');
   const [error, setError] = useState<string | null>(null);
   const [activeExplainer, setActiveExplainer] = useState<string | null>(null);
 
@@ -304,12 +311,17 @@ export default function RiskStudioPage() {
     : null;
   const legsReportingFreshness = componentDates.length;
 
-  const fetchData = async () => {
+  const fetchData = async (methodOverride?: TailCorrMethod) => {
     try {
       setError(null);
+      const activeMethod = methodOverride ?? corrMethod;
+      const tailRequest =
+        activeMethod === 'kendall'
+          ? apiClient.get('/analytics/tail-dependence', { params: { corr_method: 'kendall' } })
+          : apiClient.get('/analytics/tail-dependence');
       const [rcRes, trRes, vcRes, corrRes] = await Promise.allSettled([
         apiClient.get('/analytics/risk-contribution'),
-        apiClient.get('/analytics/tail-dependence'),
+        tailRequest,
         apiClient.get('/analytics/vol-cone'),
         apiClient.get('/analytics/correlation-stability')
       ]);
@@ -341,6 +353,22 @@ export default function RiskStudioPage() {
   const handleRefresh = () => {
     setRefreshing(true);
     fetchData();
+  };
+
+  const handleCorrMethodChange = async (nextMethod: TailCorrMethod) => {
+    if (nextMethod === corrMethod) return;
+    setCorrMethod(nextMethod);
+    setTailUpdating(true);
+    try {
+      const res = await apiClient.get('/analytics/tail-dependence', {
+        params: { corr_method: nextMethod },
+      });
+      setTailRisk(res.data);
+    } catch (err) {
+      console.warn('Failed to update tail-dependence correlation method:', err);
+    } finally {
+      setTailUpdating(false);
+    }
   };
 
   // Format helpers — API contract is fractions; null/undefined → em dash, never scaled guesses
@@ -634,25 +662,25 @@ export default function RiskStudioPage() {
       )}
 
       {/* Hero Section */}
-      <div className="bg-gradient-to-r from-indigo-900 via-slate-900 to-slate-950 border border-slate-800 rounded-xl p-6 text-white shadow-xl relative overflow-hidden">
+      <div className="bg-gradient-to-r from-indigo-900 via-slate-900 to-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-white shadow-xl relative overflow-hidden">
         <div className="absolute right-0 top-0 translate-x-8 -translate-y-8 w-64 h-64 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 relative z-10">
           <div>
             <div className="flex items-center space-x-3 mb-2">
               <ShieldAlert className="h-7 w-7 text-indigo-400" />
               <h1 className="text-3xl font-bold tracking-tight">Consolidated Risk Studio</h1>
-              <span className="px-3 py-0.5 rounded-full text-xs font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+              <span className="px-3 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/30">
                 MULTI-MODEL SUITE
               </span>
             </div>
-            <p className="text-slate-300 max-w-2xl text-sm leading-relaxed">
+            <p className="text-slate-700 dark:text-slate-300 max-w-2xl text-sm leading-relaxed">
               Consolidated institutional risk canvas uniting Euler risk attribution, Extreme Value Theory (EVT-POT), Student-t Copula tail dependence, and Volatility Cones.
             </p>
           </div>
           <div className="flex items-center space-x-3 self-start sm:self-auto">
             <button
               onClick={handleExportCSV}
-              className="flex items-center bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors shadow-sm"
+              className="flex items-center bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors shadow-sm"
               title="Export Risk Studio Report to CSV"
             >
               <Download className="w-4 h-4 mr-1.5 text-indigo-400" />
@@ -661,9 +689,9 @@ export default function RiskStudioPage() {
             <button
               onClick={handleRefresh}
               disabled={refreshing}
-              className="flex items-center space-x-2 px-4 py-2 text-xs font-semibold text-slate-200 bg-indigo-600 hover:bg-indigo-500 rounded-xl transition disabled:opacity-50 shadow-md"
+              className="flex items-center space-x-2 px-4 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 bg-indigo-600 hover:bg-indigo-500 rounded-xl transition disabled:opacity-50 shadow-md"
             >
-              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-white' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-slate-900 dark:text-white' : ''}`} />
               <span>Refresh Studio</span>
             </button>
           </div>
@@ -693,7 +721,7 @@ export default function RiskStudioPage() {
       {error && (
         <div
           data-testid="risk-studio-error"
-          className="p-4 bg-rose-950/40 border border-rose-800/60 rounded-xl flex flex-wrap items-center justify-between gap-3 text-rose-300 text-sm"
+          className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-xl flex flex-wrap items-center justify-between gap-3 text-rose-800 dark:text-rose-300 text-sm"
         >
           <div className="flex items-center space-x-3">
             <AlertTriangle className="h-5 w-5 text-rose-400 shrink-0" />
@@ -757,18 +785,55 @@ export default function RiskStudioPage() {
         </div>
       </div>
 
+      {/* Decision Clarity: Risk Studio Action Summary Strip */}
+      {(eulerPositions.length > 0 || correlation?.is_regime_break != null) && (
+        <div className="bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+          <div className="text-indigo-950 dark:text-indigo-100 space-y-0.5 tabular-nums">
+            <div className="font-bold text-indigo-800 dark:text-indigo-300">Tail Risk Action Summary</div>
+            <p>
+              {eulerPositions[0]
+                ? `Top tail-risk driver: ${eulerPositions[0].ticker} (${eulerPositions[0].cvar_contrib != null ? `${eulerPositions[0].cvar_contrib}%` : 'N/A'} CVaR share).`
+                : 'Euler tail-risk decomposition active.'}{' '}
+              {correlation?.is_regime_break === true
+                ? 'Correlations have spiked above the 90th percentile — diversification is thinning.'
+                : 'Cross-asset correlation regime is within historical bounds.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href="/dashboard/volatility-sizing"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors"
+            >
+              <span>Size Down Top Tail Driver</span>
+            </Link>
+            <Link
+              href="/dashboard/stress-testing"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Run Stress Test</span>
+            </Link>
+            <Link
+              href="/dashboard/action-center"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Open Action Center</span>
+            </Link>
+          </div>
+        </div>
+      )}
+
       {/* Main 2x2 Canvas Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* 1. Euler Risk Contribution */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 flex flex-col justify-between shadow-sm">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between shadow-sm">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center space-x-2">
                 <Activity className="h-5 w-5 text-indigo-400" />
-                <h3 className="text-base font-bold text-white">Euler Volatility & Tail CVaR Share</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Euler Volatility & Tail CVaR Share</h3>
                 <HelpBtn onClick={() => setActiveExplainer('euler_tail_share')} />
               </div>
-              <span className="text-xs bg-indigo-950/60 border border-indigo-800/60 text-indigo-300 px-2.5 py-0.5 rounded font-mono">
+              <span className="text-xs bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 px-2.5 py-0.5 rounded font-mono">
                 Attribution
               </span>
             </div>
@@ -783,7 +848,7 @@ export default function RiskStudioPage() {
               ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={eulerPositions} margin={{ top: 10, right: 10, left: -20, bottom: 25 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.3} />
+                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-slate-300 dark:text-slate-700" opacity={0.3} />
                   <XAxis dataKey="ticker" stroke="#94a3b8" fontSize={10} angle={-35} textAnchor="end" interval={0} />
                   <YAxis stroke="#94a3b8" fontSize={11} unit="%" />
                   <Tooltip
@@ -791,8 +856,8 @@ export default function RiskStudioPage() {
                       if (active && payload && payload.length) {
                         const d = payload[0].payload;
                         return (
-                          <div className="bg-slate-950 border border-slate-700 p-2.5 rounded-lg text-xs text-slate-200 shadow-xl">
-                            <p className="font-semibold text-white mb-1">{d.fullTicker}</p>
+                          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 p-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-200 shadow-xl">
+                            <p className="font-semibold text-slate-900 dark:text-white mb-1">{d.fullTicker}</p>
                             <p className="text-blue-400">Vol Share: {d.vol_contrib != null ? `${d.vol_contrib}%` : 'N/A'}</p>
                             <p className="text-rose-400">CVaR Share: {d.cvar_contrib != null ? `${d.cvar_contrib}%` : 'N/A'}</p>
                           </div>
@@ -801,9 +866,9 @@ export default function RiskStudioPage() {
                       return null;
                     }}
                   />
-                  <Bar dataKey="vol_contrib" name="Vol Share (%)" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="vol_contrib" name="Vol Share (%)" fill="#3b82f6" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   {hasCvarTail && (
-                    <Bar dataKey="cvar_contrib" name="CVaR Share (%)" fill="#f43f5e" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="cvar_contrib" name="CVaR Share (%)" fill="#f43f5e" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                   )}
                 </BarChart>
               </ResponsiveContainer>
@@ -816,11 +881,11 @@ export default function RiskStudioPage() {
             )}
           </div>
           {sectorRollup && (
-            <div className="mt-4 pt-3 border-t border-slate-800 flex flex-wrap gap-2 text-xs">
+            <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap gap-2 text-xs">
               <span className="text-slate-400 font-semibold">Sector Rollup:</span>
               {Object.entries(sectorRollup).map(([sec, share]: [string, any]) => (
-                <span key={sec} className="bg-slate-800/80 border border-slate-700/50 px-2 py-0.5 rounded text-slate-300">
-                  {sec}: <strong className="text-indigo-300 font-mono">{(share * 100).toFixed(1)}%</strong>
+                <span key={sec} className="bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/50 px-2 py-0.5 rounded text-slate-700 dark:text-slate-300">
+                  {sec}: <strong className="text-indigo-700 dark:text-indigo-300 font-mono tabular-nums">{(share * 100).toFixed(1)}%</strong>
                 </span>
               ))}
             </div>
@@ -828,36 +893,76 @@ export default function RiskStudioPage() {
         </div>
 
         {/* 2. Bivariate Student-t Copula Lower-Tail Matrix */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 flex flex-col justify-between shadow-sm">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between shadow-sm">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center space-x-2">
                 <Flame className="h-5 w-5 text-rose-400" />
-                <h3 className="text-base font-bold text-white">Lower-Tail Copula Crash Dependence (λL)</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Lower-Tail Copula Crash Dependence (λL)</h3>
                 <HelpBtn onClick={() => setActiveExplainer('copula_tail_dependence')} />
               </div>
-              <span className="text-xs bg-rose-950/60 border border-rose-800/60 text-rose-300 px-2.5 py-0.5 rounded font-mono">
+              <span className="text-xs bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-300 px-2.5 py-0.5 rounded font-mono">
                 Copula Matrix
               </span>
             </div>
-            <p className="text-xs text-slate-400 mb-4">
+            <p className="text-xs text-slate-400 mb-3">
               Bivariate Student-t Copula tail dependence coefficient measuring simultaneous crash comovement.
             </p>
+            {isProMode && (
+              <div
+                data-testid="tail-corr-method-control"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/85 dark:bg-slate-950/70 px-3 py-2"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Tail Copula Correlation
+                  </span>
+                  <MetricHelp metricKey="kendall_copula" />
+                </div>
+                <div
+                  role="group"
+                  aria-label="Tail Copula Correlation"
+                  className="inline-flex rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5"
+                >
+                  {(
+                    [
+                      { id: 'pearson', label: 'Pearson' },
+                      { id: 'kendall', label: 'Kendall-τ' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={tailUpdating}
+                      aria-pressed={corrMethod === opt.id}
+                      onClick={() => handleCorrMethodChange(opt.id)}
+                      className={`px-2.5 py-1 text-[11px] font-mono font-semibold rounded transition-colors ${
+                        corrMethod === opt.id
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {copulaTickers.length > 0 && copulaMatrix.length > 0 ? (
-              <div className="overflow-x-auto border border-slate-800 rounded-lg bg-slate-950/60 p-2 max-h-64">
-                <table className="w-full text-xs text-center border-collapse">
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50 dark:bg-slate-950/60 p-2 max-h-64">
+                <table className="w-full text-xs text-center tabular-nums border-collapse">
                   <thead>
                     <tr>
-                      <th className="p-2 text-left text-slate-400 sticky left-0 bg-slate-950">Asset</th>
+                      <th className="p-2 text-left text-slate-400 sticky left-0 bg-slate-50 dark:bg-slate-950">Asset</th>
                       {copulaTickers.map(t => (
-                        <th key={t} className="p-2 font-mono text-slate-300 min-w-[70px]">{t.replace('.NS', '')}</th>
+                        <th key={t} className="p-2 font-mono text-slate-700 dark:text-slate-300 min-w-[70px]">{t.replace('.NS', '')}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
                     {copulaTickers.map((rowTicker, rowIdx) => (
-                      <tr key={rowTicker} className="border-t border-slate-800/60">
-                        <td className="p-2 text-left font-mono font-medium text-slate-300 sticky left-0 bg-slate-950/90">{rowTicker.replace('.NS', '').replace('.BO', '')}</td>
+                      <tr key={rowTicker} className="border-t border-slate-200 dark:border-slate-800/60">
+                        <td className="p-2 text-left font-mono font-medium text-slate-700 dark:text-slate-300 sticky left-0 bg-slate-50/95 dark:bg-slate-950/90">{rowTicker.replace('.NS', '').replace('.BO', '')}</td>
                         {copulaTickers.map((colTicker, colIdx) => {
                           const isSelf = rowIdx === colIdx;
                           const measured = copulaMatrix[rowIdx]?.[colIdx] ?? null;
@@ -899,10 +1004,10 @@ export default function RiskStudioPage() {
                             );
                           }
                           const intensity = isSelf
-                            ? 'bg-slate-800/80 text-slate-400'
+                            ? 'bg-slate-100 dark:bg-slate-800/80 text-slate-400'
                             : num > 0.25
-                              ? 'bg-rose-500/20 text-rose-300 font-bold border border-rose-500/30'
-                              : 'bg-emerald-500/10 text-emerald-300 font-medium';
+                              ? 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 font-bold border border-rose-200 dark:border-rose-500/30'
+                              : 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-medium';
                           return (
                             <td
                               key={colTicker}
@@ -939,9 +1044,9 @@ export default function RiskStudioPage() {
               </p>
             )}
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
-            <span>EVT Shape (ξ): <strong className="text-white font-mono">{tailRisk?.gpd_shape_xi != null ? Number(tailRisk.gpd_shape_xi).toFixed(4) : (tailRisk?.gpd_parameters?.shape_xi?.toFixed(4) || '—')}</strong></span>
-            <span>Scale (β): <strong className="text-white font-mono">{tailRisk?.gpd_scale_beta != null ? Number(tailRisk.gpd_scale_beta).toFixed(4) : (tailRisk?.gpd_parameters?.scale_beta?.toFixed(4) || '—')}</strong></span>
+          <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-400">
+            <span>EVT Shape (ξ): <strong className="text-slate-900 dark:text-white font-mono">{tailRisk?.gpd_shape_xi != null ? Number(tailRisk.gpd_shape_xi).toFixed(4) : (tailRisk?.gpd_parameters?.shape_xi?.toFixed(4) || '—')}</strong></span>
+            <span>Scale (β): <strong className="text-slate-900 dark:text-white font-mono">{tailRisk?.gpd_scale_beta != null ? Number(tailRisk.gpd_scale_beta).toFixed(4) : (tailRisk?.gpd_parameters?.scale_beta?.toFixed(4) || '—')}</strong></span>
             <div className="flex items-center space-x-1.5">
               <span>Fat Tailed: <strong className={`font-bold ${fatTailed == null ? 'text-slate-400' : fatTailed ? 'text-emerald-400' : 'text-rose-400'}`}>{fatTailed == null ? '—' : fatTailed ? 'Yes' : 'No'}</strong></span>
               <HelpBtn onClick={() => setActiveExplainer('gpd_parameters')} />
@@ -950,14 +1055,14 @@ export default function RiskStudioPage() {
         </div>
 
         {/* 3. Realized Volatility Cones */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center space-x-2">
               <TrendingUp className="h-5 w-5 text-amber-400" />
-              <h3 className="text-base font-bold text-white">Volatility Term Structure & Cones</h3>
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">Volatility Term Structure & Cones</h3>
               <HelpBtn onClick={() => setActiveExplainer('volatility_cones')} />
             </div>
-            <span className="text-xs bg-amber-950/60 border border-amber-800/60 text-amber-300 px-2.5 py-0.5 rounded font-mono">
+            <span className="text-xs bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 px-2.5 py-0.5 rounded font-mono">
               Realized vs GARCH
             </span>
           </div>
@@ -976,7 +1081,7 @@ export default function RiskStudioPage() {
             ) : (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={coneChartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#334155" opacity={0.3} />
+                <CartesianGrid strokeDasharray="3 3" stroke="currentColor" className="text-slate-300 dark:text-slate-700" opacity={0.3} />
                 <XAxis dataKey="window" stroke="#94a3b8" fontSize={11} />
                 <YAxis stroke="#94a3b8" fontSize={11} unit="%" />
                 <Tooltip
@@ -984,9 +1089,9 @@ export default function RiskStudioPage() {
                     if (active && payload && payload.length) {
                       const d = payload[0].payload;
                       return (
-                        <div className="bg-slate-950 border border-slate-700 p-2.5 rounded-lg text-xs text-slate-200 shadow-xl">
-                           <p className="font-semibold text-white mb-1">{d.window} Lookback Window</p>
-                           <p className="text-amber-300 font-bold">Realized: {d.realized != null ? `${d.realized}%` : 'N/A'}</p>
+                        <div className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 p-2.5 rounded-lg text-xs text-slate-800 dark:text-slate-200 shadow-xl">
+                           <p className="font-semibold text-slate-900 dark:text-white mb-1">{d.window} Lookback Window</p>
+                           <p className="text-amber-700 dark:text-amber-300 font-bold tabular-nums">Realized: {d.realized != null ? `${d.realized}%` : 'N/A'}</p>
                           <p className="text-slate-400">Max: {d.max != null ? `${d.max}%` : 'N/A'}</p>
                           <p className="text-slate-400">Median: {d.median != null ? `${d.median}%` : 'N/A'}</p>
                           <p className="text-slate-400">Min: {d.min != null ? `${d.min}%` : 'N/A'}</p>
@@ -998,10 +1103,10 @@ export default function RiskStudioPage() {
                   }}
                 />
                 <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
-                <Line type="monotone" dataKey="max" stroke="#f59e0b" strokeDasharray="4 4" name="Max (Ceiling)" dot={false} connectNulls={false} />
-                <Line type="monotone" dataKey="realized" stroke="#fbbf24" strokeWidth={2.5} name="Realized Vol" connectNulls={false} />
-                <Line type="monotone" dataKey="min" stroke="#f59e0b" strokeDasharray="4 4" name="Min (Floor)" dot={false} connectNulls={false} />
-                <Line type="monotone" dataKey="garch" stroke="#10b981" strokeWidth={2} name="GARCH Forecast" />
+                <Line type="monotone" dataKey="max" stroke="#f59e0b" strokeDasharray="4 4" name="Max (Ceiling)" dot={false} connectNulls={false} isAnimationActive={false} />
+                <Line type="monotone" dataKey="realized" stroke="#fbbf24" strokeWidth={2.5} name="Realized Vol" connectNulls={false} isAnimationActive={false} />
+                <Line type="monotone" dataKey="min" stroke="#f59e0b" strokeDasharray="4 4" name="Min (Floor)" dot={false} connectNulls={false} isAnimationActive={false} />
+                <Line type="monotone" dataKey="garch" stroke="#10b981" strokeWidth={2} name="GARCH Forecast" isAnimationActive={false} />
               </LineChart>
             </ResponsiveContainer>
             )}
@@ -1009,20 +1114,20 @@ export default function RiskStudioPage() {
         </div>
 
         {/* 4. Rolling Correlation Stability */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 flex flex-col justify-between shadow-sm">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col justify-between shadow-sm">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center space-x-2">
                 <Layers className="h-5 w-5 text-purple-400" />
-                <h3 className="text-base font-bold text-white">Rolling 60-Day Correlation Stability</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Rolling 60-Day Correlation Stability</h3>
                 <HelpBtn onClick={() => setActiveExplainer('correlation_stability')} />
               </div>
               <span className={`text-xs px-2.5 py-0.5 rounded border font-mono ${
                 correlation?.is_regime_break == null
-                  ? 'bg-slate-800 border-slate-700 text-slate-400'
+                  ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-400'
                   : correlation.is_regime_break
-                    ? 'bg-rose-950 border-rose-800 text-rose-300'
-                    : 'bg-emerald-950 border-emerald-800 text-emerald-300'
+                    ? 'bg-rose-50 dark:bg-rose-950 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                    : 'bg-emerald-50 dark:bg-emerald-950 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
               }`}>
                 {correlation?.is_regime_break == null ? 'N/A' : correlation.is_regime_break ? 'Regime Break Alert' : 'Diversified Regime'}
               </span>
@@ -1030,10 +1135,10 @@ export default function RiskStudioPage() {
             <p className="text-xs text-slate-400 mb-4">
               Rolling pairwise correlation vs 90th percentile threshold ({corrThreshold != null ? corrThreshold.toFixed(2) : 'N/A'}).
             </p>
-            <div className="p-4 bg-slate-950/60 border border-slate-800 rounded-lg space-y-3">
+            <div className="p-4 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg space-y-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-slate-400">Current 60-Day Average:</span>
-                <span className="font-mono text-sm font-bold text-white">
+                <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
                   {corrAvg != null ? corrAvg.toFixed(3) : 'N/A'}
                 </span>
               </div>
@@ -1043,7 +1148,7 @@ export default function RiskStudioPage() {
                   {corrThreshold != null ? corrThreshold.toFixed(3) : 'N/A'}
                 </span>
               </div>
-              <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden border border-slate-700/50">
+              <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden border border-slate-200 dark:border-slate-700/50">
                 <div
                   className={`h-full rounded-full transition-all duration-500 ${
                     corrAvg != null && corrThreshold != null
@@ -1057,7 +1162,7 @@ export default function RiskStudioPage() {
               </div>
             </div>
           </div>
-          <div className="mt-4 pt-3 border-t border-slate-800 flex items-center space-x-2 text-xs text-slate-400">
+          <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center space-x-2 text-xs text-slate-400">
             <Info className="h-4 w-4 text-indigo-400 shrink-0" />
             <span>Lower correlation ensures portfolio resilience against market-wide liquidity shocks.</span>
           </div>

@@ -158,21 +158,21 @@ const DeltaBlock: React.FC<{
         data-testid={`marginal-refusal-${blockName}`}
         data-state={block.state}
         data-role="refusal"
-        className="rounded-lg border border-amber-700/50 bg-amber-950/20 p-3 space-y-1"
+        className="rounded-lg border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-950/20 p-3 space-y-1"
       >
-        <p className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+        <p className="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
           <ShieldAlert className="w-3.5 h-3.5" />
           {title}: {STATE_LABEL[block.state] ?? block.state}
         </p>
-        <p className="text-[11px] text-amber-200/90 leading-relaxed">
+        <p className="text-[11px] text-amber-800/90 dark:text-amber-200/90 leading-relaxed">
           {block.reason ?? 'No reason published for this refusal.'}
         </p>
-        <p className="text-[11px] text-amber-200/70">
+        <p className="text-[11px] text-amber-700/80 dark:text-amber-200/70">
           No {title.toLowerCase()} delta is published, because none was measured. An absent
           change is not a change of zero.
         </p>
         {sharedSessions !== undefined && (
-          <p className="text-[11px] text-amber-200/70">
+          <p className="text-[11px] text-amber-700/80 dark:text-amber-200/70">
             Shared sessions: {formatLargeNumber(sharedSessions)}
             {minimumSharedSessions !== undefined && minimumSharedSessions !== null
               ? ` against a floor of ${formatLargeNumber(minimumSharedSessions)}`
@@ -188,8 +188,8 @@ const DeltaBlock: React.FC<{
   return (
     <section className="space-y-2" data-testid={`marginal-block-${blockName}`} data-state={block.state}>
       <div className="flex items-baseline justify-between gap-2 flex-wrap">
-        <h4 className="text-xs font-bold text-white">{title}</h4>
-        <p className="text-[11px] text-slate-400">{subtitle}</p>
+        <h4 className="text-xs font-bold text-slate-900 dark:text-white">{title}</h4>
+        <p className="text-[11px] text-slate-600 dark:text-slate-400">{subtitle}</p>
       </div>
 
       <table data-testid={`marginal-metrics-${blockName}`} className="w-full text-[11px]">
@@ -201,13 +201,13 @@ const DeltaBlock: React.FC<{
             <th className="text-left py-1 pl-3 font-normal">State</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-800">
+        <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
           {keys.map((key) => {
             const entry = block.metrics[key];
             const fmt = formatterFor(entry.units);
             return (
               <tr key={key} data-state={entry.state}>
-                <td className="py-1.5 pr-2 text-slate-300">
+                <td className="py-1.5 pr-2 text-slate-800 dark:text-slate-300">
                   {METRIC_LABELS[key] ?? key}
                   {entry.units ? (
                     <span className="block text-[10px] text-slate-500 font-mono">{entry.units}</span>
@@ -217,35 +217,35 @@ const DeltaBlock: React.FC<{
                 <td
                   data-testid={`marginal-levels-${key}`}
                   data-role="level"
-                  className="py-1.5 px-2 text-right font-mono text-slate-400 whitespace-nowrap"
+                  className="py-1.5 px-2 text-right font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap"
                 >
                   <span data-role="level-before">{fmt(entry.before)}</span>
-                  <span aria-hidden="true" className="mx-1 text-slate-600">→</span>
+                  <span aria-hidden="true" className="mx-1 text-slate-400 dark:text-slate-600">→</span>
                   <span data-role="level-after">{fmt(entry.after)}</span>
                 </td>
                 {/* The delta: dominant, bold, and separate from the levels. */}
                 <td
                   data-testid={`marginal-delta-${key}`}
                   data-role="delta"
-                  className="py-1.5 px-2 text-right font-mono text-sm font-bold text-cyan-200 whitespace-nowrap"
+                  className="py-1.5 px-2 text-right font-mono text-sm font-bold text-cyan-700 dark:text-cyan-200 whitespace-nowrap"
                 >
                   {isAbsent(entry.delta) ? 'N/A' : <>Δ {fmt(entry.delta)}</>}
                 </td>
                 <td
                   data-testid={`marginal-state-${key}`}
                   data-role="state"
-                  className="py-1.5 pl-3 text-slate-400"
+                  className="py-1.5 pl-3 text-slate-600 dark:text-slate-400"
                 >
                   {entry.state === 'measured' ? (
                     <>
-                      <span className="text-emerald-400">measured</span>
+                      <span className="text-emerald-700 dark:text-emerald-400">measured</span>
                       {isAbsent(entry.observations) ? null : (
                         <span className="text-slate-500"> · n={formatLargeNumber(entry.observations)}</span>
                       )}
                     </>
                   ) : (
                     <>
-                      <span className="text-amber-400">
+                      <span className="text-amber-700 dark:text-amber-400">
                         {STATE_LABEL[entry.state] ?? entry.state}
                       </span>
                       {entry.reason ? (
@@ -367,23 +367,23 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
     <section
       data-testid="marginal-impact-panel"
       aria-label={`Marginal impact for ${ticker}`}
-      className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4 shadow-lg"
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4 shadow-lg"
     >
       {/* Header. Rendered before any answer exists, so the reader can see WHAT
           is being assessed while it is still in flight. */}
       <div className="flex items-start justify-between gap-3">
         <div className="space-y-1">
-          <h3 className="text-sm font-bold text-white flex items-center gap-2">
-            <Scale className="w-4 h-4 text-cyan-400" />
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Scale className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
             {subject}
             <span
               data-testid="marginal-subject-ticker"
-              className="px-1.5 py-0.5 bg-slate-950 text-cyan-300 border border-cyan-800 rounded font-mono text-xs"
+              className="px-1.5 py-0.5 bg-cyan-50 dark:bg-slate-950 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800 rounded font-mono text-xs"
             >
               {ticker}
             </span>
           </h3>
-          <p className="text-[11px] text-slate-400">
+          <p className="text-[11px] text-slate-600 dark:text-slate-400">
             What this trade does to your book — before, after, and the change between them.
           </p>
         </div>
@@ -392,7 +392,7 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close impact panel"
-            className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded"
+            className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 rounded"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -403,7 +403,7 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
       <div className="flex flex-wrap items-end gap-4">
         {editableWeight ? (
           <div>
-            <label htmlFor="marginal-target-weight" className="block text-[11px] text-slate-300 font-semibold mb-1">
+            <label htmlFor="marginal-target-weight" className="block text-[11px] text-slate-700 dark:text-slate-300 font-semibold mb-1">
               Target weight (% of book after the trade)
             </label>
             <input
@@ -417,13 +417,13 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
                 setWeightTouched(true);
                 setWeightPct(e.target.value);
               }}
-              className="w-28 bg-slate-950 border border-slate-700 text-white px-2.5 py-1.5 rounded-lg text-xs font-mono focus:outline-none focus:border-cyan-500"
+              className="w-28 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs font-mono focus:outline-none focus:border-cyan-500"
             />
           </div>
         ) : null}
 
         {/* Rule 4: never let a typed weight read as a measurement. */}
-        <p data-testid="marginal-weight-origin" className="text-[11px] text-amber-300/90 leading-relaxed max-w-md">
+        <p data-testid="marginal-weight-origin" className="text-[11px] text-amber-700 dark:text-amber-300/90 leading-relaxed max-w-md">
           {weightTouched ? (
             <>
               You set this weight. It is user-supplied and not measured — it was not
@@ -440,7 +440,7 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
       </div>
 
       {!weightValid ? (
-        <p data-testid="marginal-weight-error" className="text-[11px] text-amber-300">
+        <p data-testid="marginal-weight-error" className="text-[11px] text-amber-700 dark:text-amber-300">
           Target weight must be between 0 and 100. The endpoint accepts a fraction of 1
           between 0.0 and 1.0, and nothing has been sent.
         </p>
@@ -449,7 +449,7 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
       {loading ? (
         <div
           data-testid="marginal-loading"
-          className="flex items-center gap-2 text-[11px] text-slate-400 py-6 justify-center"
+          className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 py-6 justify-center"
         >
           <RefreshCw className="w-3.5 h-3.5 animate-spin" />
           Assessing — measuring before and after over the same sessions. No figure is
@@ -458,9 +458,9 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
       ) : loadError ? (
         <p
           data-testid="marginal-error"
-          className="text-xs text-red-300 bg-red-950/40 border border-red-800 rounded-lg p-3 flex items-center gap-2"
+          className="text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg p-3 flex items-center gap-2"
         >
-          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
           {loadError}
         </p>
       ) : null}
@@ -474,14 +474,14 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
             data-testid="marginal-refusal"
             data-state="not_attempted"
             data-role="refusal"
-            className="rounded-lg border border-amber-700/50 bg-amber-950/20 p-3 space-y-1"
+            className="rounded-lg border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-950/20 p-3 space-y-1"
           >
-            <p className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+            <p className="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
               <ShieldAlert className="w-3.5 h-3.5" />
               No impact assessment was attempted
             </p>
-            <p className="text-[11px] text-amber-200/90 leading-relaxed">{data.error}</p>
-            <p className="text-[11px] text-amber-200/70">
+            <p className="text-[11px] text-amber-800/90 dark:text-amber-200/90 leading-relaxed">{data.error}</p>
+            <p className="text-[11px] text-amber-700/80 dark:text-amber-200/70">
               No figure is shown because none was measured. This is a refusal, not a change
               of zero.
             </p>
@@ -492,28 +492,28 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
                 5%" does not say where the 5% comes from. */}
             <div
               data-testid="marginal-funding-rule"
-              className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-1"
+              className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-1"
             >
-              <p className="text-[11px] text-slate-300">
-                <span className="font-semibold text-white">Funding rule applied:</span>{' '}
-                <code className="font-mono text-cyan-300">{fundingRuleKey}</code>
+              <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                <span className="font-semibold text-slate-900 dark:text-white">Funding rule applied:</span>{' '}
+                <code className="font-mono text-cyan-700 dark:text-cyan-300">{fundingRuleKey}</code>
               </p>
               {fundingRuleText ? (
-                <p className="text-[11px] text-slate-400 leading-relaxed">{fundingRuleText}</p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">{fundingRuleText}</p>
               ) : null}
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
                 Cash held after the trade:{' '}
-                <span data-testid="marginal-cash-weight" className="font-mono text-slate-200">
+                <span data-testid="marginal-cash-weight" className="font-mono text-slate-800 dark:text-slate-200">
                   {formatPercentage(cashWeight)}
                 </span>
                 {' · residual vs a closed book: '}
-                <span className="font-mono text-slate-200">{formatPercentage(fundingResidual)}</span>
+                <span className="font-mono text-slate-800 dark:text-slate-200">{formatPercentage(fundingResidual)}</span>
               </p>
             </div>
 
             <p
               data-testid="marginal-proposal-provenance"
-              className="text-[11px] text-amber-300/90 leading-relaxed"
+              className="text-[11px] text-amber-700 dark:text-amber-300/90 leading-relaxed"
             >
               {data.proposal_provenance}
             </p>
@@ -537,7 +537,7 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
             {shortHistoryLegs.length > 0 ? (
               <p
                 data-testid="marginal-short-history"
-                className="text-[11px] text-amber-300/90"
+                className="text-[11px] text-amber-700 dark:text-amber-300/90"
               >
                 Below the per-leg minimum sample: {shortHistoryLegs.join(', ')}. These are
                 named rather than averaged into a book-level number.
@@ -550,7 +550,7 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
       {/* Per-leg contribution, when the concentration half measured the book. */}
       {data && !loading && !loadError && !data.error && data.concentration.state === 'measured' ? (
         <details className="text-[11px]">
-          <summary className="cursor-pointer text-slate-400 hover:text-slate-200">
+          <summary className="cursor-pointer text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200">
             Per-leg weight share and what the proposal did to it
           </summary>
           <ul className="mt-2 space-y-1">
@@ -558,23 +558,23 @@ export const MarginalImpactPanel: React.FC<MarginalImpactPanelProps> = ({
               const fmt = formatterFor(entry.contribution_units);
               return (
                 <li key={legTicker} className="flex items-center justify-between gap-3">
-                  <span className="font-mono text-slate-300">
+                  <span className="font-mono text-slate-800 dark:text-slate-300">
                     {legTicker}
                     <span
                       className={`ml-2 px-1 py-0.5 rounded text-[10px] ${
                         entry.weight_provenance === 'proposed'
-                          ? 'bg-amber-950 text-amber-300 border border-amber-800'
-                          : 'bg-slate-800 text-slate-400 border border-slate-700'
+                          ? 'bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'
                       }`}
                     >
                       {entry.weight_provenance ?? 'unlabelled'}
                     </span>
                   </span>
-                  <span className="font-mono text-slate-400">
+                  <span className="font-mono text-slate-600 dark:text-slate-400">
                     <span data-role="level">{fmt(entry.before)}</span>
-                    <span aria-hidden="true" className="mx-1 text-slate-600">→</span>
+                    <span aria-hidden="true" className="mx-1 text-slate-400 dark:text-slate-600">→</span>
                     <span data-role="level">{fmt(entry.after)}</span>
-                    <span className="mx-2 font-bold text-cyan-200">
+                    <span className="mx-2 font-bold text-cyan-700 dark:text-cyan-200">
                       {isAbsent(entry.delta) ? 'N/A' : `Δ ${fmt(entry.delta)}`}
                     </span>
                   </span>

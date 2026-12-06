@@ -93,7 +93,9 @@ async def list_alert_rules(
     service: FilingsAlertsService = Depends(get_filings_alerts_service),
 ) -> Dict[str, Any]:
     """List local alert rules stored in SQLite."""
-    rules = service.list_rules(ticker=ticker, enabled_only=enabled_only)
+    rules = await asyncio.to_thread(
+        service.list_rules, ticker=ticker, enabled_only=enabled_only
+    )
     return {
         "count": len(rules),
         "rules": rules,
@@ -107,7 +109,8 @@ async def create_alert_rule(
 ) -> Dict[str, Any]:
     """Create a new local alert rule."""
     try:
-        return service.create_rule(
+        return await asyncio.to_thread(
+            service.create_rule,
             ticker=payload.ticker,
             rule_type=payload.rule_type,
             threshold=payload.threshold,
@@ -125,7 +128,7 @@ async def toggle_alert_rule(
     service: FilingsAlertsService = Depends(get_filings_alerts_service),
 ) -> Dict[str, Any]:
     """Enable or disable an existing local alert rule."""
-    updated = service.toggle_rule(rule_id, payload.enabled)
+    updated = await asyncio.to_thread(service.toggle_rule, rule_id, payload.enabled)
     if updated is None:
         raise HTTPException(status_code=404, detail=f"Alert rule {rule_id} not found")
     return updated
@@ -137,7 +140,7 @@ async def delete_alert_rule(
     service: FilingsAlertsService = Depends(get_filings_alerts_service),
 ) -> Dict[str, Any]:
     """Delete a local alert rule by ID."""
-    deleted = service.delete_rule(rule_id)
+    deleted = await asyncio.to_thread(service.delete_rule, rule_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Alert rule {rule_id} not found")
     return {"deleted": True, "id": rule_id}

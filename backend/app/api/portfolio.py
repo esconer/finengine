@@ -21,6 +21,9 @@ import io
 from app.db.database import get_db_session
 from app.services.data_service import GlobalDataService, DataService, canonical_ticker
 from app.models.database import PortfolioPosition, StockTimeseries
+from app.models.ledger import PortfolioTransaction, TaxLot
+from app.services.cache_service import clear_service_memos
+from app.services.ledger_service import _calendar_anniversary
 from app.models.schemas import (
     PortfolioPositionCreate, PortfolioPositionUpdate, PortfolioPositionResponse,
     PortfolioSummaryResponse, BulkAddRequest, BulkAddResponse,
@@ -1429,6 +1432,15 @@ async def bulk_add_positions(
                 detail=f"Business rule validation failed: {'; '.join(validation_errors)}",
             )
 
+        # Auto-derive weights from quantity * buy_price when any position omits weight
+        if any(p.weight is None for p in validated_positions):
+            notionals = [float(p.quantity) * float(p.buy_price) for p in validated_positions]
+            total_notional = sum(notionals)
+            if total_notional > 0:
+                for p, n_val in zip(validated_positions, notionals):
+                    if p.weight is None:
+                        p.weight = round(n_val / total_notional, 6)
+
         val_sem = asyncio.Semaphore(5)
 
         async def _validate_one(t: str) -> Tuple[str, bool]:
@@ -1676,6 +1688,152 @@ def _validate_portfolio_position(position: PortfolioPosition) -> bool:
     except Exception:
         logger.error("Portfolio position validation failed")
         return False
+
+
+_DEMO_INDIAN_POSITIONS = [
+    {"ticker": "RELIANCE.NS", "weight": 0.25, "quantity": 120.0, "buy_price": 1280.0, "sector": "Energy", "industry": "Oil & Gas Refining & Marketing"},
+    {"ticker": "TCS.NS",      "weight": 0.20, "quantity": 45.0,  "buy_price": 3650.0, "sector": "Information Technology", "industry": "IT Services"},
+    {"ticker": "HDFCBANK.NS", "weight": 0.20, "quantity": 95.0,  "buy_price": 1580.0, "sector": "Financial Services", "industry": "Private Sector Banks"},
+    {"ticker": "INFY.NS",     "weight": 0.18, "quantity": 80.0,  "buy_price": 1520.0, "sector": "Information Technology", "industry": "IT Services"},
+    {"ticker": "ICICIBANK.NS","weight": 0.17, "quantity": 110.0, "buy_price": 1120.0, "sector": "Financial Services", "industry": "Private Sector Banks"},
+]
+
+_DEMO_INDIAN_TRANSACTIONS = [
+    {"ticker": "RELIANCE.NS", "txn_type": "BUY",  "quantity": 150.0, "price": 1180.0, "trade_date": "2024-06-10", "fees": 150.0, "notes": "Demo LTCG core lot"},
+    {"ticker": "RELIANCE.NS", "txn_type": "SELL", "quantity": 30.0,  "price": 1420.0, "trade_date": "2026-07-15", "fees": 45.0,  "notes": "Demo LTCG partial booking"},
+    {"ticker": "TCS.NS",      "txn_type": "BUY",  "quantity": 60.0,  "price": 3550.0, "trade_date": "2026-05-12", "fees": 120.0, "notes": "Demo STCG lot"},
+    {"ticker": "TCS.NS",      "txn_type": "SELL", "quantity": 15.0,  "price": 3920.0, "trade_date": "2026-09-20", "fees": 40.0,  "notes": "Demo STCG partial trim"},
+    {"ticker": "HDFCBANK.NS", "txn_type": "BUY",  "quantity": 95.0,  "price": 1580.0, "trade_date": "2025-01-15", "fees": 95.0,  "notes": "Demo banking core"},
+    {"ticker": "INFY.NS",     "txn_type": "BUY",  "quantity": 80.0,  "price": 1520.0, "trade_date": "2025-04-10", "fees": 80.0,  "notes": "Demo IT core"},
+    {"ticker": "ICICIBANK.NS","txn_type": "BUY",  "quantity": 110.0, "price": 1120.0, "trade_date": "2025-07-05", "fees": 85.0,  "notes": "Demo private bank core"},
+]
+
+
+@router.post("/seed-demo")
+async def seed_demo_portfolio(
+    replace: bool = Query(default=False, description="Replace existing positions and demo transactions"),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """One-click Indian large-cap demo portfolio with realistic holding dates and FIFO tax lots."""
+    existing_res = await db.execute(select(PortfolioPosition))
+    existing = list(existing_res.scalars().all())
+    if existing and not replace:
+        return {
+            "status": "already_populated",
+            "positions_added": 0,
+            "transactions_added": 0,
+            "existing_positions": len(existing),
+        }
+
+    if replace:
+        for pos in existing:
+            await db.delete(pos)
+        txn_res = await db.execute(select(PortfolioTransaction))
+        for txn in txn_res.scalars().all():
+            await db.delete(txn)
+        await db.flush()
+
+    demo_added_on = datetime(2024, 6, 10, 0, 0, 0)
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    pos_added = 0
+    for item in _DEMO_INDIAN_POSITIONS:
+        pos = PortfolioPosition(
+            ticker=item["ticker"],
+            weight=item["weight"],
+            quantity=item["quantity"],
+            buy_price=item["buy_price"],
+            last_price=item["buy_price"],
+            market_value=round(item["quantity"] * item["buy_price"], 2),
+            region="IN",
+            sector=item["sector"],
+            industry=item["industry"],
+            added_on=demo_added_on,
+            updated_on=now_utc,
+        )
+        db.add(pos)
+        pos_added += 1
+
+    await db.commit()
+
+    from app.api.ledger import TransactionCreate
+    from app.services.ledger_service import record_transaction
+
+    if replace:
+        from app.models.ledger import TaxLot, RealizedLotDisposal
+
+        for model in (TaxLot, RealizedLotDisposal,):
+            res_m = await db.execute(select(model))
+            for row in res_m.scalars().all():
+                await db.delete(row)
+        await db.commit()
+
+    txn_added = 0
+    for t in _DEMO_INDIAN_TRANSACTIONS:
+        payload = TransactionCreate(
+            ticker=t["ticker"],
+            txn_type=t["txn_type"],
+            quantity=t["quantity"],
+            price=t["price"],
+            trade_date=t["trade_date"],
+            fees=t["fees"],
+            currency="INR",
+            notes=t["notes"],
+        )
+        await record_transaction(db, payload)
+        txn_added += 1
+    clear_service_memos()
+    return {
+        "status": "seeded",
+        "positions_added": pos_added,
+        "transactions_added": txn_added,
+        "currency": "INR",
+    }
+
+
+@router.get("/family-consolidated")
+async def get_family_consolidated_portfolio(
+    portfolio_ids: Optional[str] = Query(
+        default=None,
+        description="Optional comma-separated local portfolio IDs to consolidate (e.g. '1,2,3').",
+    ),
+    db: AsyncSession = Depends(get_db_session),
+) -> Dict[str, Any]:
+    """Return a consolidated multi-portfolio / family household view from local SQLite."""
+    from app.services.family_portfolio_service import build_family_consolidated_view
+
+    parsed_ids: Optional[List[int]] = None
+    if portfolio_ids is not None and portfolio_ids.strip():
+        parsed_ids = []
+        seen: set[int] = set()
+        for raw_token in portfolio_ids.split(","):
+            token = raw_token.strip()
+            if not token:
+                continue
+            try:
+                pid = int(token)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail="portfolio_ids must be a comma-separated list of positive integers",
+                ) from exc
+            if pid <= 0:
+                raise HTTPException(
+                    status_code=422,
+                    detail="portfolio_ids must be a comma-separated list of positive integers",
+                )
+            if pid not in seen:
+                seen.add(pid)
+                parsed_ids.append(pid)
+        if not parsed_ids:
+            parsed_ids = None
+
+    try:
+        return await build_family_consolidated_view(db, portfolio_ids=parsed_ids)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.error("Family consolidated portfolio request failed")
+        raise HTTPException(status_code=500, detail="Internal server error")
 
 
 @router.get("/{ticker}", response_model=PortfolioPositionResponse)
@@ -2014,6 +2172,123 @@ async def normalize_portfolio_weights(
 class RebalancePayload(BaseModel):
     new_weights: Dict[str, float]
     dry_run: Optional[bool] = False
+    include_costs_and_tax: bool = True
+    brokerage_pct: float = Field(default=0.0, ge=0.0, le=5.0, allow_inf_nan=False)
+    inflow_only_inr: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False)
+
+
+_STCG_TAX_RATE = 0.20
+_LTCG_TAX_RATE = 0.125
+
+
+def _resolve_cost_schedule_date(target_date: date) -> Tuple[date, Optional[str]]:
+    """Return a date covered by bfinance.costs.bundled_schedule() and any fallback reason."""
+    import bfinance.costs as bf_costs
+
+    sched = bf_costs.bundled_schedule()
+    if sched.covers(target_date):
+        return target_date, None
+    if sched.ceiling is not None and target_date > sched.ceiling:
+        return sched.ceiling, "requested_date_after_schedule_ceiling"
+    if sched.floor is not None and target_date < sched.floor:
+        return sched.floor, "requested_date_before_schedule_floor"
+    fallback = sched.ceiling or sched.stt_circular.effective_from or sched.floor or target_date
+    return fallback, "requested_date_outside_schedule_window"
+
+
+def _quote_rebalance_leg_cost_inr(
+    is_buy: bool,
+    amount_inr: float,
+    trade_date: date,
+    brokerage_pct: float,
+) -> Tuple[float, date, Optional[str]]:
+    """Quote statutory Indian charges via bfinance.costs.quote_leg without silent zero fallback."""
+    if amount_inr <= 0.0:
+        return 0.0, trade_date, None
+    import bfinance.costs as bf_costs
+
+    sched = bf_costs.bundled_schedule()
+    shape = bf_costs.DELIVERY_BUY if is_buy else bf_costs.DELIVERY_SELL
+    sched_date, fallback_reason = _resolve_cost_schedule_date(trade_date)
+    try:
+        leg = bf_costs.quote_leg(
+            shape,
+            trade_date=sched_date,
+            amount=amount_inr,
+            brokerage_pct=brokerage_pct,
+            schedule=sched,
+        )
+    except bf_costs.CostScheduleCoverageError:
+        sched_date = sched.ceiling or sched.stt_circular.effective_from or sched.floor
+        fallback_reason = "cost_schedule_coverage_fallback"
+        leg = bf_costs.quote_leg(
+            shape,
+            trade_date=sched_date,
+            amount=amount_inr,
+            brokerage_pct=brokerage_pct,
+            schedule=sched,
+        )
+    return round(float(leg.total_rupees), 2), sched_date, fallback_reason
+
+
+def _estimate_sell_tax_inr(
+    sell_qty: float,
+    price_inr: float,
+    fx_rate_to_inr: float,
+    pos: PortfolioPosition,
+    open_lots: List[TaxLot],
+    as_of_date: date,
+) -> float:
+    """Estimate Indian capital-gains tax on a SELL leg using FIFO TaxLots or position avg cost.
+
+    Applies IT Act Sec 2(42A) strict >12 calendar-month anniversary for LTCG
+    classification, intra-order loss netting across consumed lots, and
+    Sec 70(2) STCL-against-LTCG set-off.
+    """
+    if sell_qty <= 0.0 or price_inr <= 0.0:
+        return 0.0
+
+    remaining = sell_qty
+    stcg_gain = 0.0
+    ltcg_gain = 0.0
+
+    for lot in open_lots:
+        if remaining <= 1e-9:
+            break
+        if not hasattr(lot, "remaining_quantity") or not hasattr(lot, "unit_cost"):
+            continue
+        lot_rem = float(lot.remaining_quantity or 0.0)
+        if lot_rem <= 1e-9:
+            continue
+        taken = min(lot_rem, remaining)
+        lot_currency = str(lot.currency or "INR").upper()
+        lot_cost_inr = float(lot.unit_cost) * (1.0 if lot_currency == "INR" else fx_rate_to_inr)
+        gain = (price_inr - lot_cost_inr) * taken
+        acq_dt = lot.acquired_date.date() if isinstance(lot.acquired_date, datetime) else lot.acquired_date
+        is_ltcg = acq_dt is not None and as_of_date > _calendar_anniversary(acq_dt)
+        if is_ltcg:
+            ltcg_gain += gain
+        else:
+            stcg_gain += gain
+        remaining -= taken
+
+    if remaining > 1e-9:
+        buy_price = float(getattr(pos, "buy_price", None) or 0.0)
+        if buy_price > 0.0:
+            buy_price_inr = buy_price * fx_rate_to_inr
+            gain = (price_inr - buy_price_inr) * remaining
+            added = getattr(pos, "added_on", None)
+            added_dt = added.date() if isinstance(added, datetime) else (added if isinstance(added, date) else None)
+            is_ltcg = added_dt is not None and as_of_date > _calendar_anniversary(added_dt)
+            if is_ltcg:
+                ltcg_gain += gain
+            else:
+                stcg_gain += gain
+
+    stcl_offset = min(max(0.0, ltcg_gain), max(0.0, -stcg_gain))
+    stcg_tax = max(0.0, stcg_gain) * _STCG_TAX_RATE
+    ltcg_tax = max(0.0, ltcg_gain - stcl_offset) * _LTCG_TAX_RATE
+    return round(max(0.0, stcg_tax + ltcg_tax), 2)
 
 
 @router.post("/rebalance")
@@ -2038,6 +2313,7 @@ async def rebalance_portfolio(
         currency_service = get_currency_service()
         converted_values: Dict[str, float] = {}
         converted_prices: Dict[str, float] = {}
+        fx_rates_to_inr: Dict[str, float] = {}
         source_currencies: Dict[str, str] = {}
         fx_pairs: Dict[str, Dict[str, Any]] = {}
         for position in positions:
@@ -2068,10 +2344,12 @@ async def rebalance_portfolio(
                     "source": "identity",
                     "is_fallback": False,
                 })
+                fx_rates_to_inr[position.ticker] = 1.0
             else:
                 pair = fx_pairs.setdefault(pair_key, {"rate": rate})
                 pair.update(conversion_provenance)
                 pair["rate"] = rate
+                fx_rates_to_inr[position.ticker] = float(rate)
             converted_value = float(position.quantity or 0.0) * converted_price
             converted_values[position.ticker] = converted_value
             converted_prices[position.ticker] = converted_price
@@ -2152,17 +2430,59 @@ async def rebalance_portfolio(
             "financing_required": normalization["financing_required"],
             "net_cash_weight": round(1.0 - normalization["gross_exposure"], 6),
         }
-        
+
+        inflow_only_mode = payload.inflow_only_inr is not None and payload.inflow_only_inr > 0.0
+        inflow_inr = float(payload.inflow_only_inr) if inflow_only_mode else 0.0
+        inflow_allocations: Dict[str, float] = {}
+        post_inflow_total_pv = total_pv + inflow_inr
+        if inflow_only_mode:
+            deficits: Dict[str, float] = {}
+            for pos in positions:
+                if pos.ticker in normalized_weights:
+                    ideal_mv = float(normalized_weights[pos.ticker]) * post_inflow_total_pv
+                    curr_mv = float(converted_values.get(pos.ticker, 0.0))
+                    deficits[pos.ticker] = max(0.0, ideal_mv - curr_mv)
+            total_deficit = sum(deficits.values())
+            if total_deficit > 0.0:
+                for tk, deficit in deficits.items():
+                    inflow_allocations[tk] = inflow_inr * (deficit / total_deficit)
+            else:
+                sum_w = sum(max(0.0, float(w)) for w in normalized_weights.values())
+                for tk, w in normalized_weights.items():
+                    inflow_allocations[tk] = inflow_inr * (max(0.0, float(w)) / sum_w) if sum_w > 0.0 else 0.0
+
+        # Pre-load open FIFO TaxLots for SELL-leg capital-gains tax estimation
+        lots_by_ticker: Dict[str, List[TaxLot]] = {}
+        today_date = date.today()
+        if payload.include_costs_and_tax and not inflow_only_mode:
+            lot_res = await db.execute(
+                select(TaxLot)
+                .where(
+                    TaxLot.ticker.in_(list(normalized_weights.keys())),
+                    TaxLot.remaining_quantity > 1e-9,
+                    TaxLot.status != "CLOSED",
+                )
+                .order_by(TaxLot.acquired_date.asc(), TaxLot.id.asc())
+            )
+            for lot in lot_res.scalars().all():
+                lots_by_ticker.setdefault(lot.ticker, []).append(lot)
+
+        cost_schedule_date: Optional[date] = None
+        cost_schedule_fallback_reason: Optional[str] = None
+        if payload.include_costs_and_tax:
+            cost_schedule_date, cost_schedule_fallback_reason = _resolve_cost_schedule_date(today_date)
+
         simulated_orders = []
         total_buy_inr = 0.0
         total_sell_inr = 0.0
         total_weight_delta = 0.0
+        total_statutory_charges_inr = 0.0
+        total_estimated_tax_inr = 0.0
         
         for pos in positions:
             if pos.ticker in normalized_weights:
                 curr_w = float(current_market_weights.get(pos.ticker, 0.0))
                 new_w = round(float(normalized_weights[pos.ticker]), 4)
-                w_delta = new_w - curr_w
                 native_price = float(pos.last_price or 0.0)
                 price_inr = float(converted_prices.get(pos.ticker, 0.0))
                 if native_price <= 0 or price_inr <= 0:
@@ -2170,18 +2490,64 @@ async def rebalance_portfolio(
                         status_code=400,
                         detail=f"Missing price for {pos.ticker}; rebalancing requires live position values"
                     )
-                target_mv = new_w * total_pv
-                # A zero target weight must fully exit the position (qty 0), not hold 1 share
-                target_qty = round(target_mv / price_inr, 4)
                 curr_qty = float(pos.quantity or 0.0)
-                shares_delta = round(target_qty - curr_qty, 4)
-                cash_delta = round(w_delta * total_pv, 2)
+                if inflow_only_mode:
+                    cash_delta = round(max(0.0, inflow_allocations.get(pos.ticker, 0.0)), 2)
+                    target_mv = float(converted_values.get(pos.ticker, 0.0)) + cash_delta
+                    target_qty = round(target_mv / price_inr, 4)
+                    shares_delta = round(max(0.0, target_qty - curr_qty), 4)
+                    post_w = round(target_mv / post_inflow_total_pv, 4)
+                    w_delta = post_w - curr_w
+                    action = "Buy" if cash_delta > 0.0 else "Hold"
+                    persisted_w = post_w
+                else:
+                    w_delta = new_w - curr_w
+                    target_mv = new_w * total_pv
+                    # A zero target weight must fully exit the position (qty 0), not hold 1 share
+                    target_qty = round(target_mv / price_inr, 4)
+                    shares_delta = round(target_qty - curr_qty, 4)
+                    cash_delta = round(w_delta * total_pv, 2)
+                    action = "Hold" if abs(w_delta) < 0.005 else "Buy" if w_delta > 0 else "Sell"
+                    persisted_w = new_w
                 
                 if cash_delta > 0:
                     total_buy_inr += cash_delta
                 else:
                     total_sell_inr += abs(cash_delta)
                 total_weight_delta += abs(w_delta)
+
+                statutory_charges_inr = 0.0
+                estimated_tax_inr = 0.0
+                if payload.include_costs_and_tax and abs(cash_delta) > 0.0:
+                    is_buy = cash_delta > 0.0
+                    statutory_charges_inr, used_sched_date, used_reason = _quote_rebalance_leg_cost_inr(
+                        is_buy=is_buy,
+                        amount_inr=abs(cash_delta),
+                        trade_date=today_date,
+                        brokerage_pct=float(payload.brokerage_pct),
+                    )
+                    cost_schedule_date = used_sched_date
+                    if used_reason:
+                        cost_schedule_fallback_reason = used_reason
+                    if not is_buy and shares_delta < 0.0:
+                        estimated_tax_inr = _estimate_sell_tax_inr(
+                            sell_qty=abs(shares_delta),
+                            price_inr=price_inr,
+                            fx_rate_to_inr=fx_rates_to_inr.get(pos.ticker, 1.0),
+                            pos=pos,
+                            open_lots=lots_by_ticker.get(pos.ticker, []),
+                            as_of_date=today_date,
+                        )
+
+                if cash_delta > 0.0:
+                    net_cash_impact_inr = round(-(abs(cash_delta) + statutory_charges_inr), 2)
+                elif cash_delta < 0.0:
+                    net_cash_impact_inr = round(abs(cash_delta) - statutory_charges_inr - estimated_tax_inr, 2)
+                else:
+                    net_cash_impact_inr = 0.0
+
+                total_statutory_charges_inr += statutory_charges_inr
+                total_estimated_tax_inr += estimated_tax_inr
                 
                 simulated_orders.append({
                     "ticker": pos.ticker,
@@ -2196,15 +2562,45 @@ async def rebalance_portfolio(
                     "value_currency": "INR",
                     "cash_delta": cash_delta,
                     "cash_delta_currency": "INR",
-                    "action": "Hold" if abs(w_delta) < 0.005 else "Buy" if w_delta > 0 else "Sell"
+                    "action": action,
+                    "statutory_charges_inr": statutory_charges_inr,
+                    "estimated_tax_inr": estimated_tax_inr,
+                    "net_cash_impact_inr": net_cash_impact_inr,
                 })
                 
                 if not payload.dry_run:
-                    pos.weight = new_w
+                    pos.weight = persisted_w
                     if pos.last_price and pos.last_price > 0:
                         pos.quantity = target_qty
                         pos.market_value = round(pos.quantity * pos.last_price, 2)
                     pos.updated_on = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        total_statutory_charges_inr = round(total_statutory_charges_inr, 2)
+        total_estimated_tax_inr = round(total_estimated_tax_inr, 2)
+        total_friction_inr = round(total_statutory_charges_inr + total_estimated_tax_inr, 2)
+        total_traded_inr = total_buy_inr + total_sell_inr
+        total_friction_bps = (
+            round((total_friction_inr / total_traded_inr) * 10_000.0, 2)
+            if (payload.include_costs_and_tax and total_traded_inr > 0.0)
+            else 0.0
+        )
+        cost_and_tax_summary = {
+            "included": bool(payload.include_costs_and_tax),
+            "inflow_only_mode": inflow_only_mode,
+            "inflow_only_inr": round(inflow_inr, 2) if inflow_only_mode else None,
+            "cost_schedule_date": cost_schedule_date.isoformat() if cost_schedule_date else None,
+            "cost_schedule_fallback_reason": cost_schedule_fallback_reason,
+            "brokerage_pct": float(payload.brokerage_pct),
+            "total_statutory_charges_inr": total_statutory_charges_inr,
+            "total_estimated_tax_inr": total_estimated_tax_inr,
+            "total_friction_inr": total_friction_inr,
+            "total_friction_bps": total_friction_bps,
+            "basis": (
+                "net_of_statutory_cost_and_fifo_tax"
+                if payload.include_costs_and_tax
+                else "gross_of_all_transaction_costs_and_tax"
+            ),
+        }
         
         if not payload.dry_run:
             await db.commit()
@@ -2214,7 +2610,7 @@ async def rebalance_portfolio(
                 "success": True,
                 "dry_run": False,
                 "message": f"Successfully rebalanced {len(simulated_orders)} live positions in database",
-                "total_portfolio_value": round(total_pv, 2),
+                "total_portfolio_value": round(post_inflow_total_pv if inflow_only_mode else total_pv, 2),
                 "total_portfolio_value_currency": "INR",
                 "currency": "INR",
                 "base_currency": "INR",
@@ -2222,6 +2618,7 @@ async def rebalance_portfolio(
                 "total_turnover_pct": round(total_weight_delta / 2.0, 4),
                 "weights": {p.ticker: p.weight for p in positions},
                 "weight_normalization": weight_normalization,
+                "cost_and_tax_summary": cost_and_tax_summary,
                 "orders": simulated_orders
             }
         else:
@@ -2229,7 +2626,7 @@ async def rebalance_portfolio(
                 "success": True,
                 "dry_run": True,
                 "message": "Simulation completed successfully (0 database records altered)",
-                "total_portfolio_value": round(total_pv, 2),
+                "total_portfolio_value": round(post_inflow_total_pv if inflow_only_mode else total_pv, 2),
                 "total_portfolio_value_currency": "INR",
                 "currency": "INR",
                 "base_currency": "INR",
@@ -2238,6 +2635,7 @@ async def rebalance_portfolio(
                 "total_buy_inr": round(total_buy_inr, 2),
                 "total_sell_inr": round(total_sell_inr, 2),
                 "weight_normalization": weight_normalization,
+                "cost_and_tax_summary": cost_and_tax_summary,
                 "orders": simulated_orders,
                 "simulated_weights": normalized_weights
             }
@@ -2253,7 +2651,6 @@ async def rebalance_portfolio(
         logger.error("Portfolio rebalance failed")
         detail = "Portfolio committed, but the response could not be prepared" if committed else "Internal server error"
         raise HTTPException(status_code=500, detail=detail) from exc
-
 
 def _generate_ticker_suggestions(invalid_ticker: str) -> List[str]:
     """

@@ -1,5 +1,6 @@
 //! Pure-math, zero-I/O, rayon-parallel compute kernels for FinEngine.
 
+pub mod backtest;
 pub mod coint_factors;
 pub mod options;
 pub mod performance;
@@ -22,7 +23,7 @@ const TAIL_DEPENDENCE_T_FIT_FAILED: &str = "marginal_t_fit_failed";
 
 /// Lanczos approximation to ln(Gamma(z)) for z > 0 (g = 7, n = 9).
 #[inline]
-fn ln_gamma(z: f64) -> f64 {
+pub(crate) fn ln_gamma(z: f64) -> f64 {
     const COEFFS: [f64; 9] = [
         0.99999999999980993227684700473478,
         676.520368121885098567009190444019,
@@ -1045,11 +1046,20 @@ fn finengine_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(risk::drawdown_metrics, m)?)?;
     m.add_function(wrap_pyfunction!(risk::concentration_hhi_gini, m)?)?;
     m.add_function(wrap_pyfunction!(risk::stress_test_portfolio, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::batch_block_bootstrap_risk, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::fit_student_t_df_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::kendall_tau_corr_matrix, m)?)?;
+    m.add_function(wrap_pyfunction!(risk::fit_gpd_mle, m)?)?;
     // Indian FIFO Tax-Lot & Section 112A kernel
     m.add_function(wrap_pyfunction!(tax::fifo_indian_tax_lots, m)?)?;
     // Cointegration & rolling factor kernels
     m.add_function(wrap_pyfunction!(coint_factors::ols_cointegration_spread, m)?)?;
     m.add_function(wrap_pyfunction!(coint_factors::rolling_factor_regression, m)?)?;
+    m.add_function(wrap_pyfunction!(coint_factors::batch_ou_adf_screen, m)?)?;
+    m.add_function(wrap_pyfunction!(coint_factors::batch_ou_adf_screen_bytes, m)?)?;
+    // Walk-forward backtest PnL simulation kernels
+    m.add_function(wrap_pyfunction!(backtest::backtest_walkforward_pnl, m)?)?;
+    m.add_function(wrap_pyfunction!(backtest::backtest_walkforward_pnl_bytes, m)?)?;
     // Portfolio optimization & correlated Monte Carlo stress kernels
     m.add_function(wrap_pyfunction!(portfolio_opt::hrp_weights, m)?)?;
     m.add_function(wrap_pyfunction!(portfolio_opt::min_cvar_weights, m)?)?;

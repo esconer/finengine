@@ -1301,9 +1301,27 @@ def _percentile_interval(
     return [float(low), float(high)]
 
 
+def _project_nearest_psd(matrix: np.ndarray) -> np.ndarray:
+    """Project a finite square matrix to the nearest symmetric PSD matrix.
+
+    Pairwise-complete covariance/correlation matrices on staggered return
+    histories can have negative eigenvalues such that ``w^T C w < 0``.
+    Symmetrizing and flooring negative eigenvalues at ``0.0`` computes the
+    Frobenius-nearest PSD matrix; already-symmetric PSD matrices are returned
+    unchanged.
+    """
+    sym = 0.5 * (matrix + matrix.T)
+    eigvals, eigvecs = np.linalg.eigh(sym)
+    if float(np.min(eigvals)) >= 0.0:
+        return matrix if np.array_equal(matrix, sym) else sym
+    clipped = np.maximum(eigvals, 0.0)
+    projected = (eigvecs * clipped) @ eigvecs.T
+    return 0.5 * (projected + projected.T)
+
+
 def _finite_observation_block(
     observations: Any, row_filter: Optional[Any] = None
-) -> Tuple[np.ndarray, int]:
+) -> Tuple[np.ndarray, int, Optional[str]]:
     """``(n, k)`` float block with unusable rows dropped, plus the drop count.
 
     The default filter is COMPLETE CASE: a row survives only if every column is
@@ -1321,7 +1339,7 @@ def _finite_observation_block(
     if raw.ndim == 1:
         raw = raw.reshape(-1, 1)
     elif raw.ndim != 2:
-        return np.zeros((0, 0), dtype=float), 0
+        return np.zeros((0, 0), dtype=float), 0, None
     if row_filter is None:
         keep = np.isfinite(raw).all(axis=1)
     else:
@@ -1510,6 +1528,7 @@ def measure_estimate_uncertainty(
     row_filter_basis: Optional[str] = None,
     estimator_withheld: Optional[str] = None,
     notes: Optional[Mapping[str, Any]] = None,
+    precomputed_bootstrap: Optional[Mapping[str, Mapping[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Precision disclosure for one block of published estimates.
 
@@ -1638,24 +1657,36 @@ def measure_estimate_uncertainty(
         # never runs at all.
         blocked_reason = estimator_withheld
     elif count >= UNCERTAINTY_MIN_OBSERVATIONS:
-        try:
-            indices = moving_block_indices(count, block_length, resamples, seed)
-            # (draws, n, k) -> (n, draws, k): time axis first, one draw per column.
-            sample = values[indices]
-            draws = {
-                field: np.asarray(value, dtype=float).ravel()
-                for field, value in evaluate(np.swapaxes(sample, 0, 1)).items()
-            }
+        if precomputed_bootstrap is not None:
+            try:
+                _py_pt = evaluate(values[:, None, :])
+            except Exception:
+                _py_pt = {}
             own_point = {
-                field: _scalar_or_none(value)
-                for field, value in evaluate(values[:, None, :]).items()
+                field: _scalar_or_none(_py_pt[field])
+                if field in _py_pt
+                else _scalar_or_none(entry.get("point"))
+                for field, entry in precomputed_bootstrap.items()
             }
-        except Exception as exc:  # noqa: BLE001 - degrade, never guess
-            blocked_reason = (
-                "the resampling estimator could not be evaluated on this sample "
-                f"({type(exc).__name__}: {exc})"
-            )
-            draws, own_point = {}, {}
+        else:
+            try:
+                indices = moving_block_indices(count, block_length, resamples, seed)
+                # (draws, n, k) -> (n, draws, k): time axis first, one draw per column.
+                sample = values[indices]
+                draws = {
+                    field: np.asarray(value, dtype=float).ravel()
+                    for field, value in evaluate(np.swapaxes(sample, 0, 1)).items()
+                }
+                own_point = {
+                    field: _scalar_or_none(value)
+                    for field, value in evaluate(values[:, None, :]).items()
+                }
+            except Exception as exc:  # noqa: BLE001 - degrade, never guess
+                blocked_reason = (
+                    "the resampling estimator could not be evaluated on this sample "
+                    f"({type(exc).__name__}: {exc})"
+                )
+                draws, own_point = {}, {}
     elif count == 0:
         blocked_reason = filter_failure or (
             "no finite observation was measured for this block"
@@ -1746,13 +1777,28 @@ def measure_estimate_uncertainty(
             )
             continue
         source = source_field[field]
+        pre_summary = (
+            precomputed_bootstrap.get(source)
+            if precomputed_bootstrap is not None
+            else None
+        )
         distribution = draws.get(source)
         reproduced = own_point.get(source)
-        if distribution is None or reproduced is None or not np.isfinite(reproduced):
-            if draws and source not in draws:
+        missing_source = (
+            pre_summary is None
+            if precomputed_bootstrap is not None
+            else distribution is None
+        )
+        if missing_source or reproduced is None or not np.isfinite(reproduced):
+            available_keys = (
+                precomputed_bootstrap
+                if precomputed_bootstrap is not None
+                else draws
+            )
+            if available_keys and source not in available_keys:
                 missing_reason = (
                     f"no resampling estimator is registered for {field} (looked "
-                    f"for '{source}' among {sorted(draws)}), so no interval can "
+                    f"for '{source}' among {sorted(available_keys)}), so no interval can "
                     "belong to it"
                 )
             else:
@@ -1782,13 +1828,28 @@ def measure_estimate_uncertainty(
                 effective_n=effective_n,
             )
             continue
-        interval = _percentile_interval(distribution, level)
+        if pre_summary is not None:
+            ci_low = pre_summary.get("ci_low")
+            ci_high = pre_summary.get("ci_high")
+            finite_cnt = int(pre_summary.get("finite_count", 0))
+            if ci_low is None or ci_high is None or finite_cnt < 30:
+                interval = None
+                finite_count_for_msg = finite_cnt
+            else:
+                interval = [float(ci_low), float(ci_high)]
+                finite_count_for_msg = finite_cnt
+            se_val = pre_summary.get("se")
+            standard_error = float(se_val) if se_val is not None else None
+        else:
+            interval = _percentile_interval(distribution, level)
+            finite_count_for_msg = int(np.isfinite(distribution).sum())
+            finite = distribution[np.isfinite(distribution)]
+            standard_error = float(finite.std(ddof=1)) if finite.size > 1 else None
         if interval is None:
-            finite = int(np.isfinite(distribution).sum())
             estimates[field] = _uncertainty_entry(
                 field, point=point, status="not_computed",
                 reason=(
-                    f"only {finite} of {int(resamples)} resamples produced a "
+                    f"only {finite_count_for_msg} of {int(resamples)} resamples produced a "
                     "finite value, too few for a percentile interval"
                 ),
                 observations=count, effective_n=effective_n,
@@ -1799,8 +1860,6 @@ def measure_estimate_uncertainty(
                 ),
             )
             continue
-        finite = distribution[np.isfinite(distribution)]
-        standard_error = float(finite.std(ddof=1)) if finite.size > 1 else None
         estimates[field] = _uncertainty_entry(
             field, point=point, status="computed", reason=None,
             observations=count, effective_n=effective_n,
@@ -3720,6 +3779,16 @@ class AnalyticsEngine:
         self.risk_free_rate = settings.risk_free_rate  # Settings default: 2% annual
         
     async def calculate_portfolio_metrics(
+        self,
+        price_data: pd.DataFrame,
+        weights: Optional[Dict[str, float]] = None,
+    ) -> Dict[str, Any]:
+        """Calculate comprehensive portfolio metrics off the event loop."""
+        return await asyncio.to_thread(
+            self._calculate_portfolio_metrics_sync, price_data, weights
+        )
+
+    def _calculate_portfolio_metrics_sync(
         self, 
         price_data: pd.DataFrame, 
         weights: Optional[Dict[str, float]] = None
@@ -3827,22 +3896,33 @@ class AnalyticsEngine:
         """
         try:
             if len(returns) < 30:  # Need sufficient data
-                return self._empty_forecast(model=model.upper())
+                return self._empty_forecast(horizon=horizon, model=model.upper())
             
             if model.upper() == "GARCH":
                 return await self._garch_forecast(returns, horizon)
             elif model.upper() == "EGARCH":
                 return await self._egarch_forecast(returns, horizon)
             elif model.upper() == "EWMA":
-                return self._ewma_forecast(returns, horizon)
+                return await asyncio.to_thread(self._ewma_forecast, returns, horizon)
             else:
                 return await self._garch_forecast(returns, horizon)
                 
         except Exception as e:
             logger.error(f"Error in volatility forecast: {e}")
-            return self._empty_forecast(model=model.upper())
+            return self._empty_forecast(horizon=horizon, model=model.upper())
     
     async def factor_exposure_analysis(
+        self,
+        price_data: pd.DataFrame,
+        benchmark_data: Optional[pd.Series] = None,
+        weights: Optional[Dict[str, float]] = None,
+    ) -> Dict[str, Any]:
+        """Perform factor exposure analysis off the event loop."""
+        return await asyncio.to_thread(
+            self._factor_exposure_analysis_sync, price_data, benchmark_data, weights
+        )
+
+    def _factor_exposure_analysis_sync(
         self, 
         price_data: pd.DataFrame, 
         benchmark_data: Optional[pd.Series] = None,
@@ -3911,6 +3991,13 @@ class AnalyticsEngine:
             return self._empty_factor_exposure()
     
     async def concentration_analysis(
+        self,
+        weights: Dict[str, float],
+    ) -> Dict[str, Any]:
+        """Analyze portfolio concentration off the event loop."""
+        return await asyncio.to_thread(self._concentration_analysis_sync, weights)
+
+    def _concentration_analysis_sync(
         self, 
         weights: Dict[str, float]
     ) -> Dict[str, Any]:
@@ -3995,6 +4082,16 @@ class AnalyticsEngine:
             return self._empty_concentration()
     
     async def liquidity_analysis(
+        self,
+        price_data: Dict[str, pd.DataFrame],
+        market_caps: Optional[Dict[str, float]] = None,
+    ) -> Dict[str, Any]:
+        """Analyze portfolio liquidity off the event loop."""
+        return await asyncio.to_thread(
+            self._liquidity_analysis_sync, price_data, market_caps
+        )
+
+    def _liquidity_analysis_sync(
         self, 
         price_data: Dict[str, pd.DataFrame],
         market_caps: Optional[Dict[str, float]] = None
@@ -4238,6 +4335,18 @@ class AnalyticsEngine:
             return self._empty_liquidity()
     
     async def stress_test(
+        self,
+        price_data: pd.DataFrame,
+        weights: Dict[str, float],
+        scenario: str,
+        sectors: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Run multi-factor sector-elastic stress test off the event loop."""
+        return await asyncio.to_thread(
+            self._stress_test_sync, price_data, weights, scenario, sectors
+        )
+
+    def _stress_test_sync(
         self, 
         price_data: pd.DataFrame, 
         weights: Dict[str, float], 
@@ -4816,19 +4925,81 @@ class AnalyticsEngine:
         covariance = sample.cov().to_numpy(dtype=float)
         if not np.isfinite(covariance).all():
             return None, "sample covariance is not finite for these legs"
+        covariance = _project_nearest_psd(covariance)
         variance = float(vector @ covariance @ vector)
         if not np.isfinite(variance) or variance < 0.0:
             return None, "sample-covariance quadratic form is not a finite variance"
         return float(np.sqrt(variance) * np.sqrt(252.0)), None
 
+    @staticmethod
+    def _prepare_volatility_sizing_returns(
+        price_data: pd.DataFrame,
+    ) -> Optional[Tuple[pd.DataFrame, pd.DataFrame]]:
+        cleaned_prices = price_data.replace([np.inf, -np.inf], np.nan).sort_index()
+        returns = cleaned_prices.pct_change(fill_method=None)
+        if returns.empty or len(returns) < 2:
+            return None
+        return cleaned_prices, returns.iloc[1:]
+
     async def volatility_sizing(
-        self, 
-        price_data: pd.DataFrame, 
-        weights: Dict[str, float], 
-        model: str = "EWMA", 
+        self,
+        price_data: pd.DataFrame,
+        weights: Dict[str, float],
+        model: str = "EWMA",
         target_volatility: float = 0.15,
         portfolio_value: Optional[float] = None,
-        price_currency: Optional[str] = None
+        price_currency: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Calculate volatility-adjusted position sizing off the event loop."""
+        try:
+            if price_data.empty or not weights:
+                return self._empty_volatility_sizing()
+            prepared = await asyncio.to_thread(
+                self._prepare_volatility_sizing_returns, price_data
+            )
+            if prepared is None:
+                return self._empty_volatility_sizing()
+            cleaned_prices, returns = prepared
+            model_type = (model or "EWMA").upper()
+            precomputed_forecasts: Optional[Dict[str, Optional[Dict[str, Any]]]] = None
+            if model_type in ("GARCH", "EGARCH"):
+                precomputed_forecasts = {}
+                for ticker in returns.columns:
+                    series = returns[ticker].replace([np.inf, -np.inf], np.nan).dropna()
+                    try:
+                        if model_type == "GARCH":
+                            precomputed_forecasts[ticker] = await self._garch_forecast(series, 1)
+                        else:
+                            precomputed_forecasts[ticker] = await self._egarch_forecast(series, 1)
+                    except Exception:
+                        precomputed_forecasts[ticker] = None
+            return await asyncio.to_thread(
+                self._volatility_sizing_sync,
+                cleaned_prices,
+                returns,
+                weights,
+                model,
+                model_type,
+                target_volatility,
+                portfolio_value,
+                price_currency,
+                precomputed_forecasts,
+            )
+        except Exception as e:
+            logger.error(f"Error in volatility sizing: {e}")
+            return self._empty_volatility_sizing()
+
+    def _volatility_sizing_sync(
+        self,
+        cleaned_prices: pd.DataFrame,
+        returns: pd.DataFrame,
+        weights: Dict[str, float],
+        model: str,
+        model_type: str,
+        target_volatility: float = 0.15,
+        portfolio_value: Optional[float] = None,
+        price_currency: Optional[str] = None,
+        precomputed_forecasts: Optional[Dict[str, Optional[Dict[str, Any]]]] = None,
     ) -> Dict[str, Any]:
         """
         Calculate volatility-adjusted position sizing
@@ -4879,18 +5050,6 @@ class AnalyticsEngine:
             Dictionary with sizing recommendations
         """
         try:
-            if price_data.empty or not weights:
-                return self._empty_volatility_sizing()
-            
-            # Missing observations remain missing.  The inverse-volatility
-            # calculation uses each asset's active history and pairwise
-            # correlation rather than manufacturing pre-listing zeroes.
-            cleaned_prices = price_data.replace([np.inf, -np.inf], np.nan).sort_index()
-            returns = cleaned_prices.pct_change(fill_method=None)
-            if returns.empty or len(returns) < 2:
-                return self._empty_volatility_sizing()
-            returns = returns.iloc[1:]
-            
             # Calculate volatilities using the selected model (EWMA, GARCH, EGARCH).
             # Keep the source of each estimate visible: a model that cannot fit a
             # short sample may use a measured sample-volatility fallback, but
@@ -4898,7 +5057,6 @@ class AnalyticsEngine:
             annualized_vols = {}
             daily_vols = {}
             volatility_sources = {}
-            model_type = (model or "EWMA").upper()
 
             for ticker in returns.columns:
                 series = returns[ticker].replace([np.inf, -np.inf], np.nan).dropna()
@@ -4929,10 +5087,8 @@ class AnalyticsEngine:
                 vol_ann = None
                 source = model_type
                 try:
-                    if model_type == "GARCH":
-                        res = await self._garch_forecast(series, 1)
-                    elif model_type == "EGARCH":
-                        res = await self._egarch_forecast(series, 1)
+                    if precomputed_forecasts is not None:
+                        res = precomputed_forecasts.get(ticker) or {}
                     else:
                         res = self._ewma_forecast(series, 1)
                     # Use the un-floored model estimate for inverse-volatility
@@ -5061,7 +5217,9 @@ class AnalyticsEngine:
             if current_tickers and not current_unmeasurable:
                 current_corr_values = current_corr.to_numpy(dtype=float).copy()
                 np.fill_diagonal(current_corr_values, 1.0)
-                current_cov = current_corr_values * np.outer(current_vol_values, current_vol_values)
+                current_cov = _project_nearest_psd(
+                    current_corr_values * np.outer(current_vol_values, current_vol_values)
+                )
                 current_vec = np.asarray(current_weight_values, dtype=float)
                 w_norm = float(current_vec.sum())
                 if np.isfinite(w_norm) and w_norm > 0.0:
@@ -5157,7 +5315,9 @@ class AnalyticsEngine:
                     )
                 rec_corr_values = rec_corr.to_numpy(dtype=float).copy()
                 np.fill_diagonal(rec_corr_values, 1.0)
-                rec_cov = rec_corr_values * np.outer(rec_vol_vec, rec_vol_vec)
+                rec_cov = _project_nearest_psd(
+                    rec_corr_values * np.outer(rec_vol_vec, rec_vol_vec)
+                )
                 rec_variance = float(rec_vec @ rec_cov @ rec_vec)
                 rec_vol_ann = (
                     float(np.sqrt(max(0.0, rec_variance)) * np.sqrt(252))
@@ -5342,10 +5502,40 @@ class AnalyticsEngine:
             return self._empty_volatility_sizing()
     
     async def risk_scoring(
-        self, 
-        price_data: pd.DataFrame, 
+        self,
+        price_data: pd.DataFrame,
         weights: Dict[str, float],
-        benchmark_data: Optional[pd.Series] = None
+        benchmark_data: Optional[pd.Series] = None,
+    ) -> Dict[str, Any]:
+        """Calculate comprehensive risk score off the event loop."""
+        try:
+            if price_data.empty or not weights or len(price_data) < 2:
+                return self._empty_risk_score()
+            concentration_result = await self.concentration_analysis(weights)
+            factor_result: Optional[Dict[str, Any]] = None
+            if benchmark_data is not None and not benchmark_data.empty:
+                factor_result = await self.factor_exposure_analysis(
+                    price_data, benchmark_data=benchmark_data, weights=weights
+                )
+            return await asyncio.to_thread(
+                self._risk_scoring_sync,
+                price_data,
+                weights,
+                benchmark_data,
+                concentration_result,
+                factor_result,
+            )
+        except Exception as e:
+            logger.error(f"Error in risk scoring: {e}")
+            return self._empty_risk_score()
+
+    def _risk_scoring_sync(
+        self,
+        price_data: pd.DataFrame,
+        weights: Dict[str, float],
+        benchmark_data: Optional[pd.Series],
+        concentration_result: Dict[str, Any],
+        factor_result: Optional[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """
         Calculate comprehensive risk score
@@ -5388,7 +5578,7 @@ class AnalyticsEngine:
             input_reasons: dict[str, str] = {}
             
             # Concentration risk (20% weight in overall score)
-            concentration_result = await self.concentration_analysis(weights)
+            # concentration_result awaited on event loop before thread offload
             # `herfindahl_index` is the whole input of this leg, and the analysis
             # publishes it with an `error` when it measured nothing -- a 0.0
             # Herfindahl is impossible for a non-empty book (sum(w^2) >=
@@ -5554,11 +5744,7 @@ class AnalyticsEngine:
             # Factor risk (25% weight) — only with a real benchmark. Calling
             # factor_exposure_analysis without one yields R²=0 always, which
             # would pin this leg at max risk, so exclude + renormalize instead.
-            factor_result: Optional[Dict[str, Any]] = None
-            if benchmark_data is not None and not benchmark_data.empty:
-                factor_result = await self.factor_exposure_analysis(
-                    price_data, benchmark_data=benchmark_data, weights=weights
-                )
+            if factor_result is not None:
                 r_squared = factor_result.get('r_squared')
                 if (
                     r_squared is None
@@ -6368,6 +6554,7 @@ class AnalyticsEngine:
         published: Mapping[str, Any],
         *,
         scope: str,
+        precomputed_bootstrap: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Precision disclosure for one realized-risk block (SI-5).
 
@@ -6411,6 +6598,20 @@ class AnalyticsEngine:
             # have had one at all.  `values` rather than `returns` so the reason
             # is judged on exactly the observations the resampler sees.
             not_computed.update(self._zero_dispersion_reason(declared, values))
+        if (
+            precomputed_bootstrap is None
+            and int(values.size) >= UNCERTAINTY_MIN_OBSERVATIONS
+        ):
+            try:
+                precomputed_bootstrap = rust_accel.batch_block_bootstrap_risk(
+                    [values],
+                    block_size=moving_block_size(int(values.size)),
+                    n_resamples=UNCERTAINTY_BOOTSTRAP_RESAMPLES,
+                    risk_free_rate=self.risk_free_rate,
+                    seed=UNCERTAINTY_BOOTSTRAP_SEED,
+                )[0]
+            except Exception:  # noqa: BLE001 - fall back to pure-NumPy path
+                precomputed_bootstrap = None
         return measure_estimate_uncertainty(
             values,
             engine_risk_statistics(self.risk_free_rate),
@@ -6418,6 +6619,7 @@ class AnalyticsEngine:
             scope=scope,
             point_tolerance=1e-9,
             not_computed=not_computed,
+            precomputed_bootstrap=precomputed_bootstrap,
             notes={
                 "estimator": (
                     "engine_risk_statistics: vectorised restatements of the "
@@ -6452,7 +6654,10 @@ class AnalyticsEngine:
             if returns.empty:
                 return {}
             
-            position_metrics = {}
+            position_rows = []
+            batch_tickers: list[str] = []
+            batch_series: list[np.ndarray] = []
+
             for ticker in returns.columns:
                 # Use raw active price series if available to avoid artificial zero-dilution on newly listed assets
                 if raw_prices is not None and ticker in raw_prices.columns:
@@ -6473,24 +6678,46 @@ class AnalyticsEngine:
                     metrics = self._calculate_basic_metrics(ticker_returns)
                     metrics.update(self._calculate_risk_metrics(ticker_returns))
                     metrics.update(self._calculate_drawdown_metrics(ticker_returns))
-                    # SI-5: one precision block per leg, over that leg's OWN
-                    # return observations - never the portfolio's count, which
-                    # is the number a consumer cannot use to judge this leg.
-                    metrics["estimate_uncertainty"] = self._estimate_uncertainty_block(
-                        ticker_returns,
-                        metrics,
-                        scope=(
-                            f"realized_risk position {ticker}: this leg's own "
-                            "published return observations, not the portfolio's"
-                        ),
+                    position_rows.append((ticker, ticker_returns, data_points, is_limited, metrics))
+                    if data_points >= UNCERTAINTY_MIN_OBSERVATIONS:
+                        batch_tickers.append(ticker)
+                        batch_series.append(ticker_returns.to_numpy(dtype=float))
+
+            precomputed_by_ticker: Dict[str, Mapping[str, Mapping[str, Any]]] = {}
+            if batch_series:
+                try:
+                    batch_out = rust_accel.batch_block_bootstrap_risk(
+                        batch_series,
+                        block_size=0,
+                        n_resamples=UNCERTAINTY_BOOTSTRAP_RESAMPLES,
+                        risk_free_rate=self.risk_free_rate,
+                        seed=UNCERTAINTY_BOOTSTRAP_SEED,
                     )
-                    position_metrics[ticker] = {
-                        **metrics,
-                        "weight": weights.get(ticker, 0),
-                        "data_points": data_points,
-                        "is_limited_history": is_limited,
-                        "history_warning": f"Only {data_points} trading days in the analyzed window" if is_limited else None
-                    }
+                    precomputed_by_ticker = dict(zip(batch_tickers, batch_out))
+                except Exception:  # noqa: BLE001 - fall back to per-ticker path
+                    precomputed_by_ticker = {}
+
+            position_metrics = {}
+            for ticker, ticker_returns, data_points, is_limited, metrics in position_rows:
+                # SI-5: one precision block per leg, over that leg's OWN
+                # return observations - never the portfolio's count, which
+                # is the number a consumer cannot use to judge this leg.
+                metrics["estimate_uncertainty"] = self._estimate_uncertainty_block(
+                    ticker_returns,
+                    metrics,
+                    scope=(
+                        f"realized_risk position {ticker}: this leg's own "
+                        "published return observations, not the portfolio's"
+                    ),
+                    precomputed_bootstrap=precomputed_by_ticker.get(ticker),
+                )
+                position_metrics[ticker] = {
+                    **metrics,
+                    "weight": weights.get(ticker, 0),
+                    "data_points": data_points,
+                    "is_limited_history": is_limited,
+                    "history_warning": f"Only {data_points} trading days in the analyzed window" if is_limited else None
+                }
             
             return position_metrics
         except Exception:
@@ -7828,6 +8055,125 @@ def volatility_forecast_statistics(
         return out
 
     return volatility_forecast
+
+
+_HAC_SHARPE_Z_95 = 1.959963984540054  # scipy.stats.norm.ppf(0.975)
+_HAC_SHARPE_METHOD = "ledoit_wolf_2008_hac"
+_HAC_SHARPE_MIN_OBS = 10
+
+
+def compute_hac_sharpe_se(
+    returns: Any,
+    risk_free_rate: float = 0.065,
+    max_lags: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Lo (2002) / Ledoit-Wolf (2008) analytical HAC standard error for annualized Sharpe ratio.
+
+    Applies the delta method to the bivariate moment vector
+    ``y_t = [r_t - mu, (r_t - mu)^2 - sigma^2]`` with a Bartlett-kernel
+    Newey-West long-run covariance estimator (Ledoit & Wolf 2008,
+    *Journal of Empirical Finance*).
+
+    Parameters
+    ----------
+    returns : array-like or pd.Series
+        Daily return observations.
+    risk_free_rate : float, default 0.065
+        Annualized risk-free rate (converted to daily via ``risk_free_rate / 252``).
+    max_lags : Optional[int], default None
+        Truncation lag ``L`` for the Bartlett kernel. When ``None``, selects
+        the Newey-West (1994) plug-in bandwidth ``floor(4 * (T / 100)^(2/9))``.
+
+    Returns
+    -------
+    Dict[str, Any]
+        ``{"sharpe_ratio", "hac_se", "ci_95_low", "ci_95_high", "lags", "method"}``.
+        Returns ``None`` metric fields cleanly on short (``< 10``), constant,
+        or non-finite inputs.
+    """
+    empty: Dict[str, Any] = {
+        "sharpe_ratio": None,
+        "hac_se": None,
+        "ci_95_low": None,
+        "ci_95_high": None,
+        "lags": None,
+        "method": _HAC_SHARPE_METHOD,
+    }
+
+    if max_lags is not None:
+        if int(max_lags) < 0:
+            raise ValueError(f"max_lags must be non-negative, got {max_lags}")
+
+    try:
+        rf = float(risk_free_rate)
+    except (TypeError, ValueError):
+        return empty
+    if not np.isfinite(rf):
+        return empty
+
+    if isinstance(returns, pd.Series):
+        arr = returns.to_numpy(dtype=np.float64)
+    else:
+        arr = np.asarray(returns, dtype=np.float64).ravel()
+
+    clean = arr[np.isfinite(arr)]
+    n = int(clean.size)
+    if n < _HAC_SHARPE_MIN_OBS or float(np.ptp(clean)) <= 0.0:
+        return empty
+
+    periods = 252.0
+    sqrt_periods = float(np.sqrt(periods))
+    daily_rf = rf / periods
+
+    mean_r = float(np.mean(clean))
+    dev = clean - mean_r
+    var_mle = float(np.mean(dev * dev))
+    var_sample = float(np.sum(dev * dev) / (n - 1))
+    if not np.isfinite(var_sample) or var_sample <= 0.0 or not np.isfinite(var_mle) or var_mle <= 0.0:
+        return empty
+
+    std_sample = float(np.sqrt(var_sample))
+    sr_daily = (mean_r - daily_rf) / std_sample
+    sr_ann = sr_daily * sqrt_periods
+    if not np.isfinite(sr_ann):
+        return empty
+
+    if max_lags is None:
+        lags = min(n - 1, max(1, int(np.floor(4.0 * ((n / 100.0) ** (2.0 / 9.0))))))
+    else:
+        lags = min(n - 1, int(max_lags))
+
+    # Bivariate centered moment series Y of shape (n, 2)
+    y = np.column_stack((dev, dev * dev - var_mle))
+
+    # Bartlett-kernel Newey-West long-run covariance Psi = Gamma_0 + sum_{k=1}^L w_k (Gamma_k + Gamma_k^T)
+    psi = (y.T @ y) / float(n)
+    for k in range(1, lags + 1):
+        weight = 1.0 - float(k) / float(lags + 1)
+        gamma_k = (y[k:].T @ y[:-k]) / float(n)
+        psi = psi + weight * (gamma_k + gamma_k.T)
+
+    # Delta-method gradient of g(mu, sigma^2) = (mu - r_f,d) / sqrt(sigma^2)
+    grad = np.array([1.0 / std_sample, -0.5 * sr_daily / var_sample], dtype=np.float64)
+    var_sr_daily = float(grad @ psi @ grad) / float(n)
+    if not np.isfinite(var_sr_daily):
+        return empty
+
+    hac_se = float(np.sqrt(max(var_sr_daily, 0.0)) * sqrt_periods)
+    ci_95_low = float(sr_ann - _HAC_SHARPE_Z_95 * hac_se)
+    ci_95_high = float(sr_ann + _HAC_SHARPE_Z_95 * hac_se)
+
+    return {
+        "sharpe_ratio": float(sr_ann),
+        "hac_se": hac_se,
+        "ci_95_low": ci_95_low,
+        "ci_95_high": ci_95_high,
+        "lags": int(lags),
+        "method": _HAC_SHARPE_METHOD,
+    }
+
+
+AnalyticsEngine.compute_hac_sharpe_se = staticmethod(compute_hac_sharpe_se)
 
 
 # Global analytics engine instance

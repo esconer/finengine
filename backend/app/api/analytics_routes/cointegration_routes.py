@@ -20,6 +20,17 @@ from app.api.analytics import (
 router = APIRouter()
 
 
+class _PairsDisclosure(CointScannerResponse):
+    """The scanner response plus the fields this route owes its consumers."""
+
+    model_config = {"extra": "allow"}
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "error":
+            return None
+        return super().__getattr__(name)
+
+
 @router.get("/coint", response_model=CointScannerResponse)
 async def get_cointegration_pairs(
     tickers: Optional[str] = Query(default=None, description="Comma-separated tickers or portfolio"),
@@ -57,16 +68,6 @@ async def get_cointegration_pairs(
         multiplicity_report,
         stationarity_gate_of,
     )
-
-    class _PairsDisclosure(CointScannerResponse):
-        """The scanner response plus the fields this route owes its consumers."""
-
-        model_config = {"extra": "allow"}
-
-        def __getattr__(self, name: str) -> Any:
-            if name == "error":
-                return None
-            return super().__getattr__(name)
 
     def _publish(
         response: CointScannerResponse,

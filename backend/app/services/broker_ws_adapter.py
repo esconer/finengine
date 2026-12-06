@@ -33,10 +33,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from app.utils.logger import setup_logger
+from app.utils.logger import redact_secrets, setup_logger
 
 logger = setup_logger(__name__)
 
+_WS_MAX_MESSAGE_BYTES = 2 * 1024 * 1024  # 2 MiB
+_WS_PING_INTERVAL_SECONDS = 20.0
+_WS_PING_TIMEOUT_SECONDS = 20.0
 _DISABLED_PROVIDER_VALUES = frozenset({"", "none", "off", "disabled", "false", "0"})
 _LIVE_PROVIDERS = frozenset({"upstox", "kite", "dhan"})
 _KITE_EQUITY_DIVISOR = 100.0
@@ -619,7 +622,13 @@ class BrokerTickAdapter(ABC):
 
         await self.connect()
         try:
-            async with websockets.connect(url, additional_headers=headers) as ws:
+            async with websockets.connect(
+                url,
+                additional_headers=headers,
+                max_size=_WS_MAX_MESSAGE_BYTES,
+                ping_interval=_WS_PING_INTERVAL_SECONDS,
+                ping_timeout=_WS_PING_TIMEOUT_SECONDS,
+            ) as ws:
                 await ws.send(json.dumps(subscribe_payload))
                 while stop_event is None or not stop_event.is_set():
                     try:
@@ -632,7 +641,11 @@ class BrokerTickAdapter(ABC):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Broker WS stream '%s' stopped: %s", self.provider_name, exc)
+            logger.warning(
+                "Broker WS stream '%s' stopped: %s",
+                self.provider_name,
+                redact_secrets(str(exc)),
+            )
         finally:
             await self.disconnect()
 

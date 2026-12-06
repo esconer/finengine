@@ -4,6 +4,7 @@ Issue-08 null pattern: uncomputables are None, `error` keys kept, never
 another plausible constant.
 """
 
+import zlib
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
@@ -195,7 +196,7 @@ async def test_stress_honors_request_tickers(async_client: AsyncClient, test_db:
     mock_ds = Mock()
 
     async def _fetch(ticker, start, end, force_refresh=False):
-        return _frame(200, seed=hash(ticker) % 1000)
+        return _frame(200, seed=zlib.crc32(ticker.encode()) % 1000)
 
     mock_ds.fetch_historical_data = AsyncMock(side_effect=_fetch)
     with patch("app.api.analytics.GlobalDataService") as mock_gds:
@@ -314,7 +315,7 @@ async def test_put_config_persists_cache_settings(async_client: AsyncClient, tes
 async def test_fx_unknown_pair_raises():
     svc = CurrencyConversionService()
     with pytest.raises(ValueError, match="No exchange rate configured"):
-        await svc.get_exchange_rate("EUR", "JPY")
+        await svc.get_exchange_rate("EUR", "XYZ")
     with pytest.raises(ValueError, match="No exchange rate configured"):
-        await svc.convert_amount(100.0, "EUR", "JPY")
+        await svc.convert_amount(100.0, "EUR", "XYZ")
     assert await svc.get_exchange_rate("USD", "USD") == 1.0

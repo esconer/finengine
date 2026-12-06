@@ -9,6 +9,7 @@ provenance and age, and it is not written to the live-rate cache.
 
 import asyncio
 import math
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Union
 
@@ -180,6 +181,7 @@ class CurrencyConversionService:
         self._last_rate_value: Optional[float] = None
         self._last_fetch_source: Optional[str] = None
         self._last_updated: Optional[datetime] = None
+        self._pair_updated: Dict[str, float] = {}
         self._cache_duration = timedelta(minutes=30)
         self._refresh_lock = asyncio.Lock()
         self.cache_service = CacheService(db_session) if db_session is not None else None
@@ -208,15 +210,38 @@ class CurrencyConversionService:
         """
         source = self._currency(from_currency)
         target = self._currency(to_currency)
-        if source != target and "INR" not in {source, target}:
-            raise ValueError(f"No exchange rate configured for {source} to {target}")
         if source == target:
             return FXRate(1.0, provenance="identity", source="identity")
+
+        if "INR" not in {source, target}:
+            source_to_inr = await self.get_exchange_rate(source, "INR")
+            target_to_inr = await self.get_exchange_rate(target, "INR")
+            cross_val = float(source_to_inr) / float(target_to_inr)
+            is_fb = bool(
+                getattr(source_to_inr, "is_fallback", False)
+                or getattr(target_to_inr, "is_fallback", False)
+            )
+            provenance = "fallback" if is_fb else "live"
+            if is_fb:
+                resolved_source = "fallback_constant"
+            elif source_to_inr.source == target_to_inr.source:
+                resolved_source = source_to_inr.source
+            else:
+                resolved_source = f"{source_to_inr.source}+{target_to_inr.source}"
+            fetched_at = min(source_to_inr.fetched_at, target_to_inr.fetched_at)
+            cross_rate = FXRate(
+                cross_val,
+                provenance=provenance,
+                source=resolved_source,
+                fetched_at=fetched_at,
+            )
+            self._last_rate_value = float(cross_rate)
+            return cross_rate
 
         cache_key = f"{source}_{target}"
         use_cache = await self._cache_enabled()
 
-        if use_cache and self._is_cache_valid() and cache_key in self._exchange_rates:
+        if use_cache and self._is_cache_valid(cache_key) and cache_key in self._exchange_rates:
             metadata = self._rate_metadata.get(cache_key, {})
             cached_rate = FXRate(
                 self._exchange_rates[cache_key],
@@ -228,7 +253,7 @@ class CurrencyConversionService:
             return cached_rate
 
         async with self._refresh_lock:
-            if use_cache and self._is_cache_valid() and cache_key in self._exchange_rates:
+            if use_cache and self._is_cache_valid(cache_key) and cache_key in self._exchange_rates:
                 metadata = self._rate_metadata.get(cache_key, {})
                 return FXRate(
                     self._exchange_rates[cache_key],
@@ -254,11 +279,14 @@ class CurrencyConversionService:
             if not cache_generation_is_current(generation):
                 raise CurrencyUnavailableError("FX result superseded by cache purge")
             if not is_fallback:
+                now_ts = time.time()
                 self._exchange_rates[cache_key] = float(rate)
+                self._pair_updated[cache_key] = now_ts
                 inverse = 1.0 / float(rate) if float(rate) > 0 else None
                 if inverse is not None:
                     inverse_key = f"{target}_{source}"
                     self._exchange_rates[inverse_key] = inverse
+                    self._pair_updated[inverse_key] = now_ts
                     self._rate_metadata[inverse_key] = {
                         "provenance": "live",
                         "source": resolved_source,
@@ -291,6 +319,8 @@ class CurrencyConversionService:
         allow_fallback: bool = False,
     ) -> float:
         """Convert an amount; live FX is required unless fallback is explicit."""
+        self._currency(from_currency)
+        self._currency(to_currency)
         value = float(amount)
         if not math.isfinite(value):
             raise ValueError("amount must be finite")
@@ -326,18 +356,22 @@ class CurrencyConversionService:
     def format_currency(self, amount: float, currency: str) -> str:
         """Format a supported currency without silently labelling others as USD."""
         code = self._currency(currency)
+        sign = "-" if amount < 0 else ""
+        abs_amount = abs(amount)
         if code == 'INR':
-            if amount >= 10000000:
-                return f"₹{amount/10000000:.2f} Cr"
-            if amount >= 100000:
-                return f"₹{amount/100000:.2f} L"
-            return f"₹{amount:,.2f}"
+            if abs_amount >= 10000000:
+                return f"{sign}₹{abs_amount/10000000:.2f} Cr"
+            if abs_amount >= 100000:
+                return f"{sign}₹{abs_amount/100000:.2f} L"
+            return f"{sign}₹{abs_amount:,.2f}"
         symbol = _CURRENCY_SYMBOLS.get(code, "$")
-        return f"{symbol}{amount:,.2f}"
+        return f"{sign}{symbol}{abs_amount:,.2f}"
 
     def format_currency_indian(self, amount: float, currency: str = 'INR') -> str:
-        if self._currency(currency) == 'INR' and 1000 <= amount < 100000:
-            return f"₹{amount/1000:.2f} K"
+        abs_amount = abs(amount)
+        if self._currency(currency) == 'INR' and 1000 <= abs_amount < 100000:
+            sign = "-" if amount < 0 else ""
+            return f"{sign}₹{abs_amount/1000:.2f} K"
         return self.format_currency(amount, currency)
 
     def get_currency_symbol(self, currency: str) -> str:
@@ -417,7 +451,12 @@ class CurrencyConversionService:
             'age_seconds': round(age, 3) if age is not None else None,
         }
 
-    def _is_cache_valid(self) -> bool:
+    def _is_cache_valid(self, cache_key: Optional[str] = None) -> bool:
+        if cache_key is not None:
+            updated_ts = self._pair_updated.get(cache_key)
+            if updated_ts is None:
+                return False
+            return (time.time() - updated_ts) < self._cache_duration.total_seconds()
         if not self._last_updated:
             return False
         age = datetime.now(timezone.utc) - self._last_updated

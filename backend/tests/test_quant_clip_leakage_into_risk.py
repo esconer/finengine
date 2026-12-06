@@ -310,13 +310,6 @@ def test_the_core_refuses_a_non_finite_sigma_rather_than_clipping_it(
         volatility_forecast_point(_low_vol_returns(), "EWMA", 1)
 
 
-def test_the_builtin_max_that_seeds_the_recursion_swallows_a_nan():
-    """Documents the trap this branch sits next to, so the guard above is not
-    read as redundant: `max(0.0, nan)` is `0.0`, not `nan`."""
-    assert max(0.0, float("nan")) == 0.0
-    assert np.minimum(0.0, float("nan")) != np.minimum(0.0, float("nan"))
-
-
 # ---------------------------------------------------------------------------
 # QM-2 -- a negative adjusted R-squared is published, not clipped to 0.0
 # ---------------------------------------------------------------------------

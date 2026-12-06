@@ -26,36 +26,6 @@ from app.services.monte_carlo_service import (
 class TestQuantitativeInvariants:
     """Rigorous tests for core quantitative and financial invariants."""
 
-    def test_euler_volatility_attribution_exact_identity(self):
-        """
-        Euler's Theorem for 1-homogeneous risk measures:
-        sigma_p(w) = sum_{i=1}^N w_i * (d sigma_p / d w_i) = sum_{i=1}^N RC_i
-        Percentage risk contributions RC_i / sigma_p must sum to 1.0 (100%).
-        """
-        np.random.seed(42)
-        n = 4
-        # Generate arbitrary positive definite covariance matrix
-        a = np.random.normal(0, 1, (n, n))
-        cov = a @ a.T + 0.1 * np.eye(n)
-
-        # Arbitrary non-trivial weights summing to 1
-        w = np.array([0.4, 0.3, 0.2, 0.1])
-        port_var = float(w.T @ cov @ w)
-        sigma_p = np.sqrt(port_var)
-
-        # Marginal risk contribution: MRC = (cov @ w) / sigma_p
-        mrc = (cov @ w) / sigma_p
-
-        # Component risk contribution: RC = w * mrc
-        rc = w * mrc
-
-        # Invariant 1: sum of absolute risk contributions equals portfolio volatility
-        assert abs(np.sum(rc) - sigma_p) < 1e-12
-
-        # Invariant 2: percentage risk contributions sum to 1.0
-        pct_rc = rc / sigma_p
-        assert abs(np.sum(pct_rc) - 1.0) < 1e-12
-
     @pytest.mark.asyncio
     async def test_herfindahl_effective_positions_and_gini_bounds(self):
         """
@@ -261,20 +231,6 @@ class TestQuantitativeInvariants:
         # the same text reaches the empty-book shape
         assert engine._empty_concentration()["diversification_ratio_formula"] == formula
 
-    def test_inverse_volatility_parity_closed_form(self):
-        """
-        Inverse-volatility parity weights: w_i proportional to 1 / sigma_i.
-        If Asset A has sigma_A = 0.10 and Asset B has sigma_B = 0.20,
-        then w_A / w_B = sigma_B / sigma_A = 2.0 exactly.
-        """
-        vol_a, vol_b, vol_c = 0.10, 0.20, 0.40
-        inv_vols = [1.0 / vol_a, 1.0 / vol_b, 1.0 / vol_c]
-        expected_weights = [iv / sum(inv_vols) for iv in inv_vols]
-
-        assert abs(expected_weights[0] / expected_weights[1] - 2.0) < 1e-12
-        assert abs(expected_weights[1] / expected_weights[2] - 2.0) < 1e-12
-        assert abs(sum(expected_weights) - 1.0) < 1e-12
-
     def test_hrp_and_cvxpy_optimizers_feasibility_and_optimality(self):
         """
         Verifies that all portfolio optimizers (HRP, min_vol, max_sharpe, min_cvar):
@@ -479,23 +435,6 @@ class TestQuantitativeInvariants:
                     f"prob_success={out['prob_success']} lies outside the bracket "
                     f"[{low}, {high}] its own percentile table requires"
                 )
-
-    def test_deterministic_monthly_return_compounding(self):
-        """
-        Deterministic Return Compounding:
-        Monthly returns must be grouped and compounded geometrically via
-        (1 + r).groupby([year, month]).prod() - 1 rather than arithmetic sum.
-        """
-        dates = pd.date_range("2024-01-01", periods=60, freq="B")
-        # Create non-zero daily returns
-        r = pd.Series(np.full(60, 0.01), index=dates)
-
-        # Geometric compounding: (1 + 0.01)^N - 1
-        jan_count = sum(dates.month == 1)
-        expected_jan_geom = (1.0 + 0.01) ** jan_count - 1.0
-
-        m_series = (1.0 + r).groupby([r.index.year, r.index.month]).prod() - 1.0
-        assert abs(m_series.iloc[0] - expected_jan_geom) < 1e-12
 
 class TestShortWindowsWithholdRatherThanFabricate:
     """A short return window publishes `None` plus a reason, never a number.

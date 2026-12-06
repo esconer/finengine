@@ -304,8 +304,10 @@ def test_the_tear_sheet_offload_is_the_modules_own_bounded_helper():
 # ---------------------------------------------------------------------------
 @pytest.mark.asyncio
 async def test_the_payload_is_byte_identical_to_the_pre_offload_golden(
-    async_client, test_db, tear_sheet_services
+    async_client, test_db, tear_sheet_services, monkeypatch
 ):
+    # Pre-offload golden fixture was recorded with the legacy 0.02 risk-free rate
+    monkeypatch.setattr(analytics_mod.settings, "risk_free_rate", 0.02)
     await _book(test_db)
     data, bench_service = tear_sheet_services
 

@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import { MetricCard } from '@/components/ui/MetricCard';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import {
@@ -390,7 +391,37 @@ function HelpBtn({ itemKey, onOpen }: { itemKey: string; onOpen: (key: string) =
   );
 }
 
+function LorenzChartTooltip({
+  active,
+  label,
+  payload,
+}: {
+  active?: boolean;
+  label?: string | number;
+  payload?: ReadonlyArray<{ name?: string; value?: number; color?: string }>;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs shadow-lg text-slate-900 dark:text-slate-100">
+      <div className="font-mono font-semibold text-slate-700 dark:text-slate-300 mb-1">{label}</div>
+      {payload.map((entry, idx) => {
+        const displayName =
+          entry.name === 'Portfolio Concentration' || entry.name === 'portfolioCumPct'
+            ? 'Portfolio Concentration'
+            : 'Equal-Weight Benchmark';
+        return (
+          <div key={idx} className="flex items-center justify-between gap-4 font-mono tabular-nums">
+            <span style={{ color: entry.color }}>{displayName}:</span>
+            <span className="font-semibold">{entry.value != null ? `${entry.value}%` : 'N/A'}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function ConcentrationPage() {
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   const [concentrationData, setConcentrationData] = useState<ConcentrationData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -809,6 +840,7 @@ export default function ConcentrationPage() {
             value={concentrationData?.herfindahl_index != null ? formatRatio(concentrationData.herfindahl_index) : 'N/A'}
             icon={AlertTriangle}
             loading={loading}
+            helpKey="hhi_concentration"
           />
           <div className="absolute top-3 right-3 z-10">
             <HelpBtn itemKey="herfindahl_index" onOpen={setActiveExplainer} />
@@ -852,14 +884,7 @@ export default function ConcentrationPage() {
                 <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                 <XAxis dataKey="assetPct" tick={{ fontSize: 11 }} />
                 <YAxis unit="%" domain={[0, 100]} tick={{ fontSize: 11 }} />
-                <Tooltip
-                  formatter={(value: any, name: any) => [
-                    `${value}%`,
-                    name === 'Portfolio Concentration' || name === 'portfolioCumPct'
-                      ? 'Portfolio Concentration'
-                      : 'Equal-Weight Benchmark'
-                  ]}
-                />
+                <Tooltip content={<LorenzChartTooltip />} />
                 <Legend verticalAlign="top" height={36} wrapperStyle={{ fontSize: '12px' }} />
                 <Line
                   type="monotone"
@@ -869,6 +894,7 @@ export default function ConcentrationPage() {
                   strokeWidth={1.5}
                   dot={false}
                   name="Equal-Weight"
+                  isAnimationActive={false}
                 />
                 <Line
                   type="monotone"
@@ -877,6 +903,7 @@ export default function ConcentrationPage() {
                   strokeWidth={2.5}
                   dot={{ r: 3 }}
                   name="Portfolio Concentration"
+                  isAnimationActive={false}
                 />
               </LineChart>
             </ResponsiveContainer>
@@ -1067,12 +1094,57 @@ export default function ConcentrationPage() {
               <Target className="w-5 h-5 text-purple-600 dark:text-purple-400 shrink-0 mt-0.5" />
               <div>
                 <h4 className="font-semibold text-gray-900 dark:text-white text-sm">Good Diversification</h4>
-                <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5">
+                <p className="text-xs text-gray-600 dark:text-gray-400 mt-0.5 tabular-nums">
                   Herfindahl Index of {formatRatio(concentrationData.herfindahl_index)} indicates a well-diversified portfolio with an effective count of {formatRatio(concentrationData.effective_positions)} equal-weighted assets.
                 </p>
               </div>
             </div>
           )}
+
+          {concentrationData?.herfindahl_index != null && concentrationData.herfindahl_index >= 0.20 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50 dark:bg-amber-950/30 p-4 rounded-xl border border-amber-200 dark:border-amber-800/50">
+              <div className="flex items-start space-x-3">
+                <Target className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="font-semibold text-amber-900 dark:text-amber-200 text-sm">Elevated Concentration Warning</h4>
+                  <p className="text-xs text-amber-800 dark:text-amber-300 mt-0.5 tabular-nums">
+                    Herfindahl Index of {formatRatio(concentrationData.herfindahl_index)} means your portfolio behaves like only {formatRatio(concentrationData.effective_positions)} equal-weighted stocks
+                    {positionData[0]?.ticker ? ` (led by ${positionData[0].ticker})` : ''}.
+                    {!isProMode && ' Switch to Pro Mode for full Lorenz inequality analysis.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+                <Link
+                  href="/dashboard/optimize"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold transition-colors"
+                >
+                  <span>Optimize Weights</span>
+                </Link>
+                <Link
+                  href="/dashboard/action-center"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                >
+                  <span>Open Action Center</span>
+                </Link>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            <Link
+              href="/dashboard/optimize"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
+            >
+              <span>Optimize Weights</span>
+            </Link>
+            <Link
+              href="/dashboard/action-center"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Open Action Center</span>
+            </Link>
+          </div>
 
           <div className="flex items-start space-x-3 bg-blue-50/50 dark:bg-blue-950/20 p-3.5 rounded-xl border border-blue-200/50 dark:border-blue-900/30">
             <BarChart3 className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />

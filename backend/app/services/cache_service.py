@@ -5,11 +5,13 @@ Cache service for data storage and retrieval
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import re
+import time
 from threading import Lock
 from typing import Any, Dict, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import case, delete, func, select
+from sqlalchemy import case, delete, event, func, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session
 from app.models.database import AnalyticsCache, AppSetting, FetchLog
 from app.utils.logger import setup_logger
 
@@ -107,6 +109,24 @@ class RuntimeCacheConfig:
 
 
 _RUNTIME_CONFIG_SNAPSHOT: Optional[RuntimeCacheConfig] = None
+_RUNTIME_CONFIG_TTL_SECONDS: float = 5.0
+_RUNTIME_CONFIG_CACHE: Dict[tuple[int, int], tuple[float, RuntimeCacheConfig]] = {}
+_INTERNAL_COMMIT_SESSIONS: set[int] = set()
+
+
+def invalidate_runtime_config_cache() -> None:
+    """Clear the short-TTL in-memory runtime cache config memo."""
+    with _GENERATION_LOCK:
+        _RUNTIME_CONFIG_CACHE.clear()
+
+
+@event.listens_for(Session, "after_commit")
+def _invalidate_runtime_config_on_external_commit(session: Session) -> None:
+    sync_id = id(session)
+    with _GENERATION_LOCK:
+        if sync_id in _INTERNAL_COMMIT_SESSIONS:
+            return
+        _RUNTIME_CONFIG_CACHE.clear()
 
 
 def get_runtime_cache_snapshot() -> Optional[RuntimeCacheConfig]:
@@ -125,6 +145,7 @@ def advance_cache_generation(reason: str = "") -> int:
     with _GENERATION_LOCK:
         _CACHE_GENERATION += 1
         generation = _CACHE_GENERATION
+        _RUNTIME_CONFIG_CACHE.clear()
     if reason:
         logger.debug("Advanced market cache generation to %s (%s)", generation, reason)
     return generation
@@ -233,13 +254,8 @@ def clear_service_memos() -> list[str]:
     except Exception as exc:  # pragma: no cover - defensive import boundary
         logger.warning("Could not reset FilingsAlertsService memo: %s", type(exc).__name__)
 
-    try:
-        from app.core.observability import metrics_registry
-
-        metrics_registry.reset()
-        cleared.append("observability_metrics")
-    except Exception as exc:  # pragma: no cover - defensive import boundary
-        logger.warning("Could not reset observability metrics: %s", type(exc).__name__)
+    invalidate_runtime_config_cache()
+    cleared.append("runtime_config_memo")
 
     return cleared
 
@@ -273,13 +289,35 @@ class CacheService:
         self.ttl_minutes = max(1, int(ttl_minutes))
         self._runtime_fingerprint: Optional[str] = None
 
+    def _sync_session_id(self) -> int:
+        sync_sess = getattr(self.db, "sync_session", None)
+        return id(sync_sess) if sync_sess is not None else id(self.db)
+
+    async def _commit_internal(self) -> None:
+        sync_id = self._sync_session_id()
+        with _GENERATION_LOCK:
+            _INTERNAL_COMMIT_SESSIONS.add(sync_id)
+        try:
+            await self.db.commit()
+        finally:
+            with _GENERATION_LOCK:
+                _INTERNAL_COMMIT_SESSIONS.discard(sync_id)
+
     async def get_runtime_config(self) -> RuntimeCacheConfig:
-        """Read persisted cache controls for this operation.
+        """Read persisted cache controls for this operation with short-TTL memoization.
 
         The API persists these values in ``app_settings``; services must not
         freeze them at construction time.  Invalid persisted values fail closed
         to the injected safe default.
         """
+        cache_key = (self._sync_session_id(), self.ttl_minutes)
+        now_mono = time.monotonic()
+        with _GENERATION_LOCK:
+            cached = _RUNTIME_CONFIG_CACHE.get(cache_key)
+            if cached is not None and (now_mono - cached[0]) < _RUNTIME_CONFIG_TTL_SECONDS:
+                self._runtime_fingerprint = cached[1].fingerprint
+                return cached[1]
+
         ttl = self.ttl_minutes
         enabled = True
         try:
@@ -301,6 +339,12 @@ class CacheService:
             fingerprint = f"{ttl}:{str(enabled).lower()}"
             _note_runtime_config(fingerprint)
             self._runtime_fingerprint = fingerprint
+            config = RuntimeCacheConfig(ttl_minutes=ttl, enabled=enabled, fingerprint=fingerprint)
+            with _GENERATION_LOCK:
+                if len(_RUNTIME_CONFIG_CACHE) >= 256:
+                    _RUNTIME_CONFIG_CACHE.clear()
+                _RUNTIME_CONFIG_CACHE[cache_key] = (time.monotonic(), config)
+            return config
         except Exception as exc:
             # A settings read failure must not silently enable a disabled cache.
             # Preserve the last known/effective default and continue without
@@ -312,7 +356,7 @@ class CacheService:
                 enabled = snapshot.enabled
             fingerprint = f"{ttl}:{str(enabled).lower()}"
             self._runtime_fingerprint = fingerprint
-        return RuntimeCacheConfig(ttl_minutes=ttl, enabled=enabled, fingerprint=fingerprint)
+            return RuntimeCacheConfig(ttl_minutes=ttl, enabled=enabled, fingerprint=fingerprint)
 
     async def get_cached_analytics(
         self, 
@@ -393,7 +437,7 @@ class CacheService:
             if not cache_generation_is_current(generation):
                 await self.db.rollback()
                 return
-            await self.db.commit()
+            await self._commit_internal()
             logger.debug("Cached %s:%s", ticker, metric_name)
             
         except Exception as exc:
@@ -427,7 +471,7 @@ class CacheService:
             if not cache_generation_is_current(generation):
                 await self.db.rollback()
                 return
-            await self.db.commit()
+            await self._commit_internal()
             
         except Exception as exc:
             logger.error("Error logging fetch attempt: %s", type(exc).__name__)
@@ -444,7 +488,7 @@ class CacheService:
                         AnalyticsCache.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None)
                 )
             )
-            await self.db.commit()
+            await self._commit_internal()
             
             count = result.rowcount or 0
             if count > 0:

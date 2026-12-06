@@ -6,6 +6,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import {
     Plus,
     DollarSign,
@@ -20,7 +21,9 @@ import {
     AlertTriangle,
     Shield,
     Activity,
-    UploadCloud
+    UploadCloud,
+    Scale,
+    CheckCircle2
 } from 'lucide-react';
 import {
     PortfolioPosition,
@@ -35,8 +38,8 @@ import { PortfolioStats } from '@/components/portfolio/PortfolioStats';
 import { AddPositionModalSimple } from '@/components/portfolio/AddPositionModalSimple';
 import { PortfolioDropzone } from '@/components/portfolio/PortfolioDropzone';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { analyticsApi, portfolioApi } from '@/lib/api';
-import { usePortfolioStore, useAnalyticsStore } from '@/lib/store';
+import { analyticsApi, dataApi, portfolioApi } from '@/lib/api';
+import { usePortfolioStore, useAnalyticsStore, useUIStore } from '@/lib/store';
 import { cn, formatCurrency as sharedFormatCurrency, toDateOnlyString } from '@/lib/utils';
 import {
     forecastRiskLevel,
@@ -109,8 +112,15 @@ export default function PortfolioManagePage() {
     const [isLoadingForecast, setIsLoadingForecast] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [forecastNotice, setForecastNotice] = useState<string | null>(null);
+    const [isNormalizing, setIsNormalizing] = useState(false);
+    const [isRefreshingPrices, setIsRefreshingPrices] = useState(false);
+    const [actionMessage, setActionMessage] = useState<string | null>(null);
     const [currency, setCurrency] = useState<Currency>('INR');
     const { setPortfolioSnapshot, setPositionCount } = usePortfolioStore();
+    const uiState = typeof useUIStore === 'function' ? useUIStore() : undefined;
+    const isSimpleMode = uiState?.experienceMode === 'simple';
+    const [showForecastCols, setShowForecastCols] = useState(false);
+    const showForecast = !isSimpleMode || showForecastCols;
     const fetchSequence = useRef(0);
 
     // Modal states
@@ -300,6 +310,64 @@ export default function PortfolioManagePage() {
     // Handle currency toggle
     const handleCurrencyChange = (newCurrency: Currency) => {
         setCurrency(newCurrency);
+    };
+
+    // Normalize portfolio weights to 100%
+    const handleNormalizeWeights = async () => {
+        if (typeof portfolioApi?.normalizeWeights !== 'function') return;
+        setIsNormalizing(true);
+        setError(null);
+        setActionMessage(null);
+        try {
+            const res = await portfolioApi.normalizeWeights();
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
+            setActionMessage(res?.message || 'Portfolio weights normalized to 100%.');
+            await fetchPortfolio();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to normalize portfolio weights.');
+        } finally {
+            setIsNormalizing(false);
+        }
+    };
+
+    // Force refresh held ticker prices
+    const handleRefreshPrices = async () => {
+        if (typeof dataApi?.refreshData !== 'function') return;
+        const tickers = Array.from(
+            new Set(positions.map(p => p.ticker).filter((t): t is string => Boolean(t && t.trim())))
+        );
+        if (tickers.length === 0) return;
+
+        setIsRefreshingPrices(true);
+        setError(null);
+        setActionMessage(null);
+        try {
+            const res = (await dataApi.refreshData(tickers)) as unknown as {
+                refreshed?: string[] | number;
+                failed?: string[] | number;
+                message?: string;
+            };
+            const refreshedCount = Array.isArray(res?.refreshed)
+                ? res.refreshed.length
+                : typeof res?.refreshed === 'number'
+                    ? res.refreshed
+                    : tickers.length;
+            const failedCount = Array.isArray(res?.failed)
+                ? res.failed.length
+                : typeof res?.failed === 'number'
+                    ? res.failed
+                    : 0;
+            try { useAnalyticsStore?.getState?.()?.clearCache?.(); } catch { /* partial store mock */ }
+            setActionMessage(
+                res?.message ||
+                `Refreshed prices for ${refreshedCount} ticker(s)${failedCount > 0 ? ` (${failedCount} failed)` : ''}.`
+            );
+            await fetchPortfolio();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to refresh held ticker prices.');
+        } finally {
+            setIsRefreshingPrices(false);
+        }
     };
 
     // Add new position
@@ -517,7 +585,7 @@ export default function PortfolioManagePage() {
                         </p>
                     </div>
 
-                    <div className="flex items-center space-x-4">
+                    <div className="flex flex-wrap items-center gap-2">
                         {/* Currency Toggle */}
                         <div className="flex bg-gray-100 dark:bg-gray-800 rounded-lg p-1">
                             <button
@@ -548,6 +616,30 @@ export default function PortfolioManagePage() {
 
                         {/* Action Buttons */}
                         <button
+                            type="button"
+                            onClick={handleNormalizeWeights}
+                            disabled={isNormalizing || positions.length === 0}
+                            aria-label="Normalize portfolio weights to 100%"
+                            data-testid="normalize-weights-btn"
+                            className="flex items-center space-x-2 px-3 py-2 text-sm font-medium text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 rounded-lg hover:bg-violet-100 dark:hover:bg-violet-900/50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-violet-500 transition-colors disabled:opacity-50"
+                        >
+                            <Scale className={cn("w-4 h-4", isNormalizing && "animate-pulse")} />
+                            <span>{isNormalizing ? 'Normalizing...' : 'Normalize Weights'}</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={handleRefreshPrices}
+                            disabled={isRefreshingPrices || positions.length === 0}
+                            aria-label="Force refresh held ticker prices"
+                            data-testid="refresh-prices-btn"
+                            className="flex items-center space-x-2 px-3 py-2 text-sm font-medium text-cyan-700 dark:text-cyan-300 bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-200 dark:border-cyan-800 rounded-lg hover:bg-cyan-100 dark:hover:bg-cyan-900/50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-cyan-500 transition-colors disabled:opacity-50"
+                        >
+                            <RefreshCw className={cn("w-4 h-4", isRefreshingPrices && "animate-spin")} />
+                            <span>{isRefreshingPrices ? 'Refreshing...' : 'Refresh Prices'}</span>
+                        </button>
+
+                        <button
                             onClick={fetchPortfolio}
                             className="flex items-center space-x-2 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
                         >
@@ -556,10 +648,11 @@ export default function PortfolioManagePage() {
                         </button>
 
                         <button
+                            type="button"
                             onClick={() => setShowImportModal(true)}
-                            className="flex items-center space-x-2 px-4 py-2 text-sm font-medium text-slate-200 bg-slate-800 border border-slate-700 rounded-lg hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors"
+                            className="flex items-center space-x-2 px-4 py-2 text-sm font-medium text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 transition-colors"
                         >
-                            <UploadCloud className="w-4 h-4 text-blue-400" />
+                            <UploadCloud className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                             <span>Import CSV</span>
                         </button>
 
@@ -573,6 +666,26 @@ export default function PortfolioManagePage() {
                     </div>
                 </div>
 
+                {/* Action Feedback Banner */}
+                {actionMessage && (
+                    <div
+                        data-testid="manage-action-banner"
+                        className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3"
+                    >
+                        <div className="flex items-center space-x-2">
+                            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            <p className="text-sm font-medium text-emerald-800 dark:text-emerald-200">{actionMessage}</p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setActionMessage(null)}
+                            className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:underline"
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                )}
+
                 {/* Error Display */}
                 {error && (
                     <div
@@ -580,7 +693,7 @@ export default function PortfolioManagePage() {
                         className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3"
                     >
                         <div className="flex items-center space-x-2">
-                            <TrendingDown className="w-5 h-5 text-red-600 shrink-0" />
+                            <AlertTriangle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
                             <p className="text-sm font-medium text-red-800 dark:text-red-200">{error}</p>
                         </div>
                         <button
@@ -633,14 +746,14 @@ export default function PortfolioManagePage() {
                                 <div className="ml-4">
                                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Gain/Loss</p>
                                     <p className={cn(
-                                        'text-2xl font-semibold',
+                                        'text-2xl font-semibold tabular-nums',
                                         totalGainLoss >= 0 ? 'text-green-600' : 'text-red-600'
                                     )}>
                                         {totalGainLoss >= 0 ? '+' : ''}
                                         {formatCurrency(totalGainLoss)}
                                     </p>
                                     <p className={cn(
-                                        'text-sm',
+                                        'text-sm tabular-nums',
                                         // No colour on the withheld state: green
                                         // reads as "no change" and red as "a loss",
                                         // and the data supports neither claim.
@@ -663,7 +776,7 @@ export default function PortfolioManagePage() {
                                 </div>
                                 <div className="ml-4">
                                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Positions</p>
-                                    <p className="text-2xl font-semibold text-gray-900 dark:text-white">
+                                    <p className="text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
                                         {summary.total_positions}
                                     </p>
                                 </div>
@@ -677,7 +790,7 @@ export default function PortfolioManagePage() {
                                 </div>
                                 <div className="ml-4">
                                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Avg Weight</p>
-                                    <p className="text-2xl font-semibold text-gray-900 dark:text-white">
+                                    <p className="text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
                                         {summary.total_positions > 0
                                             ? ((summary.total_weight / summary.total_positions) * 100).toFixed(1)
                                             : '0'
@@ -707,6 +820,15 @@ export default function PortfolioManagePage() {
                                     className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-gray-800 dark:text-white"
                                 />
                             </div>
+                            {isSimpleMode && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowForecastCols((prev) => !prev)}
+                                    className="px-3 py-2 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors shrink-0"
+                                >
+                                    {showForecastCols ? 'Hide GARCH Forecasts' : 'Show GARCH Forecasts'}
+                                </button>
+                            )}
                         </div>
                     </div>
                 )}
@@ -768,15 +890,19 @@ export default function PortfolioManagePage() {
                                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                                             % Return
                                         </th>
-                                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                                            Volatility Forecast
-                                        </th>
-                                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                                            VaR Forecast
-                                        </th>
-                                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                                            Risk Level
-                                        </th>
+                                        {showForecast && (
+                                            <>
+                                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                                                    Volatility Forecast
+                                                </th>
+                                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                                                    VaR Forecast
+                                                </th>
+                                                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                                                    Risk Level
+                                                </th>
+                                            </>
+                                        )}
                                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                                             Actions
                                         </th>
@@ -791,16 +917,22 @@ export default function PortfolioManagePage() {
                                                         {editingTicker === position.ticker ? (
                                                             <input
                                                                 type="text"
+                                                                aria-label={`Custom name for ${position.ticker}`}
                                                                 value={editingValues.custom_name || ''}
                                                                 onChange={(e) => setEditingValues(prev => ({ ...prev, custom_name: e.target.value }))}
-                                                                className="w-full px-2 py-1 border border-gray-300 rounded text-sm"
+                                                                className="w-full px-2 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white rounded text-sm"
                                                                 placeholder="Custom name"
                                                             />
                                                         ) : (
                                                             <>
-                                                                {position.ticker}
+                                                                <Link
+                                                                    href={`/dashboard/equity-research?ticker=${encodeURIComponent(position.ticker)}`}
+                                                                    className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline"
+                                                                >
+                                                                    {position.ticker}
+                                                                </Link>
                                                                 {position.custom_name && (
-                                                                    <div className="text-xs text-gray-500 mt-1">
+                                                                    <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                                                                         {position.custom_name}
                                                                     </div>
                                                                 )}
@@ -818,7 +950,8 @@ export default function PortfolioManagePage() {
                                                         type="number"
                                                         value={editingValues.quantity}
                                                         onChange={(e) => setEditingValues(prev => ({ ...prev, quantity: parseFloat(e.target.value) || 0 }))}
-                                                        className="w-20 px-2 py-1 border border-gray-300 rounded text-sm"
+                                                        aria-label={`Quantity for ${position.ticker}`}
+                                                        className="w-20 px-2 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white rounded text-sm"
                                                         step="0.01"
                                                     />
                                                 ) : (
@@ -833,7 +966,8 @@ export default function PortfolioManagePage() {
                                                         type="number"
                                                         value={editingValues.buy_price}
                                                         onChange={(e) => setEditingValues(prev => ({ ...prev, buy_price: parseFloat(e.target.value) || 0 }))}
-                                                        className="w-24 px-2 py-1 border border-gray-300 rounded text-sm"
+                                                        aria-label={`Buy price for ${position.ticker}`}
+                                                        className="w-24 px-2 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white rounded text-sm"
                                                         step="0.01"
                                                     />
                                                 ) : (
@@ -847,7 +981,8 @@ export default function PortfolioManagePage() {
                                                         value={editingValues.added_on}
                                                         max={toDateOnlyString(new Date())}
                                                         onChange={(e) => setEditingValues(prev => ({ ...prev, added_on: e.target.value }))}
-                                                        className="w-32 px-2 py-1 border border-gray-300 rounded text-sm"
+                                                        aria-label={`Buy date for ${position.ticker}`}
+                                                        className="w-32 px-2 py-1 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-900 dark:text-white rounded text-sm"
                                                     />
                                                 ) : (
                                                     position.added_on ? position.added_on.slice(0, 10) : '—'
@@ -889,6 +1024,8 @@ export default function PortfolioManagePage() {
                                                     );
                                                 })()}
                                             </td>
+                                            {showForecast && (
+                                            <>
                                             <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white">
                                                 {isLoadingForecast ? (
                                                     <div className="flex items-center space-x-1">
@@ -944,36 +1081,48 @@ export default function PortfolioManagePage() {
                                                     <span className="text-gray-500">N/A</span>
                                                 )}
                                             </td>
-                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
+                                            </>
+                                            )}
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                                                 {editingTicker === position.ticker ? (
-                                                    <div className="flex space-x-2">
+                                                    <div className="flex items-center space-x-2">
                                                         <button
+                                                            type="button"
                                                             onClick={saveEditing}
-                                                            className="text-green-600 hover:text-green-900"
+                                                            className="text-green-600 dark:text-green-400 hover:text-green-900 dark:hover:text-green-300"
                                                             aria-label={`Save ${position.ticker}`}
                                                         >
                                                             <Check className="w-4 h-4" />
                                                         </button>
                                                         <button
+                                                            type="button"
                                                             onClick={cancelEditing}
-                                                            className="text-red-600 hover:text-red-900"
+                                                            className="text-red-600 dark:text-red-400 hover:text-red-900 dark:hover:text-red-300"
                                                             aria-label={`Cancel editing ${position.ticker}`}
                                                         >
                                                             <X className="w-4 h-4" />
                                                         </button>
                                                     </div>
                                                 ) : (
-                                                    <div className="flex space-x-2">
+                                                    <div className="flex items-center space-x-2.5">
+                                                        <Link
+                                                            href={`/dashboard/action-center?ticker=${encodeURIComponent(position.ticker)}`}
+                                                            className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:text-indigo-900 dark:hover:text-indigo-300 hover:underline"
+                                                        >
+                                                            Evaluate
+                                                        </Link>
                                                         <button
+                                                            type="button"
                                                             onClick={() => startEditing(position)}
-                                                            className="text-blue-600 hover:text-blue-900"
+                                                            className="text-blue-600 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300"
                                                             aria-label={`Edit ${position.ticker}`}
                                                         >
                                                             <Edit2 className="w-4 h-4" />
                                                         </button>
                                                         <button
+                                                            type="button"
                                                             onClick={() => setDeleteConfirm(position.ticker)}
-                                                            className="text-red-600 hover:text-red-900"
+                                                            className="text-red-600 dark:text-red-400 hover:text-red-900 dark:hover:text-red-300"
                                                             aria-label={`Delete ${position.ticker}`}
                                                         >
                                                             <Trash2 className="w-4 h-4" />
@@ -994,13 +1143,22 @@ export default function PortfolioManagePage() {
                         <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
                             Get started by adding your first portfolio position.
                         </p>
-                        <div className="mt-6">
+                        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                             <button
+                                type="button"
                                 onClick={() => setShowAddModal(true)}
                                 className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
                             >
                                 <Plus className="-ml-1 mr-2 h-5 w-5" />
                                 Add Position
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setShowImportModal(true)}
+                                className="inline-flex items-center px-4 py-2 border border-slate-300 dark:border-slate-700 shadow-sm text-sm font-medium rounded-md text-slate-800 dark:text-slate-200 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
+                            >
+                                <UploadCloud className="-ml-1 mr-2 h-5 w-5 text-blue-600 dark:text-blue-400" />
+                                Import CSV
                             </button>
                         </div>
                     </div>

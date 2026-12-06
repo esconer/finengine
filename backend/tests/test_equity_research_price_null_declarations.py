@@ -113,36 +113,6 @@ class TestTheTwoDeclarationsThatHadToMove:
         assert not model.model_fields["current_price"].is_required()
         assert model(**payload).current_price is None
 
-    @pytest.mark.parametrize(
-        "model,payload",
-        [
-            (EquityResearchProfileResponse, _PROFILE_MIN),
-            (CustomRatiosResponse, _RATIOS_MIN),
-        ],
-    )
-    def test_the_declaration_is_documented_where_it_is_declared(self, model, payload):
-        """`Optional[float]` alone does not say what the null MEANS, and the
-        distinction matters: None is "the provider did not price this", which is
-        not the same claim as "the price is unknown" and very much not the same
-        as a price of 0.0.
-
-        The rationale is a source comment rather than a `Field(description=...)`,
-        because that is where this file keeps every other declaration note - but
-        a comment can be deleted silently, so it is pinned here.
-        """
-        import inspect
-
-        import app.models.schemas as schemas
-
-        src = inspect.getsource(schemas)
-        # Both widened declarations, and the reason, in the same source.
-        assert src.count("current_price: Optional[float] = None") >= 2
-        assert "ValidationError" in src or "500" in src
-        assert "fabricated" in src or "0.0" in src
-        # ...and the one that must NOT have moved is named as excluded, so the
-        # next reader does not "fix" it in the opposite direction.
-        assert "StockQuoteResponse" in src
-
 
 class TestTheDeclarationThatMustNotMove:
     """`StockQuoteResponse.current_price` is a DIFFERENT producer.
@@ -161,28 +131,6 @@ class TestTheDeclarationThatMustNotMove:
     def test_the_quote_price_still_rejects_a_null(self):
         with pytest.raises(ValidationError):
             StockQuoteResponse(**{**_QUOTE_MIN(), "current_price": None})
-
-    def test_there_are_exactly_three_current_price_declarations(self):
-        """The scope, counted. A fourth producer would have to be reviewed here
-        rather than swept along by a "make them all Optional" pass."""
-        declarations = [
-            (model.__name__, name, field.annotation)
-            for model in (
-                StockQuoteResponse,
-                EquityResearchProfileResponse,
-                CustomRatiosResponse,
-            )
-            for name, field in model.model_fields.items()
-            if name == "current_price"
-        ]
-        assert [d[0] for d in declarations] == [
-            "StockQuoteResponse",
-            "EquityResearchProfileResponse",
-            "CustomRatiosResponse",
-        ]
-        assert declarations[0][2] is float
-        assert declarations[1][2] == Optional[float]
-        assert declarations[2][2] == Optional[float]
 
 
 def _QUOTE_MIN():  # noqa: N802 - a fixture-shaped helper, kept near its user

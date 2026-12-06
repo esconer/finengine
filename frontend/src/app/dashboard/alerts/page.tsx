@@ -8,6 +8,7 @@
  * 3. Local Data Lake Freshness & Sync Panel with 1-click Refresh Local Lake trigger
  */
 
+import Link from 'next/link';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -48,6 +49,7 @@ import {
 } from '@/lib/api';
 import { formatCurrency } from '@/lib/utils';
 import { exportToCsv } from '@/lib/exportUtils';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 
 type TerminalTab = 'wire' | 'alerts' | 'lake';
 
@@ -506,25 +508,25 @@ function AlertsTerminalInner() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6 space-y-6">
+    <div className="space-y-6 text-slate-900 dark:text-slate-100">
       {/* Terminal Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2 py-0.5 text-[11px] font-mono font-bold tracking-wider rounded bg-amber-500/15 text-amber-300 border border-amber-500/40">
+            <span className="px-2 py-0.5 text-[11px] font-mono font-bold tracking-wider rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/40">
               NEWS
             </span>
-            <span className="px-2 py-0.5 text-[11px] font-mono font-bold tracking-wider rounded bg-rose-500/15 text-rose-300 border border-rose-500/40">
+            <span className="px-2 py-0.5 text-[11px] font-mono font-bold tracking-wider rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/40">
               ALERTS
             </span>
-            <span className="px-2 py-0.5 text-[11px] font-mono font-bold tracking-wider rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
+            <span className="px-2 py-0.5 text-[11px] font-mono font-bold tracking-wider rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40">
               LAKE
             </span>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
               Filings, Alerts &amp; Local Lake Sync
             </h1>
           </div>
-          <p className="text-xs sm:text-sm text-slate-400">
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
             Corporate filings wire, bulk/block deals tape, local threshold alert rules, and DuckDB/Parquet lake freshness.
           </p>
         </div>
@@ -534,7 +536,7 @@ function AlertsTerminalInner() {
             type="button"
             onClick={handleExportCsv}
             disabled={filings.length === 0 && deals.length === 0 && rules.length === 0}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-slate-200 disabled:opacity-40 transition-colors"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-mono font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-40 transition-colors"
             title="Export active filings, deals, or alert rules to CSV"
           >
             <Download className="w-3.5 h-3.5" />
@@ -544,7 +546,7 @@ function AlertsTerminalInner() {
             type="button"
             onClick={handleExportJson}
             disabled={filings.length === 0 && deals.length === 0 && rules.length === 0}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-slate-200 disabled:opacity-40 transition-colors"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-mono font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-40 transition-colors"
             title="Export filings, deals, and alert rules to JSON"
           >
             <FileJson className="w-3.5 h-3.5" />
@@ -553,7 +555,7 @@ function AlertsTerminalInner() {
           <button
             type="button"
             onClick={handleRefreshAll}
-            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-mono font-semibold text-amber-300 transition-colors"
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-mono font-semibold text-amber-700 dark:text-amber-300 transition-colors"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Refresh Terminal</span>
@@ -563,12 +565,12 @@ function AlertsTerminalInner() {
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5">
-          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-400">
+        <div className="rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">
             <span>Corporate Filings</span>
-            <Newspaper className="w-3.5 h-3.5 text-amber-400" />
+            <Newspaper className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
           </div>
-          <div className="mt-1.5 text-xl font-mono font-bold text-white tabular-nums">
+          <div className="mt-1.5 text-xl font-mono font-bold text-slate-900 dark:text-white tabular-nums">
             {loadingFilings ? '…' : formatInt(filings.length)}
           </div>
           <div className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
@@ -576,12 +578,12 @@ function AlertsTerminalInner() {
           </div>
         </div>
 
-        <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5">
-          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-400">
+        <div className="rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">
             <span>Bulk / Block Deals</span>
-            <Filter className="w-3.5 h-3.5 text-cyan-400" />
+            <Filter className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
           </div>
-          <div className="mt-1.5 text-xl font-mono font-bold text-white tabular-nums">
+          <div className="mt-1.5 text-xl font-mono font-bold text-slate-900 dark:text-white tabular-nums">
             {loadingDeals ? '…' : formatInt(deals.length)}
           </div>
           <div className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
@@ -589,12 +591,12 @@ function AlertsTerminalInner() {
           </div>
         </div>
 
-        <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5">
-          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-400">
+        <div className="rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">
             <span>Active Alert Rules</span>
-            <Bell className="w-3.5 h-3.5 text-rose-400" />
+            <Bell className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
           </div>
-          <div className="mt-1.5 text-xl font-mono font-bold text-white tabular-nums">
+          <div className="mt-1.5 text-xl font-mono font-bold text-slate-900 dark:text-white tabular-nums">
             {loadingRules ? '…' : `${enabledRulesCount} / ${rules.length}`}
           </div>
           <div className="mt-0.5 text-[11px] font-mono text-slate-500 truncate">
@@ -602,21 +604,21 @@ function AlertsTerminalInner() {
           </div>
         </div>
 
-        <div className="rounded-xl bg-slate-900/80 border border-slate-800 p-3.5">
-          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-400">
+        <div className="rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 p-3.5">
+          <div className="flex items-center justify-between text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">
             <span>Local Data Lake</span>
-            <Database className="w-3.5 h-3.5 text-emerald-400" />
+            <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
           </div>
           <div className="mt-1.5 flex items-center gap-2">
             {loadingLake ? (
-              <span className="text-xl font-mono font-bold text-slate-400">…</span>
+              <span className="text-xl font-mono font-bold text-slate-600 dark:text-slate-400">…</span>
             ) : lakeStatus?.lake_ready ? (
-              <span className="inline-flex items-center gap-1.5 text-sm font-mono font-bold text-emerald-400">
+              <span className="inline-flex items-center gap-1.5 text-sm font-mono font-bold text-emerald-600 dark:text-emerald-400">
                 <CheckCircle2 className="w-4 h-4" />
                 READY
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 text-sm font-mono font-bold text-amber-400">
+              <span className="inline-flex items-center gap-1.5 text-sm font-mono font-bold text-amber-600 dark:text-amber-400">
                 <XCircle className="w-4 h-4" />
                 {lakeError ? 'UNAVAILABLE' : 'NOT READY'}
               </span>
@@ -630,7 +632,7 @@ function AlertsTerminalInner() {
 
       {/* Section Tabs */}
       <div
-        className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3"
+        className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3"
         role="tablist"
         aria-label="Filings, Alerts and Lake Sync sections"
       >
@@ -641,13 +643,13 @@ function AlertsTerminalInner() {
           onClick={() => setActiveTab('wire')}
           className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-mono font-semibold border transition-colors ${
             activeTab === 'wire'
-              ? 'bg-amber-500/15 text-amber-300 border-amber-500/50'
-              : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/50'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:text-slate-800 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
           }`}
         >
           <Newspaper className="w-3.5 h-3.5" />
           <span>Filings &amp; Deals Wire</span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-950/70 text-[10px]">
+          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950/70 text-[10px]">
             {filings.length + deals.length}
           </span>
         </button>
@@ -659,13 +661,13 @@ function AlertsTerminalInner() {
           onClick={() => setActiveTab('alerts')}
           className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-mono font-semibold border transition-colors ${
             activeTab === 'alerts'
-              ? 'bg-amber-500/15 text-amber-300 border-amber-500/50'
-              : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/50'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:text-slate-800 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
           }`}
         >
           <Bell className="w-3.5 h-3.5" />
           <span>Local Alert Rules</span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-950/70 text-[10px]">
+          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950/70 text-[10px]">
             {rules.length}
           </span>
         </button>
@@ -677,8 +679,8 @@ function AlertsTerminalInner() {
           onClick={() => setActiveTab('lake')}
           className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-mono font-semibold border transition-colors ${
             activeTab === 'lake'
-              ? 'bg-amber-500/15 text-amber-300 border-amber-500/50'
-              : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200 hover:border-slate-700'
+              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/50'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:text-slate-800 dark:hover:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
           }`}
         >
           <Database className="w-3.5 h-3.5" />
@@ -690,7 +692,7 @@ function AlertsTerminalInner() {
       {activeTab === 'wire' && (
         <div className="space-y-6">
           {/* Ticker Filter Controls */}
-          <div className="rounded-xl bg-slate-900/70 border border-slate-800 p-4 space-y-3">
+          <div className="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
             <form
               onSubmit={handleApplyTicker}
               className="flex flex-col sm:flex-row sm:items-center gap-3"
@@ -702,20 +704,20 @@ function AlertsTerminalInner() {
                   value={tickerInput}
                   onChange={(e) => setTickerInput(e.target.value.toUpperCase())}
                   placeholder="Filter by ticker (e.g. RELIANCE, TCS)..."
-                  className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-amber-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500 uppercase"
+                  className="w-full pl-9 pr-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-amber-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500 uppercase"
                   aria-label="Filter filings and deals by ticker"
                 />
               </div>
 
               <div className="flex items-center gap-2">
-                <label className="text-[11px] font-mono text-slate-400" htmlFor="wire-limit">
+                <label className="text-[11px] font-mono text-slate-600 dark:text-slate-400" htmlFor="wire-limit">
                   Limit
                 </label>
                 <select
                   id="wire-limit"
                   value={wireLimit}
                   onChange={(e) => setWireLimit(Number(e.target.value))}
-                  className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-200 focus:outline-none focus:border-amber-500"
+                  className="px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-amber-500"
                 >
                   <option value={25}>25</option>
                   <option value={50}>50</option>
@@ -724,16 +726,17 @@ function AlertsTerminalInner() {
 
                 <button
                   type="submit"
-                  className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-mono font-bold transition-colors"
+                  aria-label="Apply Filter — Filter <GO>"
+                  className="px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold transition-colors"
                 >
-                  Filter &lt;GO&gt;
+                  Apply Filter
                 </button>
 
                 {appliedTicker && (
                   <button
                     type="button"
                     onClick={() => handleSelectPresetTicker('ALL')}
-                    className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-mono transition-colors"
+                    className="px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-mono transition-colors"
                   >
                     Clear
                   </button>
@@ -752,8 +755,8 @@ function AlertsTerminalInner() {
                     onClick={() => handleSelectPresetTicker(preset)}
                     className={`px-2.5 py-1 rounded text-[11px] font-mono font-semibold border transition-colors ${
                       isSelected
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
-                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                        ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50'
+                        : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                   >
                     {preset}
@@ -764,26 +767,36 @@ function AlertsTerminalInner() {
           </div>
 
           {/* Corporate Filings Wire */}
-          <section className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <section className="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Newspaper className="w-4 h-4 text-amber-400" />
-                <h2 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                <Newspaper className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-mono font-bold text-slate-900 dark:text-white uppercase tracking-wide">
                   Corporate Filings Wire
                 </h2>
               </div>
-              <span className="text-[11px] font-mono text-slate-400">
+              <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
                 {loadingFilings ? 'Loading…' : `${filings.length} filings`}
               </span>
             </div>
 
             {filingsError ? (
-              <div className="p-4 flex items-center gap-2 text-xs font-mono text-rose-300 bg-rose-950/30">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{filingsError}</span>
+              <div className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/30">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span>{filingsError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchWire(appliedTicker, wireLimit)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-sans font-semibold transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
               </div>
             ) : loadingFilings ? (
-              <div className="p-6 text-center text-xs font-mono text-slate-400">
+              <div className="p-6 text-center text-xs font-mono text-slate-600 dark:text-slate-400">
                 Loading corporate filings…
               </div>
             ) : filings.length === 0 ? (
@@ -791,7 +804,7 @@ function AlertsTerminalInner() {
                 No corporate filings found{appliedTicker ? ` for ${appliedTicker}` : ''}.
               </div>
             ) : (
-              <div className="divide-y divide-slate-800/80 max-h-[420px] overflow-y-auto">
+              <div className="divide-y divide-slate-200 dark:divide-slate-800/80 max-h-[420px] overflow-y-auto">
                 {filings.map((item, idx) => {
                   const filingDate = item.date ?? item.filing_date ?? item.published_at ?? 'N/A';
                   const ticker = (item.ticker ?? item.symbol ?? 'N/A').toUpperCase();
@@ -804,23 +817,26 @@ function AlertsTerminalInner() {
                   return (
                     <div
                       key={item.id ?? `${ticker}-${filingDate}-${idx}`}
-                      className="px-4 py-3 hover:bg-slate-800/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      className="px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                     >
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums">
                             {filingDate}
                           </span>
-                          <span className="px-1.5 py-0.5 text-[11px] font-mono font-bold rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                          <Link
+                            href={`/dashboard/equity-research?ticker=${encodeURIComponent(ticker)}`}
+                            className="px-1.5 py-0.5 text-[11px] font-mono font-bold rounded bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 hover:bg-blue-500/25 transition-colors"
+                          >
                             {ticker}
-                          </span>
+                          </Link>
                           {category && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-800 text-slate-300 border border-slate-700">
+                            <span className="px-1.5 py-0.5 text-[10px] font-mono uppercase rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
                               {category}
                             </span>
                           )}
                         </div>
-                        <p className="text-xs sm:text-sm text-slate-100 break-words">{headline}</p>
+                        <p className="text-xs sm:text-sm text-slate-900 dark:text-slate-100 break-words">{headline}</p>
                       </div>
 
                       {safeLink && (
@@ -828,7 +844,7 @@ function AlertsTerminalInner() {
                           href={safeLink}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 shrink-0 px-2.5 py-1 rounded bg-slate-950 border border-slate-700 hover:border-amber-500/60 text-[11px] font-mono text-amber-300 transition-colors self-start sm:self-center"
+                          className="inline-flex items-center gap-1 shrink-0 px-2.5 py-1 rounded bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 hover:border-amber-500/60 text-[11px] font-mono text-amber-700 dark:text-amber-300 transition-colors self-start sm:self-center"
                         >
                           <span>Source</span>
                           <ExternalLink className="w-3 h-3" />
@@ -842,26 +858,37 @@ function AlertsTerminalInner() {
           </section>
 
           {/* Bulk / Block Deals Table */}
-          <section className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <section className="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Filter className="w-4 h-4 text-cyan-400" />
-                <h2 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                <Filter className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                <h2 className="text-sm font-mono font-bold text-slate-900 dark:text-white uppercase tracking-wide">
                   Bulk &amp; Block Deals Tape
                 </h2>
+                <MetricHelp metricKey="delivery_spike" />
               </div>
-              <span className="text-[11px] font-mono text-slate-400">
+              <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
                 {loadingDeals ? 'Loading…' : `${deals.length} deals`}
               </span>
             </div>
 
             {dealsError ? (
-              <div className="p-4 flex items-center gap-2 text-xs font-mono text-rose-300 bg-rose-950/30">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{dealsError}</span>
+              <div className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/30">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span>{dealsError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchWire(appliedTicker, wireLimit)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-sans font-semibold transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
               </div>
             ) : loadingDeals ? (
-              <div className="p-6 text-center text-xs font-mono text-slate-400">
+              <div className="p-6 text-center text-xs font-mono text-slate-600 dark:text-slate-400">
                 Loading bulk/block deals…
               </div>
             ) : deals.length === 0 ? (
@@ -870,9 +897,9 @@ function AlertsTerminalInner() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full text-left border-collapse tabular-nums">
                   <thead>
-                    <tr className="bg-slate-950/80 border-b border-slate-800 text-[11px] font-mono uppercase text-slate-400">
+                    <tr className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">
                       <th className="px-4 py-2.5">Date</th>
                       <th className="px-4 py-2.5">Symbol</th>
                       <th className="px-4 py-2.5">Client</th>
@@ -881,7 +908,7 @@ function AlertsTerminalInner() {
                       <th className="px-4 py-2.5 text-right">Price</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70 text-xs font-mono">
                     {deals.map((deal, idx) => {
                       const dealDate = deal.date ?? deal.deal_date ?? deal.trade_date ?? 'N/A';
                       const symbol = (deal.symbol ?? deal.ticker ?? 'N/A').toUpperCase();
@@ -908,34 +935,39 @@ function AlertsTerminalInner() {
                       return (
                         <tr
                           key={deal.id ?? `${symbol}-${dealDate}-${idx}`}
-                          className="hover:bg-slate-800/40 transition-colors"
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                         >
-                          <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap tabular-nums">
+                          <td className="px-4 py-2.5 text-slate-600 dark:text-slate-400 whitespace-nowrap tabular-nums">
                             {dealDate}
                           </td>
-                          <td className="px-4 py-2.5 font-bold text-amber-300 whitespace-nowrap">
-                            {symbol}
+                          <td className="px-4 py-2.5 font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                            <Link
+                              href={`/dashboard/equity-research?ticker=${encodeURIComponent(symbol)}`}
+                              className="hover:underline"
+                            >
+                              {symbol}
+                            </Link>
                           </td>
-                          <td className="px-4 py-2.5 text-slate-200 max-w-xs truncate" title={client}>
+                          <td className="px-4 py-2.5 text-slate-800 dark:text-slate-200 max-w-xs truncate" title={client}>
                             {client}
                           </td>
                           <td className="px-4 py-2.5 whitespace-nowrap">
                             <span
                               className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                                 isBuy
-                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                                   : isSell
-                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/40'
-                                  : 'bg-slate-800 text-slate-300 border-slate-700'
+                                  ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/40'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
                               }`}
                             >
                               {rawSide}
                             </span>
                           </td>
-                          <td className="px-4 py-2.5 text-right text-slate-100 tabular-nums whitespace-nowrap">
+                          <td className="px-4 py-2.5 text-right text-slate-900 dark:text-slate-100 tabular-nums whitespace-nowrap">
                             {formatInt(qty)}
                           </td>
-                          <td className="px-4 py-2.5 text-right text-slate-100 tabular-nums whitespace-nowrap">
+                          <td className="px-4 py-2.5 text-right text-slate-900 dark:text-slate-100 tabular-nums whitespace-nowrap">
                             {formatInr(price)}
                           </td>
                         </tr>
@@ -953,19 +985,19 @@ function AlertsTerminalInner() {
       {activeTab === 'alerts' && (
         <div className="space-y-6">
           {/* Create Alert Rule Form */}
-          <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-4 space-y-4">
+          <section className="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-4 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Plus className="w-4 h-4 text-amber-400" />
-                <h2 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                <Plus className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-mono font-bold text-slate-900 dark:text-white uppercase tracking-wide">
                   Create Local Alert Rule
                 </h2>
               </div>
             </div>
 
             {ruleActionError && (
-              <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/40 flex items-center gap-2 text-xs font-mono text-rose-300">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-500/40 flex items-center gap-2 text-xs font-mono text-rose-700 dark:text-rose-300">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
                 <span>{ruleActionError}</span>
               </div>
             )}
@@ -977,7 +1009,7 @@ function AlertsTerminalInner() {
               <div>
                 <label
                   htmlFor="alert-ticker"
-                  className="block text-[11px] font-mono uppercase text-slate-400 mb-1"
+                  className="block text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400 mb-1"
                 >
                   Ticker
                 </label>
@@ -988,14 +1020,14 @@ function AlertsTerminalInner() {
                   value={formTicker}
                   onChange={(e) => setFormTicker(e.target.value.toUpperCase())}
                   placeholder="RELIANCE"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-amber-100 uppercase focus:outline-none focus:border-amber-500"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-amber-100 uppercase focus:outline-none focus:border-amber-500"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="alert-rule-type"
-                  className="block text-[11px] font-mono uppercase text-slate-400 mb-1"
+                  className="block text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400 mb-1"
                 >
                   Rule Type
                 </label>
@@ -1003,7 +1035,7 @@ function AlertsTerminalInner() {
                   id="alert-rule-type"
                   value={formRuleType}
                   onChange={(e) => setFormRuleType(e.target.value as AlertRuleType)}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
                 >
                   {RULE_TYPE_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -1016,7 +1048,7 @@ function AlertsTerminalInner() {
               <div>
                 <label
                   htmlFor="alert-threshold"
-                  className="block text-[11px] font-mono uppercase text-slate-400 mb-1"
+                  className="block text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400 mb-1"
                 >
                   Threshold ({selectedRuleMeta.unit === 'INR' ? '₹' : '%'})
                 </label>
@@ -1028,14 +1060,14 @@ function AlertsTerminalInner() {
                   value={formThreshold}
                   onChange={(e) => setFormThreshold(e.target.value)}
                   placeholder={selectedRuleMeta.placeholder}
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100 tabular-nums focus:outline-none focus:border-amber-500"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-amber-500"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="alert-label"
-                  className="block text-[11px] font-mono uppercase text-slate-400 mb-1"
+                  className="block text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400 mb-1"
                 >
                   Label (Optional)
                 </label>
@@ -1045,7 +1077,7 @@ function AlertsTerminalInner() {
                   value={formLabel}
                   onChange={(e) => setFormLabel(e.target.value)}
                   placeholder="Breakout watch"
-                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
                 />
               </div>
 
@@ -1061,14 +1093,14 @@ function AlertsTerminalInner() {
           </section>
 
           {/* Rules Table + Evaluate Now */}
-          <section className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <section className="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-rose-400" />
-                <h2 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                <Bell className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                <h2 className="text-sm font-mono font-bold text-slate-900 dark:text-white uppercase tracking-wide">
                   Configured Alert Rules
                 </h2>
-                <span className="text-[11px] font-mono text-slate-400">
+                <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
                   ({enabledRulesCount} active / {rules.length} total)
                 </span>
               </div>
@@ -1085,12 +1117,22 @@ function AlertsTerminalInner() {
             </div>
 
             {rulesError ? (
-              <div className="p-4 flex items-center gap-2 text-xs font-mono text-rose-300 bg-rose-950/30">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{rulesError}</span>
+              <div className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/30">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span>{rulesError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void fetchRules()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-sans font-semibold transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
               </div>
             ) : loadingRules ? (
-              <div className="p-6 text-center text-xs font-mono text-slate-400">
+              <div className="p-6 text-center text-xs font-mono text-slate-600 dark:text-slate-400">
                 Loading alert rules…
               </div>
             ) : rules.length === 0 ? (
@@ -1099,9 +1141,9 @@ function AlertsTerminalInner() {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full text-left border-collapse tabular-nums">
                   <thead>
-                    <tr className="bg-slate-950/80 border-b border-slate-800 text-[11px] font-mono uppercase text-slate-400">
+                    <tr className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">
                       <th className="px-4 py-2.5">Ticker</th>
                       <th className="px-4 py-2.5">Rule Type</th>
                       <th className="px-4 py-2.5 text-right">Threshold</th>
@@ -1110,24 +1152,24 @@ function AlertsTerminalInner() {
                       <th className="px-4 py-2.5 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/70 text-xs font-mono">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70 text-xs font-mono">
                     {rules.map((rule) => {
                       const isBusy = busyRuleId === rule.id;
                       return (
                         <tr
                           key={rule.id}
-                          className="hover:bg-slate-800/40 transition-colors"
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                         >
-                          <td className="px-4 py-2.5 font-bold text-amber-300 whitespace-nowrap">
+                          <td className="px-4 py-2.5 font-bold text-amber-700 dark:text-amber-300 whitespace-nowrap">
                             {rule.ticker}
                           </td>
-                          <td className="px-4 py-2.5 text-slate-200 whitespace-nowrap">
+                          <td className="px-4 py-2.5 text-slate-800 dark:text-slate-200 whitespace-nowrap">
                             {getRuleTypeLabel(rule.rule_type)}
                           </td>
-                          <td className="px-4 py-2.5 text-right text-slate-100 tabular-nums whitespace-nowrap">
+                          <td className="px-4 py-2.5 text-right text-slate-900 dark:text-slate-100 tabular-nums whitespace-nowrap">
                             {formatThreshold(rule.rule_type, rule.threshold)}
                           </td>
-                          <td className="px-4 py-2.5 text-slate-300 max-w-xs truncate">
+                          <td className="px-4 py-2.5 text-slate-700 dark:text-slate-300 max-w-xs truncate">
                             {rule.label || '—'}
                           </td>
                           <td className="px-4 py-2.5 whitespace-nowrap">
@@ -1137,8 +1179,8 @@ function AlertsTerminalInner() {
                               onClick={() => handleToggleRule(rule)}
                               className={`px-2.5 py-0.5 rounded text-[10px] font-bold border transition-colors disabled:opacity-50 ${
                                 rule.enabled
-                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
-                                  : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-slate-200'
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700 hover:text-slate-800 dark:hover:text-slate-200'
                               }`}
                             >
                               {rule.enabled ? 'ENABLED' : 'PAUSED'}
@@ -1149,7 +1191,7 @@ function AlertsTerminalInner() {
                               type="button"
                               disabled={isBusy}
                               onClick={() => handleDeleteRule(rule)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 border border-slate-700 hover:border-rose-500/60 text-slate-400 hover:text-rose-300 transition-colors disabled:opacity-50"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 hover:border-rose-500/60 text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-300 transition-colors disabled:opacity-50"
                               aria-label={`Delete alert rule for ${rule.ticker}`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1166,36 +1208,46 @@ function AlertsTerminalInner() {
           </section>
 
           {/* Triggered Alerts Output */}
-          <section className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+          <section className="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <ShieldAlert className="w-4 h-4 text-amber-400" />
-                <h2 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-mono font-bold text-slate-900 dark:text-white uppercase tracking-wide">
                   Evaluation Output &amp; Triggered Alerts
                 </h2>
               </div>
               {evalResult && (
-                <span className="text-[11px] font-mono text-slate-400">
+                <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400">
                   Evaluated: {formatInt(evalResult.evaluated_count ?? evalResult.evaluated ?? rules.length)} | Triggered: {formatInt(triggeredAlerts.length)}
                 </span>
               )}
             </div>
 
             {evalError ? (
-              <div className="p-4 flex items-center gap-2 text-xs font-mono text-rose-300 bg-rose-950/30">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{evalError}</span>
+              <div className="p-4 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/30">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <span>{evalError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleEvaluateRules()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-sans font-semibold transition-colors"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
               </div>
             ) : !evalResult ? (
               <div className="p-6 text-center text-xs font-mono text-slate-500">
-                Click <span className="text-emerald-400 font-semibold">Evaluate Now</span> to run all enabled alert rules against local market &amp; fundamentals data.
+                Click <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Evaluate Now</span> to run all enabled alert rules against local market &amp; fundamentals data.
               </div>
             ) : triggeredAlerts.length === 0 ? (
-              <div className="p-6 text-center text-xs font-mono text-emerald-300">
+              <div className="p-6 text-center text-xs font-mono text-emerald-700 dark:text-emerald-300">
                 All enabled rules evaluated cleanly — 0 alerts triggered.
               </div>
             ) : (
-              <div className="divide-y divide-slate-800/80">
+              <div className="divide-y divide-slate-200 dark:divide-slate-800/80">
                 {triggeredAlerts.map((alert, idx) => {
                   const observed = isFiniteNum(alert.current_value)
                     ? alert.current_value
@@ -1206,30 +1258,33 @@ function AlertsTerminalInner() {
                   return (
                     <div
                       key={alert.rule_id ?? alert.id ?? `${alert.ticker}-${idx}`}
-                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-rose-950/15"
+                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-rose-50/70 dark:bg-rose-950/15"
                     >
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="px-1.5 py-0.5 text-[11px] font-mono font-bold rounded bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                          <span className="px-1.5 py-0.5 text-[11px] font-mono font-bold rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/40">
                             TRIGGERED
                           </span>
-                          <span className="text-xs font-mono font-bold text-amber-300">
+                          <Link
+                            href={`/dashboard/equity-research?ticker=${encodeURIComponent(alert.ticker)}`}
+                            className="text-xs font-mono font-bold text-amber-700 dark:text-amber-300 hover:underline"
+                          >
                             {alert.ticker}
-                          </span>
-                          <span className="text-xs font-mono text-slate-300">
+                          </Link>
+                          <span className="text-xs font-mono text-slate-700 dark:text-slate-300">
                             {getRuleTypeLabel(alert.rule_type)}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-200">
+                        <p className="text-xs text-slate-800 dark:text-slate-200">
                           {alert.message || alert.label || 'Threshold breached'}
                         </p>
                       </div>
 
                       <div className="text-xs font-mono text-right tabular-nums space-y-0.5 shrink-0">
-                        <div className="text-rose-300">
+                        <div className="text-rose-700 dark:text-rose-300">
                           Observed: {formatThreshold(alert.rule_type, observed)}
                         </div>
-                        <div className="text-slate-400">
+                        <div className="text-slate-600 dark:text-slate-400">
                           Threshold: {formatThreshold(alert.rule_type, alert.threshold)}
                         </div>
                       </div>
@@ -1244,16 +1299,16 @@ function AlertsTerminalInner() {
 
       {/* TAB 3: Local Data Lake Freshness & Sync Panel */}
       {activeTab === 'lake' && (
-        <section className="rounded-xl bg-slate-900/70 border border-slate-800 p-5 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+        <section className="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 p-5 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <Database className="w-4 h-4 text-emerald-400" />
-                <h2 className="text-sm font-mono font-bold text-white uppercase tracking-wide">
+                <Database className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h2 className="text-sm font-mono font-bold text-slate-900 dark:text-white uppercase tracking-wide">
                   Local Data Lake Freshness &amp; Sync
                 </h2>
               </div>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 Monitor DuckDB/Parquet local lake readiness and trigger an immediate background refresh.
               </p>
             </div>
@@ -1263,7 +1318,7 @@ function AlertsTerminalInner() {
                 type="button"
                 onClick={fetchLakeStatus}
                 disabled={loadingLake}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-xs font-mono text-slate-300 transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-mono text-slate-700 dark:text-slate-300 transition-colors disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingLake ? 'animate-spin' : ''}`} />
                 <span>Check Status</span>
@@ -1282,62 +1337,72 @@ function AlertsTerminalInner() {
           </div>
 
           {lakeError && (
-            <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/40 flex items-center gap-2 text-xs font-mono text-rose-300">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-              <span>{lakeError}</span>
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-rose-700 dark:text-rose-300">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span>{lakeError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void fetchLakeStatus()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-sans font-semibold transition-colors"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Retry
+              </button>
             </div>
           )}
 
           {lakeRefreshError && (
-            <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-500/40 flex items-center gap-2 text-xs font-mono text-rose-300">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-500/40 flex items-center gap-2 text-xs font-mono text-rose-700 dark:text-rose-300">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
               <span>{lakeRefreshError}</span>
             </div>
           )}
 
           {lakeRefreshMessage && (
-            <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-500/40 flex items-center gap-2 text-xs font-mono text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-500/40 flex items-center gap-2 text-xs font-mono text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <span>{lakeRefreshMessage}</span>
             </div>
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-lg bg-slate-950/90 border border-slate-800 p-4 space-y-1">
-              <div className="text-[11px] font-mono uppercase text-slate-400">lake_ready</div>
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">Lake Readiness</div>
               <div className="text-base font-mono font-bold">
                 {loadingLake ? (
-                  <span className="text-slate-400">Loading…</span>
+                  <span className="text-slate-600 dark:text-slate-400">Loading…</span>
                 ) : lakeStatus?.lake_ready ? (
-                  <span className="text-emerald-400">TRUE (Ready)</span>
+                  <span className="text-emerald-600 dark:text-emerald-400">TRUE (Ready)</span>
                 ) : (
-                  <span className="text-amber-400">
+                  <span className="text-amber-600 dark:text-amber-400">
                     {lakeStatus ? 'FALSE (Not Ready)' : 'N/A'}
                   </span>
                 )}
               </div>
             </div>
 
-            <div className="rounded-lg bg-slate-950/90 border border-slate-800 p-4 space-y-1">
-              <div className="text-[11px] font-mono uppercase text-slate-400 flex items-center gap-1">
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400 flex items-center gap-1">
                 <Clock className="w-3 h-3" />
                 <span>last_run_at</span>
               </div>
-              <div className="text-sm font-mono font-semibold text-slate-100 tabular-nums">
+              <div className="text-sm font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                 {loadingLake ? 'Loading…' : formatTimestamp(lakeStatus?.last_run_at)}
               </div>
             </div>
 
-            <div className="rounded-lg bg-slate-950/90 border border-slate-800 p-4 space-y-1">
-              <div className="text-[11px] font-mono uppercase text-slate-400">last_status</div>
-              <div className="text-sm font-mono font-bold text-amber-300 uppercase">
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">last_status</div>
+              <div className="text-sm font-mono font-bold text-amber-700 dark:text-amber-300 uppercase">
                 {loadingLake ? 'Loading…' : lakeStatus?.last_status || 'N/A'}
               </div>
             </div>
 
-            <div className="rounded-lg bg-slate-950/90 border border-slate-800 p-4 space-y-1">
-              <div className="text-[11px] font-mono uppercase text-slate-400">interval_minutes</div>
-              <div className="text-base font-mono font-bold text-slate-100 tabular-nums">
+            <div className="rounded-lg bg-slate-50 dark:bg-slate-950/90 border border-slate-200 dark:border-slate-800 p-4 space-y-1">
+              <div className="text-[11px] font-mono uppercase text-slate-600 dark:text-slate-400">interval_minutes</div>
+              <div className="text-base font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                 {loadingLake
                   ? 'Loading…'
                   : isFiniteNum(lakeStatus?.interval_minutes)
@@ -1348,7 +1413,7 @@ function AlertsTerminalInner() {
           </div>
 
           {lakeStatus?.error && (
-            <div className="p-3 rounded-lg bg-amber-950/30 border border-amber-500/40 text-xs font-mono text-amber-200">
+            <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-500/40 text-xs font-mono text-amber-800 dark:text-amber-200">
               Last Sync Error: {lakeStatus.error}
             </div>
           )}
@@ -1362,7 +1427,7 @@ export default function AlertsTerminalPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-slate-950 text-slate-400 p-6 font-mono text-xs">
+        <div className="py-6 text-slate-600 dark:text-slate-400 font-mono text-xs">
           Loading Filings, Alerts &amp; Lake Sync Terminal…
         </div>
       }

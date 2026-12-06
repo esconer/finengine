@@ -6,7 +6,9 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
+import Link from 'next/link';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import {
   SectionProvenance,
   sectionCoverage,
@@ -16,9 +18,11 @@ import {
   dataApi,
   portfolioApi,
   type BacktestResponse,
+  type CovEstimator,
   type HrpFastResponse,
+  type RebalanceCostAndTaxSummary,
 } from '@/lib/api';
-import { useAnalyticsStore, usePortfolioStore } from '@/lib/store';
+import { useAnalyticsStore, usePortfolioStore, useUIStore } from '@/lib/store';
 import {
   SlidersHorizontal,
   AlertTriangle,
@@ -169,6 +173,8 @@ type RebalanceResult = {
     shares_delta: number | null;
   }>;
   weight_normalization?: NormalizationBlock | null;
+  cost_and_tax_summary?: RebalanceCostAndTaxSummary | null;
+  inflow_only_inr?: number | null;
 };
 
 /**
@@ -256,8 +262,17 @@ const STRATEGIES = [
   },
 ] as const;
 
+const COV_ESTIMATOR_OPTIONS: ReadonlyArray<{ id: CovEstimator; label: string }> = [
+  { id: 'sample', label: 'Sample' },
+  { id: 'ledoit_wolf', label: 'Ledoit-Wolf' },
+  { id: 'oas', label: 'OAS' },
+];
+
 export default function OptimizePage() {
+  const experienceMode = useUIStore((s) => s?.experienceMode);
+  const isProMode = experienceMode === 'pro';
   const [strategy, setStrategy] = useState<string>('hrp');
+  const [covEstimator, setCovEstimator] = useState<CovEstimator>('sample');
   const [result, setResult] = useState<OptimizeResult | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -281,7 +296,11 @@ export default function OptimizePage() {
     setRunning(true);
     setError(null);
     try {
-      const data = await analyticsApi.runOptimization({ strategy });
+      const payload: { strategy: string; cov_estimator?: CovEstimator } = { strategy };
+      if (isProMode) {
+        payload.cov_estimator = covEstimator;
+      }
+      const data = await analyticsApi.runOptimization(payload);
       setResult(data);
     } catch (err) {
       setResult(null);
@@ -462,6 +481,7 @@ export default function OptimizePage() {
   // -------------------------------------------------------------------------
   const [showApplyTicket, setShowApplyTicket] = useState(false);
   const [applyInProgress, setApplyInProgress] = useState(false);
+  const [inflowOnlyInput, setInflowOnlyInput] = useState('');
   // A dry run authorises exactly one apply of exactly one target. Each of these
   // is stored against the `resultKey` it was produced for, so a new run
   // invalidates it by derivation rather than by a reset effect.
@@ -557,7 +577,20 @@ export default function OptimizePage() {
     setSimulation(null);
     setApplySuccess(null);
     setApplyError(null);
+    setInflowOnlyInput('');
   };
+
+  const parsedInflowOnlyInr = useMemo(() => {
+    const trimmed = inflowOnlyInput.trim();
+    if (!trimmed) return 0;
+    const val = Number(trimmed);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  }, [inflowOnlyInput]);
+
+  const fmtInr = (v: number | null | undefined) =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? `₹${v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : NOT_AVAILABLE;
 
   // The apply ticket declares `role="dialog"`, so Escape has to dismiss it. It
   // is NOT portalled through Radix — it is an inline panel with no overlay and
@@ -588,7 +621,12 @@ export default function OptimizePage() {
     setApplySuccess(null);
     setSimulation(null);
     try {
-      const dry = await portfolioApi.rebalancePortfolio(applyTarget.weights, true);
+      const dry =
+        parsedInflowOnlyInr > 0
+          ? await portfolioApi.rebalancePortfolio(applyTarget.weights, true, {
+              inflow_only_inr: parsedInflowOnlyInr,
+            })
+          : await portfolioApi.rebalancePortfolio(applyTarget.weights, true);
       setSimulation({ key: resultKey, data: dry });
     } catch (err) {
       setApplyError({ key: resultKey, text: `Simulation failed: ${errorText(err, 'Unknown error')}` });
@@ -619,7 +657,12 @@ export default function OptimizePage() {
     setApplyInProgress(true);
     setApplyError(null);
     try {
-      const done = await portfolioApi.rebalancePortfolio(applyTarget.weights, false);
+      const done =
+        parsedInflowOnlyInr > 0
+          ? await portfolioApi.rebalancePortfolio(applyTarget.weights, false, {
+              inflow_only_inr: parsedInflowOnlyInr,
+            })
+          : await portfolioApi.rebalancePortfolio(applyTarget.weights, false);
       setApplySuccess({
         key: resultKey,
         text: done?.message || 'Portfolio rebalanced from the optimizer trade list.',
@@ -695,10 +738,45 @@ export default function OptimizePage() {
             </button>
           ))}
         </div>
+        {isProMode && (
+          <div
+            data-testid="cov-estimator-control"
+            className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 px-4 py-3"
+          >
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-gray-800 dark:text-gray-200">
+                Covariance Estimator
+              </span>
+              <MetricHelp metricKey="cov_shrinkage" />
+            </div>
+            <div
+              role="group"
+              aria-label="Covariance Estimator"
+              className="inline-flex rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 p-0.5"
+            >
+              {COV_ESTIMATOR_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={running}
+                  aria-pressed={covEstimator === opt.id}
+                  onClick={() => setCovEstimator(opt.id)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    covEstimator === opt.id
+                      ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'
+                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <button
           onClick={runOptimization}
           disabled={running}
-          className="inline-flex items-center px-5 py-2.5 bg-slate-800 hover:bg-slate-700 disabled:bg-gray-400 dark:disabled:bg-gray-600 text-white font-medium rounded-lg transition-colors"
+          className="inline-flex items-center px-5 py-2.5 bg-slate-800 hover:bg-slate-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 disabled:bg-gray-400 dark:disabled:bg-gray-600 text-white font-medium rounded-lg transition-colors"
         >
           <RefreshCw
             className={`w-4 h-4 mr-2 ${running ? 'animate-spin' : ''}`}
@@ -896,11 +974,11 @@ export default function OptimizePage() {
                       if (active && payload && payload.length) {
                         const data = payload[0].payload;
                         return (
-                          <div className="bg-slate-900 border border-slate-700 rounded-lg p-3 shadow-xl text-xs text-slate-200">
-                            <p className="font-semibold text-white mb-1">{data.name}</p>
-                            <p>Expected Volatility: <span className="text-emerald-400 font-mono font-medium">{data.volatility}%</span></p>
-                            <p>Expected Return: <span className="text-blue-400 font-mono font-medium">{data.return}%</span></p>
-                            {data.sharpe && <p>Sharpe Ratio: <span className="text-purple-400 font-mono font-medium">{data.sharpe}</span></p>}
+                          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-3 shadow-xl text-xs text-slate-800 dark:text-slate-200">
+                            <p className="font-semibold text-slate-900 dark:text-white mb-1">{data.name}</p>
+                            <p>Expected Volatility: <span className="text-emerald-700 dark:text-emerald-400 font-mono tabular-nums font-medium">{data.volatility}%</span></p>
+                            <p>Expected Return: <span className="text-blue-700 dark:text-blue-400 font-mono tabular-nums font-medium">{data.return}%</span></p>
+                            {data.sharpe && <p>Sharpe Ratio: <span className="text-purple-700 dark:text-purple-400 font-mono tabular-nums font-medium">{data.sharpe}</span></p>}
                           </div>
                         );
                       }
@@ -912,6 +990,7 @@ export default function OptimizePage() {
                     name="Optimal Portfolio"
                     data={optimalPoint}
                     fill="#10b981"
+                    isAnimationActive={false}
                   >
                     <Cell fill="#10b981" stroke="#059669" strokeWidth={2} />
                   </Scatter>
@@ -990,12 +1069,26 @@ export default function OptimizePage() {
                       ? 'Open the rebalance ticket'
                       : executionBlockReason || undefined
                   }
-                  className="inline-flex items-center px-5 py-2.5 bg-slate-800 hover:bg-slate-700 disabled:bg-gray-400 dark:disabled:bg-gray-600 text-white font-medium rounded-lg transition-colors"
+                  className="inline-flex items-center px-5 py-2.5 bg-slate-800 hover:bg-slate-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 disabled:bg-gray-400 dark:disabled:bg-gray-600 text-white font-medium rounded-lg transition-colors"
                 >
                   <ShieldCheck className="w-4 h-4 mr-2" aria-hidden={false} />
                   Apply these trades
                 </button>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+                <div className="flex flex-wrap items-center gap-2 mt-3 text-xs">
+                  <Link
+                    href="/dashboard/backtest"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 font-semibold transition-colors"
+                  >
+                    <span>Backtest This Strategy</span>
+                  </Link>
+                  <Link
+                    href="/dashboard/action-center"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                  >
+                    <span>Open Action Center</span>
+                  </Link>
+                </div>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 tabular-nums">
                   Submits the reconciled trade list above as a target vector:{' '}
                   {Object.keys(applyTarget?.weights ?? {}).length} legs named, gross{' '}
                   {fmtPct(applyTarget?.grossExposure ?? null)} of the book.
@@ -1116,6 +1209,38 @@ export default function OptimizePage() {
                 </div>
               )}
 
+              {/* Optional New Cash Only (Inflow) Rebalancing */}
+              <div className="mb-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 p-3">
+                <div className="flex items-center gap-1.5 mb-1.5">
+                  <label
+                    htmlFor="rebalance-inflow-only"
+                    className="text-xs font-semibold text-gray-800 dark:text-gray-200"
+                  >
+                    New Cash Only (₹)
+                  </label>
+                  <MetricHelp metric="inflow_rebalance" />
+                </div>
+                <input
+                  id="rebalance-inflow-only"
+                  data-testid="inflow-only-input"
+                  type="number"
+                  min={0}
+                  step="any"
+                  value={inflowOnlyInput}
+                  disabled={applyInProgress}
+                  onChange={(e) => {
+                    setInflowOnlyInput(e.target.value);
+                    setSimulation(null);
+                    setApplySuccess(null);
+                  }}
+                  placeholder="Optional — e.g. 50000 (leave blank for full rebalance)"
+                  className="w-full sm:w-72 px-3 py-1.5 text-xs font-mono border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+                />
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-1">
+                  Deploy fresh cash into underweight legs without selling existing holdings or triggering capital-gains tax.
+                </p>
+              </div>
+
               {liveSimulation && (
                 <div
                   data-testid="simulation-orders"
@@ -1138,6 +1263,47 @@ export default function OptimizePage() {
                       </li>
                     ))}
                   </ul>
+
+                  {liveSimulation.cost_and_tax_summary && (
+                    <div
+                      data-testid="rebalance-cost-tax-summary"
+                      className="mt-3 pt-3 border-t border-gray-200 dark:border-gray-700 space-y-2"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-200">
+                        <span>Estimated Statutory Charges &amp; Tax Impact</span>
+                        <MetricHelp metric="statutory_charges" />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                        <div className="rounded-md bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 px-2.5 py-2">
+                          <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                            Total Statutory Charges
+                          </div>
+                          <div className="font-mono font-semibold text-gray-900 dark:text-white tabular-nums mt-0.5">
+                            {fmtInr(liveSimulation.cost_and_tax_summary.total_statutory_charges_inr)}
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 px-2.5 py-2">
+                          <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                            Est. Capital Gains Tax
+                          </div>
+                          <div className="font-mono font-semibold text-gray-900 dark:text-white tabular-nums mt-0.5">
+                            {fmtInr(liveSimulation.cost_and_tax_summary.total_estimated_tax_inr)}
+                          </div>
+                        </div>
+                        <div className="rounded-md bg-gray-50 dark:bg-gray-900/60 border border-gray-200 dark:border-gray-700 px-2.5 py-2">
+                          <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                            Total Friction
+                          </div>
+                          <div className="font-mono font-semibold text-amber-700 dark:text-amber-300 tabular-nums mt-0.5">
+                            {typeof liveSimulation.cost_and_tax_summary.total_friction_bps === 'number' &&
+                            Number.isFinite(liveSimulation.cost_and_tax_summary.total_friction_bps)
+                              ? `${liveSimulation.cost_and_tax_summary.total_friction_bps.toFixed(1)} bps`
+                              : NOT_AVAILABLE}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

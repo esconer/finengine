@@ -384,18 +384,29 @@ async def _reject_websocket(websocket: WebSocket) -> None:
     await websocket.close(code=1008)
 
 
+async def _run_cancel_safe(coro) -> None:
+    """Finish an in-flight DB update before propagating cancellation to avoid aiosqlite close deadlocks."""
+    task = asyncio.create_task(coro)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with suppress(Exception, asyncio.CancelledError):
+            await asyncio.shield(task)
+        raise
+
+
 async def background_updates():
     """Background task for sending periodic updates."""
     while True:
         try:
             # Send periodic portfolio updates
-            await send_portfolio_update()
+            await _run_cancel_safe(send_portfolio_update())
 
             # Send periodic analytics updates
-            await send_analytics_update()
+            await _run_cancel_safe(send_analytics_update())
 
             # Send market data updates
-            await send_market_data_update()
+            await _run_cancel_safe(send_market_data_update())
 
             # Wait 30 seconds between updates
             await asyncio.sleep(30)
@@ -658,7 +669,15 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str):
         while True:
             # Receive messages from client
             data = await websocket.receive_text()
-            message = json.loads(data)
+            try:
+                message = json.loads(data)
+            except (json.JSONDecodeError, ValueError):
+                await manager.send_personal_message({
+                    "type": "error",
+                    "detail": "Malformed JSON payload",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }, client_id)
+                continue
             if not isinstance(message, dict):
                 continue
 

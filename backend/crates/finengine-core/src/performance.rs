@@ -122,13 +122,18 @@ pub(crate) fn compute_rolling_sharpe_vol_impl(
 
     let mut sum = 0.0_f64;
     let mut sum_sq = 0.0_f64;
+    let mut peak_sq = 0.0_f64;
     let mut invalid_count: usize = 0;
 
     for i in 0..n {
         let r_in = returns[i];
         if r_in.is_finite() {
+            let r_sq = r_in * r_in;
             sum += r_in;
-            sum_sq += r_in * r_in;
+            sum_sq += r_sq;
+            if r_sq > peak_sq {
+                peak_sq = r_sq;
+            }
         } else {
             invalid_count += 1;
         }
@@ -152,14 +157,20 @@ pub(crate) fn compute_rolling_sharpe_vol_impl(
         if !sum.is_finite() || !sum_sq.is_finite() {
             sum = slice.iter().sum::<f64>();
             sum_sq = slice.iter().map(|&v| v * v).sum::<f64>();
+            peak_sq = slice.iter().fold(0.0_f64, |acc, &v| acc.max(v * v));
         }
 
         let mut mean = sum * inv_w;
         let mut var = (sum_sq - sum * mean) * inv_wm1;
 
         // Guard against floating-point cancellation after large values leave the window
-        if !var.is_finite() || var <= 1.0e-12 * (sum_sq * inv_w + 1.0e-30) {
-            let exact_mean = slice.iter().sum::<f64>() * inv_w;
+        // or when the window mean dominates variance.
+        if !var.is_finite()
+            || var <= 1.0e-9 * (peak_sq + sum_sq * inv_w + 1.0e-30)
+            || sum_sq <= 1.0e-6 * peak_sq
+        {
+            let exact_sum = slice.iter().sum::<f64>();
+            let exact_mean = exact_sum * inv_w;
             mean = exact_mean;
             if exact_mean.is_finite() {
                 let exact_ss: f64 = slice
@@ -170,6 +181,9 @@ pub(crate) fn compute_rolling_sharpe_vol_impl(
                     })
                     .sum();
                 var = exact_ss * inv_wm1;
+                sum = exact_sum;
+                sum_sq = slice.iter().map(|&v| v * v).sum::<f64>();
+                peak_sq = slice.iter().fold(0.0_f64, |acc, &v| acc.max(v * v));
             } else {
                 var = f64::NAN;
             }
@@ -709,5 +723,30 @@ mod tests {
             assert!(vol[idx].is_finite() && vol[idx] > 0.0, "expected recovery at {}, got {}", idx, vol[idx]);
             assert!(sr[idx].is_finite(), "expected finite sharpe at {}, got {}", idx, sr[idx]);
         }
+    }
+
+    #[test]
+    fn test_rolling_sharpe_vol_catastrophic_cancellation_recovery() {
+        let rets = vec![1.0e10, 1.0e10 + 1.0, 0.01, -0.02, 0.03, -0.01, 0.02];
+        let (vol, sr) = compute_rolling_sharpe_vol_impl(&rets, 3, 0.0, 252.0);
+        // Window [0.03, -0.01, 0.02]: mean=0.04/3, var=39/90000, ann_vol=sqrt(39/90000)*sqrt(252) ~= 0.33045423
+        let expected_vol_6 = (39.0_f64 / 90000.0).sqrt() * 252.0_f64.sqrt();
+        assert!(
+            (vol[6] - expected_vol_6).abs() < 1.0e-12,
+            "expected {}, got {}",
+            expected_vol_6,
+            vol[6]
+        );
+        assert!((vol[6] - 0.3305).abs() < 1.0e-4);
+        assert!(sr[6].is_finite());
+
+        // Window [0.01, -0.02, 0.03] at idx 4: mean=0.02/3, var=57/90000
+        let expected_vol_4 = (57.0_f64 / 90000.0).sqrt() * 252.0_f64.sqrt();
+        assert!(
+            (vol[4] - expected_vol_4).abs() < 1.0e-12,
+            "expected {}, got {}",
+            expected_vol_4,
+            vol[4]
+        );
     }
 }

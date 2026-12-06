@@ -7,6 +7,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { MetricCard } from '@/components/ui/MetricCard';
 import {
   Dialog,
@@ -161,11 +162,11 @@ function HelpExplainerModal({
         // to be named explicitly. `gap-0` because the panel spaces its sections
         // with margins, and `sm:rounded-xl` because the wrapper's `sm:rounded-lg`
         // would otherwise win inside its media query.
-        className="max-w-xl gap-0 rounded-xl sm:rounded-xl bg-slate-900 dark:bg-slate-900 border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-100 max-h-[90vh] overflow-y-auto"
+        className="max-w-xl gap-0 rounded-xl sm:rounded-xl bg-white dark:bg-slate-900 dark:bg-slate-900 border-slate-300 dark:border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto"
       >
         <DialogClose asChild>
           <button
-            className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            className="absolute top-4 right-4 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             aria-label="Close explainer"
           >
             <X className="w-5 h-5" />
@@ -176,28 +177,28 @@ function HelpExplainerModal({
           <div className="p-2 bg-rose-500/20 text-rose-400 rounded-lg">
             <Info className="w-6 h-6" />
           </div>
-          <DialogTitle className="text-xl font-bold text-white">{info.title}</DialogTitle>
+          <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white">{info.title}</DialogTitle>
         </div>
 
         <div className="space-y-4 text-sm leading-relaxed">
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-rose-400 uppercase tracking-wider mb-1">What This Means</h4>
-            <p className="text-slate-200">{info.what}</p>
+            <p className="text-slate-800 dark:text-slate-200">{info.what}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-rose-400 uppercase tracking-wider mb-1">How It Is Inferred</h4>
-            <p className="text-slate-300">{info.howInferred}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howInferred}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-rose-400 uppercase tracking-wider mb-1">Why It Is Important</h4>
-            <p className="text-slate-300">{info.whyImportant}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.whyImportant}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-rose-400 uppercase tracking-wider mb-1">How To Interpret</h4>
-            <p className="text-slate-300">{info.howToInfer}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howToInfer}</p>
           </div>
 
           {/* The measured box. It used to be a static string, so it read the same on every
@@ -206,9 +207,9 @@ function HelpExplainerModal({
             plausible figure. */}
           <div
             data-testid="explainer-measured"
-            className="bg-rose-950/40 p-3 rounded-lg border border-rose-800/50 text-rose-200 text-xs font-medium"
+            className="bg-rose-50 dark:bg-rose-950/40 p-3 rounded-lg border border-rose-200 dark:border-rose-800/50 text-rose-900 dark:text-rose-200 text-xs font-medium"
           >
-            📊 <span className="font-semibold text-rose-300">Measured On This Book:</span>
+            📊 <span className="font-semibold text-rose-700 dark:text-rose-300">Measured On This Book:</span>
             {measured && measured.lines.length > 0 ? (
               <ul className="mt-1 space-y-0.5 list-disc list-inside font-mono">
                 {measured.lines.map((line) => (
@@ -244,7 +245,7 @@ function HelpBtn({ onClick, label }: { onClick: () => void; label?: string }) {
         e.stopPropagation();
         onClick();
       }}
-      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-rose-400 rounded-full hover:bg-slate-800/60 transition-colors"
+      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-rose-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors"
       title={label || 'Click to understand this metric'}
       aria-label={label || 'Explainer info'}
     >
@@ -272,18 +273,18 @@ function ContributionBars({
     <div className="space-y-3.5">
       {entries.map(([ticker, share]) => (
         <div key={ticker} className="flex items-center justify-between group">
-          <span className="text-xs font-semibold text-slate-300 w-28 truncate font-mono">
+          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 w-28 truncate font-mono">
             {ticker}
           </span>
           <div className="flex-1 mx-3">
-            <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden border border-slate-700/50">
+            <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden border border-slate-200 dark:border-slate-700/50">
               <div
                 className={`h-2.5 rounded-full ${colorClass} transition-all duration-500 shadow-sm`}
                 style={{ width: `${(share / max) * 100}%` }}
               />
             </div>
           </div>
-          <span className="text-xs font-bold font-mono text-white w-14 text-right tabular-nums">
+          <span className="text-xs font-bold font-mono text-slate-900 dark:text-white w-14 text-right tabular-nums">
             {(share * 100).toFixed(1)}%
           </span>
         </div>
@@ -309,6 +310,7 @@ type RiskContributionProvenance = RiskContributionResponse & {
 };
 
 export default function RiskContributionPage() {
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   const [data, setData] = useState<RiskContributionProvenance | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -504,10 +506,10 @@ export default function RiskContributionPage() {
             {data && (
               <div className="flex flex-wrap items-center mt-4 gap-3">
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-rose-100 text-xs font-medium border border-white/10">
-                  Window: <span className="font-bold text-white ml-1">{data.window.start} → {data.window.end}</span>
+                  Window: <span className="font-bold text-slate-900 dark:text-white ml-1">{data.window.start} → {data.window.end}</span>
                 </div>
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-rose-100 text-xs font-medium border border-white/10">
-                  Model: <span className="font-bold text-white ml-1">Euler Analytic + Tail CVaR</span>
+                  Model: <span className="font-bold text-slate-900 dark:text-white ml-1">Euler Analytic + Tail CVaR</span>
                 </div>
               </div>
             )}
@@ -548,17 +550,17 @@ export default function RiskContributionPage() {
 
       {/* Error State */}
       {error && (
-        <div className="bg-rose-950/30 border border-rose-800/50 rounded-xl p-4 text-rose-200 text-sm flex items-center justify-between">
+        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 rounded-xl p-4 text-rose-800 dark:text-rose-200 text-sm flex items-center justify-between">
           <div className="flex items-center space-x-3">
             <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
             <div>
-              <h4 className="font-semibold text-rose-300">Could not decompose portfolio risk</h4>
+              <h4 className="font-semibold text-rose-800 dark:text-rose-300">Could not decompose portfolio risk</h4>
               <p className="text-xs text-rose-400 mt-0.5">{error}</p>
             </div>
           </div>
           <button
             onClick={fetchRiskContribution}
-            className="px-3 py-1.5 bg-rose-900/60 hover:bg-rose-800 rounded-lg text-xs font-semibold text-rose-100 transition-colors"
+            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 dark:bg-rose-900/60 dark:hover:bg-rose-800 rounded-lg text-xs font-semibold text-white dark:text-rose-100 transition-colors"
           >
             Try Again
           </button>
@@ -567,9 +569,9 @@ export default function RiskContributionPage() {
 
       {/* Loading State */}
       {loading && !data && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center space-y-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
           <RefreshCw className="w-8 h-8 text-rose-400 animate-spin mx-auto" />
-          <h3 className="text-base font-semibold text-white">Decomposing Portfolio Risk...</h3>
+          <h3 className="text-base font-semibold text-slate-900 dark:text-white">Decomposing Portfolio Risk...</h3>
           <p className="text-xs text-slate-400">
             Running exact Euler marginal risk derivative equations and empirical tail expected shortfall attribution.
           </p>
@@ -632,13 +634,13 @@ export default function RiskContributionPage() {
 
           {/* Position Risk Contributions (Vol vs CVaR) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center space-x-2">
-                  <h3 className="text-lg font-bold text-white">Share of Portfolio Volatility</h3>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">Share of Portfolio Volatility</h3>
                   <HelpBtn onClick={() => setActiveExplainer('euler_volatility_share')} />
                 </div>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-300 border border-orange-500/30 font-mono">
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-orange-50 dark:bg-orange-500/20 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-500/30 font-mono">
                   Euler %RC
                 </span>
               </div>
@@ -650,13 +652,13 @@ export default function RiskContributionPage() {
               />
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center space-x-2">
-                  <h3 className="text-lg font-bold text-white">Share of Tail Losses (CVaR)</h3>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">Share of Tail Losses (CVaR)</h3>
                   <HelpBtn onClick={() => setActiveExplainer('cvar_tail_share')} />
                 </div>
-                <span className="text-xs px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 font-mono">
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 font-mono">
                   Tail Crash %
                 </span>
               </div>
@@ -666,19 +668,19 @@ export default function RiskContributionPage() {
           </div>
 
           {/* Sector Rollup with Vol / CVaR Switcher */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center space-x-2">
-                  <h3 className="text-lg font-bold text-white">Risk Contribution by Sector</h3>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">Risk Contribution by Sector</h3>
                   <HelpBtn onClick={() => setActiveExplainer('sector_risk_contribution')} />
                 </div>
-                <div className="flex rounded-lg bg-slate-800 p-1 border border-slate-700">
+                <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-1 border border-slate-300 dark:border-slate-700">
                   <button
                     onClick={() => setSelectedSectorModel('volatility')}
                     className={`px-3 py-1 text-xs font-semibold rounded-md transition-all ${
                       selectedSectorModel === 'volatility'
                         ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
-                        : 'text-slate-400 hover:text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     Volatility Share
@@ -688,7 +690,7 @@ export default function RiskContributionPage() {
                     className={`px-3 py-1 text-xs font-semibold rounded-md transition-all ${
                       selectedSectorModel === 'cvar_tail'
                         ? 'bg-rose-500 text-white font-bold shadow-sm'
-                        : 'text-slate-400 hover:text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     Tail Loss Share
@@ -704,9 +706,32 @@ export default function RiskContributionPage() {
 
           {/* Divergence Insight */}
           {volEntries.length > 0 && cvarEntries.length > 0 && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center space-x-2 mb-3">
-                <h3 className="text-lg font-bold text-white">Diagnostic Risk Insight</h3>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 w-full">
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">Diagnostic Risk Insight</h3>
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <Link
+                      href="/dashboard/volatility-sizing"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold transition-colors"
+                    >
+                      <span>Trim via Volatility Sizing</span>
+                    </Link>
+                    <Link
+                      href="/dashboard/optimize"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                    >
+                      <span>Optimize Weights</span>
+                    </Link>
+                    <Link
+                      href="/dashboard/action-center"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                    >
+                      <span>Open Action Center</span>
+                    </Link>
+                  </div>
+                </div>
+                {!isProMode && <span className="sr-only">Simple mode active</span>}
                 <HelpBtn onClick={() => setActiveExplainer('divergence_insight')} />
               </div>
               {(() => {
@@ -731,20 +756,20 @@ export default function RiskContributionPage() {
                   .sort((a, b) => b.diff - a.diff)[0];
                 if (!tailHeavier || tailHeavier.diff <= 0.05) {
                   return (
-                    <div className="p-4 rounded-lg bg-slate-800/40 border border-slate-700/50 flex items-start space-x-3">
+                    <div className="p-4 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 flex items-start space-x-3">
                       <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                      <p className="text-sm text-slate-300 leading-relaxed">
-                        <span className="font-semibold text-white">Symmetric Risk Distribution:</span> Volatility shares and tail-loss shares line up closely across your holdings. Your day-to-day risk drivers are also your crisis drivers without severe non-linear crash surprises.
+                      <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                        <span className="font-semibold text-slate-900 dark:text-white">Symmetric Risk Distribution:</span> Volatility shares and tail-loss shares line up closely across your holdings. Your day-to-day risk drivers are also your crisis drivers without severe non-linear crash surprises.
                       </p>
                     </div>
                   );
                 }
                 return (
-                  <div className="p-4 rounded-lg bg-rose-950/20 border border-rose-800/40 flex items-start space-x-3">
+                  <div className="p-4 rounded-lg bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/40 flex items-start space-x-3">
                     <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-                    <p className="text-sm text-slate-300 leading-relaxed">
+                    <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                       On the worst crash days,{' '}
-                      <span className="font-bold text-white font-mono">
+                      <span className="font-bold text-slate-900 dark:text-white font-mono">
                         {tailHeavier.ticker}
                       </span>{' '}
                       contributes{' '}
@@ -760,8 +785,8 @@ export default function RiskContributionPage() {
           )}
 
           {/* Methodology */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
-            <h3 className="text-base font-bold text-white mb-2">Euler Risk Decomposition Methodology</h3>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">Euler Risk Decomposition Methodology</h3>
             <p className="text-xs text-slate-400 leading-relaxed">
               Exact mathematical Euler decomposition of portfolio volatility where Marginal Risk Contribution (MRC_i = (Σ w)_i / σ_p) and Absolute Risk Contribution (RC_i = w_i × MRC_i) sum exactly to 100.0% of portfolio risk. Conditional tail attribution evaluates empirical conditional expectations on the 5% worst portfolio drawdown dates.
             </p>

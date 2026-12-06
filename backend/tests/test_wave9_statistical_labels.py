@@ -386,17 +386,16 @@ class TestCorrelationTwoSidedRegimeTest:
         assert "may not diversify" in res.message
 
     def test_flag_and_alert_come_from_the_same_two_comparisons(self, monkeypatch):
-        """Both tails must be driven by one comparison each.
+        """A dispersionless flat series must not fire a false CRITICAL break.
 
-        A flat series makes current == p90 == p10 exactly; the flag and the
-        alert must agree, and the upper tail must keep winning the tie so the
-        existing CRITICAL semantics are unchanged.
+        When ptp(corr_values) <= 1e-12, current == p90 == p10 by degeneracy;
+        both flag and alert must agree on NORMAL / False.
         """
         _fake_rolling_series(monkeypatch, [0.90] * 120)
         res = analyze_correlation_stability(_stub_returns(), window_days=30)
-        assert res.is_regime_break is True
-        assert res.alert_level == "CRITICAL"
-        assert res.is_regime_break is (res.alert_level == "CRITICAL")
+        assert res.is_regime_break is False
+        assert res.alert_level == "NORMAL"
+        assert res.alert_direction == "within_band"
 
     def test_upper_tail_behaviour_is_unchanged(self, monkeypatch):
         _fake_rolling_series(monkeypatch, [0.30] * 99 + [0.55])

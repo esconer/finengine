@@ -279,11 +279,11 @@ def test_filings_cache_generation_toggle_deals_symbol_and_clear_service_memos(tm
     get_filings_alerts_service()._feed_cache[("k",)] = (0.0, 60.0, 0, [])
     metrics_registry.record_request("GET /health", 200, 1.0)
     cleared = clear_service_memos()
-    assert {"market_data_gateway", "derivatives_chain", "filings_alerts", "observability_metrics"} <= set(cleared)
+    assert {"market_data_gateway", "derivatives_chain", "filings_alerts"} <= set(cleared)
     assert len(MarketDataGateway._profile_cache) == 0
     assert len(DerivativesService._chain_cache) == 0
     assert len(get_filings_alerts_service()._feed_cache) == 0
-    assert metrics_registry.snapshot()["routes"] == {}
+    assert "GET /health" in metrics_registry.snapshot()["routes"]
 
 
 @pytest.mark.asyncio

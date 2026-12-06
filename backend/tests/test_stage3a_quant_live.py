@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from typing import Any
 
 import bfinance
@@ -80,18 +81,25 @@ def _synthetic_indian_ohlcv(symbols: tuple[str, ...], periods: int = 504) -> dic
 
 @pytest.fixture(scope="module")
 def live_indian_market_data() -> dict[str, Any]:
-    """Fetch live 2Y daily OHLCV via bfinance v3 once per module, falling back
-    to deterministic NSE OHLCV when the sandbox has no live upstream network."""
+    """Use deterministic 2Y NSE OHLCV by default in CI.
+
+    Set FINENGINE_RUN_LIVE_TESTS=1 to opt into live bfinance v3 network fetches
+    (falling back to deterministic synthetic OHLCV if upstream is unavailable).
+    """
     symbols = (*LIVE_TICKERS, "^NSEI")
-    ohlcv: dict[str, pd.DataFrame] = {}
-    try:
-        for sym in symbols:
-            df = bfinance.Ticker(sym).history(period="2y")
-            if df is None or df.empty:
-                raise RuntimeError(f"bfinance returned empty history for {sym}")
-            ohlcv[sym] = df
-    except (OSError, RuntimeError, TimeoutError, ConnectionError, UpstreamServiceError, httpx.HTTPError):
+    use_live = os.getenv("FINENGINE_RUN_LIVE_TESTS", "").strip().lower() in {"1", "true", "yes"}
+    if not use_live:
         ohlcv = _synthetic_indian_ohlcv(symbols)
+    else:
+        ohlcv = {}
+        try:
+            for sym in symbols:
+                df = bfinance.Ticker(sym).history(period="2y")
+                if df is None or df.empty:
+                    raise RuntimeError(f"bfinance returned empty history for {sym}")
+                ohlcv[sym] = df
+        except (OSError, RuntimeError, TimeoutError, ConnectionError, UpstreamServiceError, httpx.HTTPError):
+            ohlcv = _synthetic_indian_ohlcv(symbols)
 
     close_df = pd.DataFrame({s: ohlcv[s]["Close"] for s in LIVE_TICKERS}).dropna(how="all")
     returns_df = close_df.pct_change().dropna(how="all")

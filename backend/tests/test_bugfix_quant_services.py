@@ -387,10 +387,8 @@ def test_vol_cone_empty_windows_falls_back_to_defaults():
 # ---------------------------------------------------------------------------
 
 def test_correlation_flat_series_flag_agrees_with_alert(monkeypatch):
-    # Flat series -> current == p90 exactly. Old code: flag used `>` (False)
-    # while the alert used `>=` (CRITICAL) — payload contradicted itself.
-    # Patch the rolling series so equality is bit-exact (real rolling corr of
-    # identical columns has sub-ulp float noise).
+    # Dispersionless/flat series (ptp <= 1e-12) has no regime break:
+    # both flag and alert must agree on NORMAL / False with no false CRITICAL alarm.
     idx = pd.bdate_range("2024-01-01", periods=120)
     flat = pd.Series(np.full(120, 0.9), index=idx)
     monkeypatch.setattr(
@@ -401,9 +399,9 @@ def test_correlation_flat_series_flag_agrees_with_alert(monkeypatch):
         pd.DataFrame({"A": [0.01] * 120, "B": [0.01] * 120}, index=idx),
         window_days=30,
     )
-    assert res.is_regime_break is True
-    assert res.alert_level == "CRITICAL"
-    assert res.is_regime_break == (res.alert_level == "CRITICAL")
+    assert res.is_regime_break is False
+    assert res.alert_level == "NORMAL"
+    assert res.alert_direction == "within_band"
 
 
 # ---------------------------------------------------------------------------

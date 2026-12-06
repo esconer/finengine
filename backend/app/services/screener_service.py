@@ -10,6 +10,7 @@ import hashlib
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import pandas as pd
 
@@ -62,6 +63,105 @@ def _universe_cache_token(universe: Optional[List[str]]) -> str:
 
 async def _to_thread(func, *args, **kwargs):
     return await asyncio.to_thread(func, *args, **kwargs)
+
+
+def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return default
+    try:
+        if pd.isna(val):
+            return default
+        fval = float(val)
+        return fval if math.isfinite(fval) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _dataframe_to_screen_records(
+    df: pd.DataFrame,
+    *,
+    include_book_value: bool = True,
+) -> List[Dict[str, Any]]:
+    """Vectorized conversion of a screener DataFrame to API stock dicts (no iterrows)."""
+    if df is None or df.empty:
+        return []
+
+    records = df.to_dict("records")
+    results: List[Dict[str, Any]] = []
+    for row in records:
+        sym = str(row.get("Symbol", ""))
+        item: Dict[str, Any] = {
+            "symbol": sym,
+            "ticker": _screen_ticker(sym),
+            "name": str(row.get("Name", sym)),
+            "price": _safe_float(row.get("Price"), 0.0),
+            "market_cap_cr": _safe_float(row.get("MarketCap_Cr"), 0.0),
+            "pe_ratio": _safe_float(row.get("PE"), None),
+            "roce_pct": _safe_float(row.get("ROCE_%"), None),
+            "roe_pct": _safe_float(row.get("ROE_%"), None),
+            "dividend_yield_pct": _safe_float(row.get("DivYield_%"), None),
+        }
+        if include_book_value:
+            item["book_value"] = _safe_float(row.get("BookValue"), None)
+        results.append(item)
+    return results
+
+
+def query_screener_parquet(
+    parquet_path: str | Path,
+    *,
+    min_roce: Optional[float] = None,
+    min_roe: Optional[float] = None,
+    max_pe: Optional[float] = None,
+    min_mcap_cr: Optional[float] = None,
+    min_div_yield: Optional[float] = None,
+    universe: Optional[List[str]] = None,
+    max_stocks: int = 50,
+) -> List[Dict[str, Any]]:
+    """Filter a local `market_screener_latest.parquet` directly via DuckDB SQL."""
+    path = Path(parquet_path)
+    if not path.is_file():
+        return []
+
+    import duckdb
+
+    clauses: List[str] = ["1 = 1"]
+    params: List[Any] = [str(path)]
+    if min_roce is not None:
+        clauses.append('"ROCE_%" IS NOT NULL AND "ROCE_%" >= ?')
+        params.append(float(min_roce))
+    if min_roe is not None:
+        clauses.append('"ROE_%" IS NOT NULL AND "ROE_%" >= ?')
+        params.append(float(min_roe))
+    if max_pe is not None:
+        clauses.append('"PE" IS NOT NULL AND "PE" > 0 AND "PE" <= ?')
+        params.append(float(max_pe))
+    if min_mcap_cr is not None:
+        clauses.append('"MarketCap_Cr" IS NOT NULL AND "MarketCap_Cr" >= ?')
+        params.append(float(min_mcap_cr))
+    if min_div_yield is not None:
+        clauses.append('"DivYield_%" IS NOT NULL AND "DivYield_%" >= ?')
+        params.append(float(min_div_yield))
+    if universe:
+        norm_univ = [str(u).upper().strip() for u in universe]
+        placeholders = ", ".join(["?"] * len(norm_univ))
+        clauses.append(f'UPPER(TRIM(CAST("Symbol" AS VARCHAR))) IN ({placeholders})')
+        params.extend(norm_univ)
+
+    limit_val = max(1, int(max_stocks or 50))
+    params.append(limit_val)
+
+    sql = (
+        f"SELECT * FROM read_parquet(?) "
+        f"WHERE {' AND '.join(clauses)} "
+        f"LIMIT ?"
+    )
+    con = duckdb.connect(database=":memory:")
+    try:
+        df = con.execute(sql, params).df()
+    finally:
+        con.close()
+    return _dataframe_to_screen_records(df, include_book_value=True)
 
 
 class ScreenerService:
@@ -234,23 +334,7 @@ class ScreenerService:
             # before filtering, so passing max_stocks would silently skip
             # the tail of the universe. Cap the ranked results below.
             df = screen.run(universe=universe, max_stocks=None)
-            results = []
-            if not df.empty:
-                for _, row in df.iterrows():
-                    sym = str(row.get("Symbol", ""))
-                    results.append({
-                        "symbol": sym,
-                        "ticker": _screen_ticker(sym),
-                        "name": str(row.get("Name", sym)),
-                        "price": float(row["Price"]) if pd.notna(row.get("Price")) else 0.0,
-                        "market_cap_cr": float(row["MarketCap_Cr"]) if pd.notna(row.get("MarketCap_Cr")) else 0.0,
-                        "pe_ratio": float(row["PE"]) if pd.notna(row.get("PE")) else None,
-                        "roce_pct": float(row["ROCE_%"]) if pd.notna(row.get("ROCE_%")) else None,
-                        "roe_pct": float(row["ROE_%"]) if pd.notna(row.get("ROE_%")) else None,
-                        "dividend_yield_pct": float(row["DivYield_%"]) if pd.notna(row.get("DivYield_%")) else None,
-                        "book_value": float(row["BookValue"]) if pd.notna(row.get("BookValue")) else None,
-                    })
-            return results
+            return _dataframe_to_screen_records(df, include_book_value=True)
 
         try:
             results = await _to_thread(_execute)
@@ -386,20 +470,28 @@ class ScreenerService:
             # no conversion) — *100 here admitted nearly every payer (B-13).
             div_yield = info.get("dividendYield")
 
+            def _is_finite_num(val: Any) -> bool:
+                if val is None or isinstance(val, bool):
+                    return False
+                try:
+                    return math.isfinite(float(val))
+                except (TypeError, ValueError):
+                    return False
+
             _record(
                 symbol,
-                [key for field, key in scored_fields if info.get(field) is None],
+                [key for field, key in scored_fields if not _is_finite_num(info.get(field))],
             )
 
-            if min_roce is not None and (roce is None or roce < min_roce):
+            if min_roce is not None and (not _is_finite_num(roce) or float(roce) < min_roce):
                 return False
-            if min_roe is not None and (roe is None or roe * 100 < min_roe):
+            if min_roe is not None and (not _is_finite_num(roe) or float(roe) * 100 < min_roe):
                 return False
-            if max_pe is not None and (pe is None or pe <= 0 or pe > max_pe):
+            if max_pe is not None and (not _is_finite_num(pe) or float(pe) <= 0 or float(pe) > max_pe):
                 return False
-            if min_mcap_cr is not None and (mcap is None or mcap < min_mcap_cr):
+            if min_mcap_cr is not None and (not _is_finite_num(mcap) or float(mcap) < min_mcap_cr):
                 return False
-            if min_div_yield is not None and (div_yield is None or div_yield < min_div_yield):
+            if min_div_yield is not None and (not _is_finite_num(div_yield) or float(div_yield) < min_div_yield):
                 return False
 
             return True
@@ -411,22 +503,7 @@ class ScreenerService:
                 filter_fn=_filter,
             )
             df = custom_screen.run(max_stocks=None)
-            results = []
-            if not df.empty:
-                for _, row in df.iterrows():
-                    sym = str(row.get("Symbol", ""))
-                    results.append({
-                        "symbol": sym,
-                        "ticker": _screen_ticker(sym),
-                        "name": str(row.get("Name", sym)),
-                        "price": float(row["Price"]) if pd.notna(row.get("Price")) else 0.0,
-                        "market_cap_cr": float(row["MarketCap_Cr"]) if pd.notna(row.get("MarketCap_Cr")) else 0.0,
-                        "pe_ratio": float(row["PE"]) if pd.notna(row.get("PE")) else None,
-                        "roce_pct": float(row["ROCE_%"]) if pd.notna(row.get("ROCE_%")) else None,
-                        "roe_pct": float(row["ROE_%"]) if pd.notna(row.get("ROE_%")) else None,
-                        "dividend_yield_pct": float(row["DivYield_%"]) if pd.notna(row.get("DivYield_%")) else None,
-                    })
-            return results
+            return _dataframe_to_screen_records(df, include_book_value=False)
 
         try:
             results = await _to_thread(_execute)

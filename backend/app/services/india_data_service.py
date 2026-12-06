@@ -823,10 +823,16 @@ class IndiaDataService:
                 continue
             weight = position_value / total_value if total_value > 0 else (1.0 / len(positions) if positions else 0.0)
             frame = self._find_frame(price_history, position.ticker)
-            volume_col = close_col = None
+            volume_col = close_col = adj_close_col = None
             if frame is not None:
                 volume_col = next((column for column in frame.columns if str(column).lower() == "volume"), None)
-                close_col = next((column for column in frame.columns if str(column).lower() in ("close", "adj_close")), None)
+                close_col = next((column for column in frame.columns if str(column).lower() == "close"), None)
+                adj_close_col = next(
+                    (column for column in frame.columns if str(column).lower().replace(" ", "_") == "adj_close"),
+                    None,
+                )
+                if close_col is None:
+                    close_col = adj_close_col
 
             adv_shares = adv_rupees = amihud = days_10 = days_20 = None
             data_status = "unavailable"
@@ -842,7 +848,12 @@ class IndiaDataService:
                     if candidate_adv_shares > 0 and candidate_adv_rupees > 0:
                         adv_shares = candidate_adv_shares
                         adv_rupees = candidate_adv_rupees
-                        returns = close_series.pct_change(fill_method=None).dropna()
+                        return_price_series = close_series
+                        if adj_close_col is not None:
+                            adj_series = pd.to_numeric(frame[adj_close_col], errors="coerce")
+                            if adj_series.replace([np.inf, -np.inf], np.nan).dropna().shape[0] >= 2:
+                                return_price_series = adj_series
+                        returns = return_price_series.pct_change(fill_method=None).dropna()
                         amihud = compute_amihud_illiquidity(returns, rupee_volume)
                         days_10 = compute_days_to_liquidate(position_value, adv_rupees, 0.10)
                         days_20 = compute_days_to_liquidate(position_value, adv_rupees, 0.20)

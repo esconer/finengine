@@ -25,7 +25,66 @@ pub type OpenLot = (i64, f64, f64, Option<f64>);
 pub type FifoTaxResult = (f64, f64, Vec<MatchedLot>, Vec<OpenLot>);
 
 const LTCG_HOLDING_DAYS: i64 = 365;
+const LTCG_HOLDING_MONTHS: u32 = 12;
+const MIN_GREGORIAN_ORDINAL: i64 = 1;
+const MAX_GREGORIAN_ORDINAL: i64 = 3_652_059;
 const QTY_EPS: f64 = 1.0e-12;
+
+#[inline]
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+#[inline]
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Convert Python `date.toordinal()` (`1 == 0001-01-01`) to proleptic Gregorian `(year, month, day)`.
+#[inline]
+fn ordinal_to_ymd(ordinal: i64) -> (i64, u32, u32) {
+    let z = ordinal + 305; // ordinal - 719_163 (1970-01-01) + 719_468 (Howard Hinnant shift)
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+/// Indian Income-tax Act Sec 2(42A): listed equity is LTCG only if held strictly more than
+/// `months` (12) calendar months (handles leap years accurately).
+/// Falls back to `holding_days > 365` for synthetic relative day offsets outside `[1, 3_652_059]`.
+#[inline]
+pub(crate) fn is_long_term_calendar(buy_ordinal: i64, sell_ordinal: i64, months: u32) -> bool {
+    if !(MIN_GREGORIAN_ORDINAL..=MAX_GREGORIAN_ORDINAL).contains(&buy_ordinal)
+        || !(MIN_GREGORIAN_ORDINAL..=MAX_GREGORIAN_ORDINAL).contains(&sell_ordinal)
+    {
+        return sell_ordinal.saturating_sub(buy_ordinal) > LTCG_HOLDING_DAYS;
+    }
+    let (by, bm, bd) = ordinal_to_ymd(buy_ordinal);
+    let (sy, sm, sd) = ordinal_to_ymd(sell_ordinal);
+    let total_months = (bm - 1) + months;
+    let ann_y = by + (total_months / 12) as i64;
+    let ann_m = (total_months % 12) + 1;
+    let ann_d = bd.min(days_in_month(ann_y, ann_m));
+    (sy, sm, sd) > (ann_y, ann_m, ann_d)
+}
 
 /// Compute FIFO matched Indian equity realized capital gains split into:
 /// - `stcg`: Short-Term Capital Gains (`holding_days <= 365`)
@@ -82,7 +141,7 @@ pub(crate) fn fifo_indian_tax_lots_impl(trades: &[TradeInput]) -> Result<FifoTax
                 let (buy_day, ref mut lot_qty, buy_price, lot_fmv) = *front;
                 let matched_qty = remaining_sell.min(*lot_qty);
                 let holding_days = day.saturating_sub(buy_day);
-                let is_ltcg = holding_days > LTCG_HOLDING_DAYS;
+                let is_ltcg = is_long_term_calendar(buy_day, day, LTCG_HOLDING_MONTHS);
 
                 let effective_cost = if is_ltcg {
                     match lot_fmv {
@@ -198,5 +257,43 @@ mod tests {
         assert!(fifo_indian_tax_lots_impl(&[(0, f64::NAN, 100.0, true, None)]).is_err());
         assert!(fifo_indian_tax_lots_impl(&[(0, 1.0, -5.0, true, None)]).is_err());
         assert!(fifo_indian_tax_lots_impl(&[(0, 1.0, 100.0, true, Some(-1.0))]).is_err());
+    }
+
+    #[test]
+    fn test_leap_year_exact_12_calendar_months_stcg_vs_ltcg() {
+        // 2023-06-01 -> 2024-06-01 spans Feb 29, 2024 (366 days) but is exactly 12 calendar months -> STCG.
+        let buy_2023_06_01: i64 = 738_672;
+        let sell_2024_06_01: i64 = 739_038;
+        let sell_2024_06_02: i64 = 739_039;
+        assert_eq!(ordinal_to_ymd(buy_2023_06_01), (2023, 6, 1));
+        assert_eq!(ordinal_to_ymd(sell_2024_06_01), (2024, 6, 1));
+        assert_eq!(ordinal_to_ymd(sell_2024_06_02), (2024, 6, 2));
+
+        let (stcg, ltcg, m_stcg, _) = fifo_indian_tax_lots_impl(&[
+            (buy_2023_06_01, 10.0, 100.0, true, None),
+            (sell_2024_06_01, 10.0, 150.0, false, None),
+        ])
+        .unwrap();
+        assert_eq!(m_stcg[0].6, 366);
+        assert!(!m_stcg[0].7, "2023-06-01 -> 2024-06-01 must be STCG");
+        assert!((stcg - 500.0).abs() < 1.0e-12);
+        assert!(ltcg.abs() < 1.0e-12);
+
+        let (stcg2, ltcg2, m_ltcg, _) = fifo_indian_tax_lots_impl(&[
+            (buy_2023_06_01, 10.0, 100.0, true, None),
+            (sell_2024_06_02, 10.0, 150.0, false, None),
+        ])
+        .unwrap();
+        assert_eq!(m_ltcg[0].6, 367);
+        assert!(m_ltcg[0].7, "2023-06-01 -> 2024-06-02 must be LTCG");
+        assert!(stcg2.abs() < 1.0e-12);
+        assert!((ltcg2 - 500.0).abs() < 1.0e-12);
+
+        // Feb 29 -> next year Feb 28 (anniversary) is STCG; Mar 1 is LTCG.
+        let buy_2024_02_29: i64 = 738_945;
+        let sell_2025_02_28: i64 = 739_310;
+        let sell_2025_03_01: i64 = 739_311;
+        assert!(!is_long_term_calendar(buy_2024_02_29, sell_2025_02_28, 12));
+        assert!(is_long_term_calendar(buy_2024_02_29, sell_2025_03_01, 12));
     }
 }

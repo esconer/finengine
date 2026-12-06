@@ -9,7 +9,9 @@ import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts';
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
-import { escapeCsvCell, formatCurrency } from './utils';
+import { formatCurrency } from './utils';
+import { CSVExporter, escapeCsvCell, rowsToCsv, downloadCsv, type CsvExportableData } from './exportCsv';
+export { CSVExporter, escapeCsvCell, rowsToCsv, downloadCsv, type CsvExportableData };
 // Type-only: the font module is reached exclusively through `await import()`
 // so neither it nor the 53 KB of TTF it fetches is in the main bundle.
 import type { PdfFont, PdfFontStyle } from './pdfFont';
@@ -255,31 +257,7 @@ export class ExcelExporter {
     }
 }
 
-// CSV Export Utilities
-export class CSVExporter {
-    static exportToCSV(data: any[], filename: string): void {
-        if (!data.length) return;
-
-        const headers = Object.keys(data[0]);
-        const csvContent = [
-            headers.map(escapeCsvCell).join(','),
-            ...data.map(row =>
-                headers.map(header => escapeCsvCell(row[header])).join(',')
-            )
-        ].join('\n');
-
-        const csvBlob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-        saveAs(csvBlob, `${filename}.csv`);
-    }
-
-    static exportMultipleSheets(data: ExportableData[], filename: string): void {
-        // For multiple CSV files, create individual files
-        data.forEach((sheetData, index) => {
-            const sheetFilename = `${filename}_${index + 1}_${sheetData.title.replace(/\s+/g, '_')}`;
-            this.exportToCSV(sheetData.data, sheetFilename);
-        });
-    }
-}
+// CSV Export Utilities are re-exported from './exportCsv' for bundle splitting.
 
 // Chart Export Utilities
 export class ChartExporter {

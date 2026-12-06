@@ -47,9 +47,10 @@ async def run_optimization(
     """
     try:
         request = _core._coerce_request(OptimizeRequest, body)
-        if request.strategy not in _core._OPTIMIZATION_STRATEGIES:
-            raise HTTPException(status_code=400, detail="Invalid optimization strategy")
-        strategy = request.strategy
+        effective_strategy = request.method or request.strategy
+        if effective_strategy not in _core._OPTIMIZATION_STRATEGIES:
+            raise HTTPException(status_code=400, detail=f"Invalid optimization strategy: {effective_strategy}")
+        strategy = effective_strategy
         rf = request.risk_free_rate
         views = request.views
         relative_views = request.relative_views
@@ -192,6 +193,8 @@ async def run_optimization(
             # better than what I already hold? -- because the recommended Sharpe
             # and the portfolio's own Sharpe were never on a common basis.
             current_weights=current_weights,
+            cov_estimator=request.cov_estimator,
+            view_confidences=request.view_confidences,
         )
 
         recommended = result["weights"]

@@ -1,6 +1,7 @@
 /**
- * Main dashboard layout component for FinEngine
- * Provides responsive layout with sidebar navigation and header
+ * Main dashboard layout component for FinEngine.
+ * Provides responsive sidebar navigation, header, WorkspaceHubTabs, collapsible PageGuide,
+ * global Bloomberg CommandBar, FeatureGuideDrawer, and RealtimeStatus across all wrapped routes.
  */
 
 'use client';
@@ -9,6 +10,10 @@ import React, { useState, useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import { Sidebar, navigation } from './Sidebar';
 import { Header } from './Header';
+import { CommandBar } from './CommandBar';
+import { WorkspaceHubTabs } from './WorkspaceHubTabs';
+import { PageGuide } from './PageGuide';
+import { FeatureGuideDrawer } from './FeatureGuideDrawer';
 import { NotificationContainer } from '@/components/ui/NotificationSystem';
 import { RealtimeStatus } from './RealtimeStatus';
 import { useUIStore } from '@/lib/store';
@@ -22,14 +27,17 @@ interface DashboardLayoutProps {
 }
 
 const routeTitles: Record<string, { title: string; subtitle?: string }> = Object.fromEntries(
-  navigation.map((item) => [item.href, { title: item.title ?? item.name, subtitle: item.subtitle ?? item.description }])
+  navigation.map((item) => [
+    item.href,
+    { title: item.title ?? item.name, subtitle: item.subtitle ?? item.description },
+  ])
 );
 
-export function DashboardLayout({ 
-  children, 
-  title: customTitle, 
-  subtitle: customSubtitle, 
-  className 
+export function DashboardLayout({
+  children,
+  title: customTitle,
+  subtitle: customSubtitle,
+  className,
 }: DashboardLayoutProps) {
   const pathname = usePathname();
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
@@ -42,6 +50,11 @@ export function DashboardLayout({
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  // Auto-close mobile sidebar drawer on navigation
+  useEffect(() => {
+    setMobileSidebarOpen(false);
+  }, [pathname]);
 
   // Handle responsive behavior
   useEffect(() => {
@@ -58,22 +71,20 @@ export function DashboardLayout({
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
-  // Handle overlay click on mobile
   const handleOverlayClick = () => {
     setMobileSidebarOpen(false);
   };
 
-  // Get route info
   const routeInfo = routeTitles[pathname] || { title: 'Dashboard', subtitle: undefined };
   const displayTitle = customTitle || routeInfo.title;
   const displaySubtitle = customSubtitle || routeInfo.subtitle;
 
   return (
-    <div className="flex h-screen bg-gray-50 dark:bg-gray-900">
+    <div className="flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Mobile sidebar overlay */}
       {isMobile && mobileSidebarOpen && (
-        <div 
-          className="fixed inset-0 z-40 bg-black bg-opacity-50 lg:hidden"
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-[1px] lg:hidden"
           onClick={handleOverlayClick}
         />
       )}
@@ -103,16 +114,17 @@ export function DashboardLayout({
         />
 
         {/* Page content */}
-        <main className={cn(
-          'flex-1 overflow-y-auto p-4 lg:p-6',
-          className
-        )}>
+        <main className={cn('flex-1 overflow-y-auto p-4 lg:p-6', className)}>
           <div className="mx-auto max-w-7xl">
+            <WorkspaceHubTabs />
+            <PageGuide />
             {children}
           </div>
         </main>
       </div>
 
+      <CommandBar />
+      <FeatureGuideDrawer />
       <RealtimeStatus />
       <NotificationContainer />
     </div>

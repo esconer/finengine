@@ -48,7 +48,7 @@ from app.api.analytics import (
 )
 from app.models.database import PortfolioPosition
 
-RISK_FREE_RATE = 0.02
+RISK_FREE_RATE = 0.065
 END = "2026-09-07"
 
 

@@ -21,6 +21,13 @@ from app.services.benchmark_service import BENCHMARK_SYMBOL, BenchmarkService
 from app.utils.holdings import portfolio_regime_summary
 from app.utils.logger import setup_logger
 
+try:
+    import hmmlearn.hmm as _hmmlearn_hmm
+    import sklearn.preprocessing as _sklearn_preprocessing
+except ImportError:  # pragma: no cover - optional runtime guard
+    _hmmlearn_hmm = None
+    _sklearn_preprocessing = None
+
 logger = setup_logger(__name__)
 
 REGIME_LABELS_WORST_TO_BEST = ["crisis", "calm", "bull"]
@@ -255,8 +262,14 @@ def classify(
          because the figure is a geometric mean over that count extrapolated to
          a year.
     """
-    from hmmlearn.hmm import GaussianHMM
-    from sklearn.preprocessing import StandardScaler
+    if _hmmlearn_hmm is None or _sklearn_preprocessing is None:
+        import hmmlearn.hmm as _hmm_mod
+        import sklearn.preprocessing as _sk_mod
+    else:
+        _hmm_mod = _hmmlearn_hmm
+        _sk_mod = _sklearn_preprocessing
+    GaussianHMM = _hmm_mod.GaussianHMM
+    StandardScaler = _sk_mod.StandardScaler
 
     # The sticky init matrices and crisis/calm/bull labeling are defined for
     # exactly 3 states; any other value would be rejected by hmmlearn's fit
@@ -341,11 +354,11 @@ def classify(
     scaler = StandardScaler()
     x_scaled = scaler.fit_transform(feats.values)
 
-    # Sticky Dirichlet prior on transition matrix: 96% persistence per regime
+    # Permutation-invariant symmetric sticky prior: 96% persistence, 2% off-diagonal
     sticky_trans = np.array([
-        [0.96, 0.03, 0.01],
+        [0.96, 0.02, 0.02],
         [0.02, 0.96, 0.02],
-        [0.01, 0.03, 0.96],
+        [0.02, 0.02, 0.96],
     ])
 
     hmm = GaussianHMM(
@@ -357,7 +370,7 @@ def classify(
         n_iter=HMM_N_ITER,
         tol=HMM_TOL,
     )
-    hmm.startprob_ = np.array([0.33, 0.34, 0.33])
+    hmm.startprob_ = np.full(n_components, 1.0 / n_components)
     hmm.transmat_ = sticky_trans.copy()
 
     hmm.fit(x_scaled)

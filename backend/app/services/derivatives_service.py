@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import copy
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import math
 import threading
 import time
@@ -51,7 +51,7 @@ _SIGMA_SQRT_T_MIN = 1e-15
 
 
 def _norm_cdf(x: float) -> float:
-    return 0.5 * (1.0 + math.erf(x / _SQRT_2))
+    return 0.5 * math.erfc(-x / _SQRT_2)
 
 
 def _norm_pdf(x: float) -> float:
@@ -229,7 +229,7 @@ def _bs_price_greeks_python(
         n_neg_d1 = _norm_cdf(-d1)
         n_neg_d2 = _norm_cdf(-d2)
         price = max(0.0, K * df_r * n_neg_d2 - S * df_q * n_neg_d1)
-        delta = df_q * (nd1 - 1.0)
+        delta = -df_q * n_neg_d1
         theta_annual = (
             -(S * df_q * pdf_d1 * sigma) / (2.0 * sqrt_t)
             + r * K * df_r * n_neg_d2
@@ -466,6 +466,624 @@ def _try_rust_implied_volatility(
     return True, _safe_float(val)
 
 
+_QL_LOCK = threading.RLock()
+_QL_MODULE: Any = None
+
+
+def _get_quantlib() -> Any:
+    global _QL_MODULE
+    if _QL_MODULE is None:
+        import QuantLib as ql  # type: ignore[import-not-found]
+
+        _QL_MODULE = ql
+    return _QL_MODULE
+
+
+def _normalize_exercise_style(raw: str) -> str:
+    token = str(raw or "american").strip().lower()
+    if token in ("american", "am"):
+        return "american"
+    if token in ("european", "eu"):
+        return "european"
+    raise ValueError(f"Unsupported exercise_style {raw!r}; expected 'american' or 'european'")
+
+
+def _parse_discrete_dividends(
+    discrete_dividends: Optional[Sequence[Tuple[float, float]]],
+    time_to_expiry: float,
+) -> List[Tuple[float, float]]:
+    if discrete_dividends is None:
+        return []
+    parsed: List[Tuple[float, float]] = []
+    for idx, item in enumerate(discrete_dividends):
+        if not isinstance(item, (tuple, list)) or len(item) != 2:
+            raise ValueError(
+                f"discrete_dividends[{idx}] must be a (time_in_years, cash_amount) tuple"
+            )
+        t_div = _require_finite(f"discrete_dividends[{idx}].time", item[0])
+        amt = _require_finite(f"discrete_dividends[{idx}].amount", item[1])
+        if t_div < 0.0:
+            raise ValueError(f"discrete_dividends[{idx}].time must be >= 0")
+        if amt < 0.0:
+            raise ValueError(f"discrete_dividends[{idx}].amount must be >= 0")
+        if amt > 0.0 and 0.0 < t_div <= time_to_expiry:
+            parsed.append((t_div, amt))
+    parsed.sort(key=lambda pair: pair[0])
+    return parsed
+
+
+def _price_quantlib_zero_vol(
+    spot: float,
+    strike: float,
+    time_to_expiry: float,
+    risk_free_rate: float,
+    option_type: str,
+    dividend_yield: float,
+    exercise_style: str,
+    divs: Sequence[Tuple[float, float]],
+) -> Dict[str, Any]:
+    is_call = option_type == "call"
+    df_r = _safe_discount_factor(risk_free_rate, time_to_expiry, "risk_free_rate")
+    df_q = _safe_discount_factor(dividend_yield, time_to_expiry, "dividend_yield")
+
+    pv_divs = sum(amt * _safe_discount_factor(risk_free_rate, t_d, "risk_free_rate") for t_d, amt in divs)
+    s_adj = max(0.0, spot * df_q - pv_divs)
+    fwd_diff = s_adj - strike * df_r
+    eu_price = max(0.0, fwd_diff) if is_call else max(0.0, -fwd_diff)
+
+    intrinsic = max(0.0, spot - strike) if is_call else max(0.0, strike - spot)
+    if exercise_style == "american":
+        candidates = [intrinsic, eu_price]
+        for t_d, _ in divs:
+            df_q_d = _safe_discount_factor(dividend_yield, t_d, "dividend_yield")
+            df_r_d = _safe_discount_factor(risk_free_rate, t_d, "risk_free_rate")
+            pv_prior = sum(
+                amt2 * _safe_discount_factor(risk_free_rate, t2, "risk_free_rate")
+                for t2, amt2 in divs
+                if t2 < t_d
+            )
+            s_pre = max(0.0, spot * df_q_d - pv_prior)
+            val = max(0.0, s_pre - strike * df_r_d) if is_call else max(0.0, strike * df_r_d - s_pre)
+            candidates.append(val)
+        price = max(candidates)
+    else:
+        price = eu_price
+
+    if exercise_style == "european" and not divs:
+        bs_zero = _bs_price_greeks_python(
+            spot=spot,
+            strike=strike,
+            time_to_expiry=time_to_expiry,
+            risk_free_rate=risk_free_rate,
+            volatility=0.0,
+            option_type=option_type,
+            dividend_yield=dividend_yield,
+        )
+        delta = bs_zero["delta"]
+        theta = bs_zero["theta"]
+        rho = bs_zero["rho"]
+    elif exercise_style == "american" and price <= intrinsic + 1e-12 and intrinsic > 0.0:
+        delta = 1.0 if is_call else -1.0
+        theta = 0.0
+        rho = 0.0
+    else:
+        if is_call:
+            delta = df_q if fwd_diff > 0.0 else (0.5 * df_q if fwd_diff == 0.0 else 0.0)
+            rho = (strike * time_to_expiry * df_r / 100.0) if fwd_diff > 0.0 else 0.0
+            theta = ((-risk_free_rate * strike * df_r + dividend_yield * spot * df_q) / 365.0) if fwd_diff > 0.0 else 0.0
+        else:
+            delta = -df_q if fwd_diff < 0.0 else (-0.5 * df_q if fwd_diff == 0.0 else 0.0)
+            rho = (-strike * time_to_expiry * df_r / 100.0) if fwd_diff < 0.0 else 0.0
+            theta = ((risk_free_rate * strike * df_r - dividend_yield * spot * df_q) / 365.0) if fwd_diff < 0.0 else 0.0
+
+    eep = 0.0 if exercise_style == "european" else max(0.0, price - eu_price)
+    return {
+        "price": round(price, 6),
+        "european_price": round(eu_price, 6),
+        "early_exercise_premium": round(eep, 6),
+        "delta": round(delta, 6),
+        "gamma": 0.0,
+        "theta": round(theta, 6),
+        "vega": 0.0,
+        "rho": round(rho, 6),
+        "exercise_style": exercise_style,
+        "engine": "deterministic_zero_vol",
+    }
+
+
+
+
+def _get_lake_client(lake: Any = None) -> Any:
+    if lake is not None:
+        return lake
+    try:
+        from bfinance.lake.client import default_lake
+
+        return default_lake()
+    except Exception:
+        return None
+
+
+def _first_present_col(columns: Sequence[Any], candidates: Sequence[str]) -> Optional[str]:
+    col_map = {str(c): str(c) for c in columns}
+    lower_map = {str(c).lower(): str(c) for c in columns}
+    for cand in candidates:
+        if cand in col_map:
+            return col_map[cand]
+        if cand.lower() in lower_map:
+            return lower_map[cand.lower()]
+    return None
+
+
+def resolve_lake_risk_free_rate(
+    dte_days: float,
+    *,
+    lake: Any = None,
+) -> Tuple[Optional[float], str]:
+    """Interpolate India sovereign risk-free rate linearly over tenor_years from LakeClient.
+
+    Returns ``(decimal_rate, "fbil_yield_curve_lake")`` (e.g. ``(0.0682, "fbil_yield_curve_lake")``),
+    or ``(None, "unavailable")`` when the yield curve table is missing or empty.
+    """
+    client = _get_lake_client(lake)
+    if client is None:
+        return None, "unavailable"
+    curve_fn = getattr(client, "sovereign_yield_curve", None)
+    if not callable(curve_fn):
+        return None, "unavailable"
+    try:
+        df = curve_fn()
+    except Exception as exc:
+        logger.debug("Lake sovereign_yield_curve lookup failed: %s", exc)
+        return None, "unavailable"
+    if df is None or getattr(df, "empty", True):
+        return None, "unavailable"
+
+    cols = list(getattr(df, "columns", []))
+    tenor_col = _first_present_col(cols, ("tenor_years", "TenorYears", "years"))
+    rate_col = _first_present_col(
+        cols,
+        ("yield_pct", "yield_percent", "par_yield_pct", "zero_yield_pct", "yield", "rate", "par_yield", "zcy"),
+    )
+    if tenor_col is None or rate_col is None:
+        return None, "unavailable"
+
+    dt_col = _first_present_col(cols, ("date", "Date", "as_of"))
+    work = df
+    if dt_col is not None:
+        try:
+            max_dt = work[dt_col].dropna().max()
+            if max_dt is not None:
+                work = work[work[dt_col] == max_dt]
+        except Exception:
+            pass
+
+    is_pct_col = any(tok in rate_col.lower() for tok in ("pct", "percent"))
+    tenor_map: Dict[float, float] = {}
+    for rec in work.to_dict("records"):
+        t_val = _safe_float(rec.get(tenor_col))
+        r_val = _safe_float(rec.get(rate_col))
+        if t_val is None or r_val is None or t_val <= 0.0:
+            continue
+        # Normalize percentage yields (e.g. 6.82 -> 0.0682) to decimals
+        if is_pct_col or abs(r_val) > 1.0:
+            r_dec = r_val / 100.0
+        else:
+            r_dec = r_val
+        if math.isfinite(r_dec):
+            tenor_map[t_val] = r_dec
+
+    if not tenor_map:
+        return None, "unavailable"
+
+    points = sorted(tenor_map.items(), key=lambda pair: pair[0])
+    t_target = max(0.0, float(dte_days)) / 365.0
+
+    if len(points) == 1 or t_target <= points[0][0]:
+        return round(points[0][1], 8), "fbil_yield_curve_lake"
+    if t_target >= points[-1][0]:
+        return round(points[-1][1], 8), "fbil_yield_curve_lake"
+
+    for i in range(len(points) - 1):
+        t0, r0 = points[i]
+        t1, r1 = points[i + 1]
+        if t0 <= t_target <= t1:
+            if abs(t1 - t0) <= 1e-12:
+                return round(r0, 8), "fbil_yield_curve_lake"
+            weight = (t_target - t0) / (t1 - t0)
+            interp = r0 + weight * (r1 - r0)
+            return round(interp, 8), "fbil_yield_curve_lake"
+
+    return round(points[-1][1], 8), "fbil_yield_curve_lake"
+
+
+def resolve_lake_dividend_schedule(
+    symbol: str,
+    *,
+    start: Any = None,
+    end: Any = None,
+    lake: Any = None,
+) -> List[Tuple[date, float]]:
+    """Fetch upcoming/windowed discrete cash dividends via LakeClient.dividend_schedule."""
+    cleaned = str(symbol or "").strip()
+    if not cleaned:
+        return []
+    client = _get_lake_client(lake)
+    if client is None:
+        return []
+    div_fn = getattr(client, "dividend_schedule", None)
+    if not callable(div_fn):
+        return []
+    try:
+        rows = div_fn(cleaned, start=start, end=end)
+    except Exception as exc:
+        logger.debug("Lake dividend_schedule lookup failed for %s: %s", cleaned, exc)
+        return []
+    out: List[Tuple[date, float]] = []
+    for item in rows or []:
+        if not isinstance(item, (tuple, list)) or len(item) != 2:
+            continue
+        raw_d, raw_amt = item
+        if isinstance(raw_d, datetime):
+            ex_d = raw_d.date()
+        elif isinstance(raw_d, date):
+            ex_d = raw_d
+        else:
+            try:
+                ex_d = date.fromisoformat(str(raw_d)[:10])
+            except ValueError:
+                continue
+        amt = _safe_float(raw_amt)
+        if amt is not None and amt > 0.0:
+            out.append((ex_d, amt))
+    out.sort(key=lambda pair: pair[0])
+    return out
+
+
+def resolve_lake_iv_surface(
+    underlying: str,
+    *,
+    lake: Any = None,
+) -> List[Dict[str, Any]]:
+    """Fetch implied volatility surface rows via LakeClient.iv_surface."""
+    cleaned = str(underlying or "").strip()
+    if not cleaned:
+        return []
+    client = _get_lake_client(lake)
+    if client is None:
+        return []
+    iv_fn = getattr(client, "iv_surface", None)
+    if not callable(iv_fn):
+        return []
+    try:
+        df = iv_fn(cleaned)
+    except Exception as exc:
+        logger.debug("Lake iv_surface lookup failed for %s: %s", cleaned, exc)
+        return []
+    if df is None or getattr(df, "empty", True):
+        return []
+    records: List[Dict[str, Any]] = []
+    for rec in df.to_dict("records"):
+        clean_rec: Dict[str, Any] = {}
+        for k, v in rec.items():
+            if isinstance(v, (datetime, date)):
+                clean_rec[str(k)] = v.isoformat()[:10]
+            elif hasattr(v, "isoformat") and callable(v.isoformat):
+                try:
+                    clean_rec[str(k)] = str(v.isoformat())[:10]
+                except Exception:
+                    clean_rec[str(k)] = str(v)
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                fv = float(v)
+                clean_rec[str(k)] = fv if math.isfinite(fv) else None
+            elif v is None or isinstance(v, (str, bool)):
+                clean_rec[str(k)] = v
+            else:
+                fv = _safe_float(v)
+                clean_rec[str(k)] = fv if fv is not None else str(v)
+        records.append(clean_rec)
+    return records
+
+
+def _extract_atm_iv_from_surface(
+    rows: Sequence[Dict[str, Any]],
+    dte_days: Optional[float] = None,
+) -> Optional[float]:
+    """Extract ATM IV (decimal) from the latest date and nearest tenor in an IV surface."""
+    if not rows:
+        return None
+    dated_rows = [r for r in rows if r.get("date") is not None]
+    if dated_rows:
+        latest_date = max(str(r["date"]) for r in dated_rows)
+        candidates = [r for r in dated_rows if str(r["date"]) == latest_date]
+    else:
+        candidates = list(rows)
+
+    def _row_dte(rec: Dict[str, Any]) -> Optional[float]:
+        for key in ("dte_days", "dte", "tenor_days"):
+            val = _safe_float(rec.get(key))
+            if val is not None:
+                return val
+        ty = _safe_float(rec.get("tenor_years"))
+        if ty is not None:
+            return ty * 365.0
+        return None
+
+    def _row_atm_iv(rec: Dict[str, Any]) -> Optional[float]:
+        for key in ("atm_iv", "iv_atm", "atm_vol", "iv", "implied_volatility"):
+            val = _safe_float(rec.get(key))
+            if val is not None and val > 0.0:
+                return val / 100.0 if val > 5.0 else val
+        return None
+
+    scored: List[Tuple[float, float]] = []
+    for rec in candidates:
+        iv = _row_atm_iv(rec)
+        if iv is None:
+            continue
+        r_dte = _row_dte(rec)
+        dist = abs(r_dte - float(dte_days)) if (dte_days is not None and r_dte is not None) else 0.0
+        scored.append((dist, iv))
+    if not scored:
+        return None
+    scored.sort(key=lambda pair: pair[0])
+    return round(scored[0][1], 6)
+
+
+def price_quantlib_option(
+    spot: float,
+    strike: float,
+    time_to_expiry: float,
+    risk_free_rate: Optional[float] = _DEFAULT_RISK_FREE_RATE,
+    volatility: float = 0.20,
+    option_type: str = "CE",
+    dividend_yield: float = 0.0,
+    exercise_style: str = "american",
+    discrete_dividends: Optional[Sequence[Tuple[float, float]]] = None,
+    time_steps: int = 100,
+    grid_points: int = 100,
+    *,
+    symbol: Optional[str] = None,
+    use_lake_curve: bool = False,
+    use_lake_dividends: bool = False,
+    as_of: Optional[date] = None,
+    lake: Any = None,
+) -> Dict[str, Any]:
+    """Price European or American vanilla options (with optional discrete cash dividends) via QuantLib 1.44."""
+    S = _require_finite("spot", spot)
+    K = _require_finite("strike", strike)
+    T = _require_finite("time_to_expiry", time_to_expiry)
+    sigma = _require_finite("volatility", volatility)
+    q = _require_finite("dividend_yield", dividend_yield)
+    opt = _normalize_option_type(option_type)
+    style = _normalize_exercise_style(exercise_style)
+
+    dte_days = max(0.0, T * 365.0)
+    rf_source = "explicit"
+    if use_lake_curve or risk_free_rate is None:
+        lake_r, lake_rf_src = resolve_lake_risk_free_rate(dte_days, lake=lake)
+        if lake_r is not None:
+            r = _require_finite("risk_free_rate", lake_r)
+            rf_source = lake_rf_src
+        elif risk_free_rate is not None:
+            r = _require_finite("risk_free_rate", risk_free_rate)
+            rf_source = "explicit"
+        else:
+            r = _DEFAULT_RISK_FREE_RATE
+            rf_source = "default_fallback"
+    else:
+        r = _require_finite("risk_free_rate", risk_free_rate)
+
+    if S <= 0.0:
+        raise ValueError("spot must be > 0")
+    if K <= 0.0:
+        raise ValueError("strike must be > 0")
+    t_grid = int(time_steps)
+    x_grid = int(grid_points)
+    if t_grid < 2:
+        raise ValueError("time_steps must be >= 2")
+    if x_grid < 5:
+        raise ValueError("grid_points must be >= 5")
+
+    effective_div_input = discrete_dividends
+    if symbol and (use_lake_dividends or discrete_dividends is None) and T > 0.0:
+        ref_date = as_of or date.today()
+        end_date = ref_date + timedelta(days=max(1, int(math.ceil(dte_days))))
+        lake_divs = resolve_lake_dividend_schedule(
+            symbol, start=ref_date, end=end_date, lake=lake
+        )
+        converted_divs: List[Tuple[float, float]] = []
+        for ex_d, amt in lake_divs:
+            t_div = (ex_d - ref_date).days / 365.0
+            if 0.0 < t_div <= T and amt > 0.0:
+                converted_divs.append((t_div, amt))
+        if converted_divs and (discrete_dividends is None or use_lake_dividends):
+            effective_div_input = converted_divs
+
+    divs = _parse_discrete_dividends(effective_div_input, max(T, 0.0))
+
+    iv_surface_atm_iv: Optional[float] = None
+    if symbol:
+        iv_rows = resolve_lake_iv_surface(symbol, lake=lake)
+        iv_surface_atm_iv = _extract_atm_iv_from_surface(iv_rows, dte_days=dte_days)
+
+    lake_enrichment = {
+        "risk_free_source": rf_source,
+        "discrete_dividends_count": len(divs),
+        "iv_surface_atm_iv": iv_surface_atm_iv,
+    }
+
+    if T <= 0.0:
+        is_call = opt == "call"
+        intrinsic = max(0.0, S - K) if is_call else max(0.0, K - S)
+        if is_call:
+            delta = 1.0 if S > K else (0.5 if S == K else 0.0)
+        else:
+            delta = -1.0 if S < K else (-0.5 if S == K else 0.0)
+        return {
+            "price": round(intrinsic, 6),
+            "european_price": round(intrinsic, 6),
+            "early_exercise_premium": 0.0,
+            "delta": round(delta, 6),
+            "gamma": 0.0,
+            "theta": 0.0,
+            "vega": 0.0,
+            "rho": 0.0,
+            "exercise_style": style,
+            "engine": "intrinsic",
+            "risk_free_rate": round(r, 8),
+            "lake_enrichment": lake_enrichment,
+        }
+
+    _validate_bsm_bounds(T, r, q)
+    _safe_discount_factor(r, T, "risk_free_rate")
+    _safe_discount_factor(q, T, "dividend_yield")
+
+    if sigma <= 0.0:
+        zero_res = _price_quantlib_zero_vol(S, K, T, r, opt, q, style, divs)
+        zero_res["risk_free_rate"] = round(r, 8)
+        zero_res["lake_enrichment"] = lake_enrichment
+        return zero_res
+
+    ql = _get_quantlib()
+    is_call = opt == "call"
+    days = max(1, int(round(T * 365.0)))
+    t_ql = days / 365.0
+    scale = T / t_ql
+    sqrt_scale = math.sqrt(scale)
+    r_eff = r * scale
+    q_eff = q * scale
+    sigma_eff = sigma * sqrt_scale
+
+    with _QL_LOCK:
+        eval_date = ql.Date(1, 1, 2026)
+        ql.Settings.instance().evaluationDate = eval_date
+        dc = ql.Actual365Fixed()
+        maturity = eval_date + ql.Period(days, ql.Days)
+
+        spot_quote = ql.SimpleQuote(S)
+        r_quote = ql.SimpleQuote(r_eff)
+        q_quote = ql.SimpleQuote(q_eff)
+        vol_quote = ql.SimpleQuote(sigma_eff)
+
+        process = ql.BlackScholesMertonProcess(
+            ql.QuoteHandle(spot_quote),
+            ql.YieldTermStructureHandle(ql.FlatForward(eval_date, ql.QuoteHandle(q_quote), dc)),
+            ql.YieldTermStructureHandle(ql.FlatForward(eval_date, ql.QuoteHandle(r_quote), dc)),
+            ql.BlackVolTermStructureHandle(
+                ql.BlackConstantVol(eval_date, ql.NullCalendar(), ql.QuoteHandle(vol_quote), dc)
+            ),
+        )
+        payoff = ql.PlainVanillaPayoff(ql.Option.Call if is_call else ql.Option.Put, K)
+
+        if style == "european" and not divs:
+            eu_option = ql.VanillaOption(payoff, ql.EuropeanExercise(maturity))
+            eu_option.setPricingEngine(ql.AnalyticEuropeanEngine(process))
+            price = float(eu_option.NPV())
+            eu_price = price
+            delta = float(eu_option.delta())
+            gamma = float(eu_option.gamma())
+            theta = (float(eu_option.theta()) / scale) / 365.0
+            vega = (float(eu_option.vega()) * sqrt_scale) / 100.0
+            rho = (float(eu_option.rho()) * scale) / 100.0
+            engine = "AnalyticEuropeanEngine"
+        else:
+            div_schedule = (
+                ql.DividendSchedule(
+                    [
+                        ql.FixedDividend(
+                            amt,
+                            eval_date
+                            + ql.Period(max(1, min(days, int(round((t_d / T) * days)))), ql.Days),
+                        )
+                        for t_d, amt in divs
+                    ]
+                )
+                if divs
+                else None
+            )
+
+            def _make_fd_engine() -> Any:
+                if div_schedule is not None:
+                    return ql.FdBlackScholesVanillaEngine(process, div_schedule, t_grid, x_grid)
+                return ql.FdBlackScholesVanillaEngine(process, t_grid, x_grid)
+
+            exercise = (
+                ql.AmericanExercise(eval_date, maturity)
+                if style == "american"
+                else ql.EuropeanExercise(maturity)
+            )
+            option = ql.VanillaOption(payoff, exercise)
+            option.setPricingEngine(_make_fd_engine())
+
+            raw_fd_price = float(option.NPV())
+            delta = float(option.delta())
+            gamma = float(option.gamma())
+            theta = (float(option.theta()) / scale) / 365.0
+
+            # Central finite-difference vega (per 1% vol)
+            dv = max(1e-4, 1e-3 * sigma) * sqrt_scale
+            v_hi = sigma_eff + dv
+            v_lo = max(1e-8, sigma_eff - dv)
+            vol_quote.setValue(v_hi)
+            p_v_hi = float(option.NPV())
+            vol_quote.setValue(v_lo)
+            p_v_lo = float(option.NPV())
+            vol_quote.setValue(sigma_eff)
+            vega = ((p_v_hi - p_v_lo) / (v_hi - v_lo)) * sqrt_scale / 100.0
+
+            # Central finite-difference rho (per 1% rate)
+            dr = 1e-4 * scale
+            r_quote.setValue(r_eff + dr)
+            p_r_hi = float(option.NPV())
+            r_quote.setValue(r_eff - dr)
+            p_r_lo = float(option.NPV())
+            r_quote.setValue(r_eff)
+            rho = ((p_r_hi - p_r_lo) / (2.0 * dr)) * scale / 100.0
+
+            if style == "european":
+                price = raw_fd_price
+                eu_price = raw_fd_price
+            elif divs:
+                eu_fd = ql.VanillaOption(payoff, ql.EuropeanExercise(maturity))
+                eu_fd.setPricingEngine(_make_fd_engine())
+                eu_price = float(eu_fd.NPV())
+                price = max(raw_fd_price, eu_price)
+            else:
+                eu_analytic = ql.VanillaOption(payoff, ql.EuropeanExercise(maturity))
+                eu_analytic.setPricingEngine(ql.AnalyticEuropeanEngine(process))
+                eu_price = float(eu_analytic.NPV())
+
+                eu_fd = ql.VanillaOption(payoff, ql.EuropeanExercise(maturity))
+                eu_fd.setPricingEngine(_make_fd_engine())
+                fd_eu_price = float(eu_fd.NPV())
+
+                intrinsic = max(0.0, S - K) if is_call else max(0.0, K - S)
+                price = max(intrinsic, eu_price + max(0.0, raw_fd_price - fd_eu_price))
+
+            engine = "FdBlackScholesVanillaEngine"
+
+    eep = 0.0 if style == "european" else max(0.0, price - eu_price)
+    numeric_vals = (price, eu_price, eep, delta, gamma, theta, vega, rho)
+    if not all(math.isfinite(v) for v in numeric_vals):
+        raise ValueError("QuantLib option pricing produced non-finite result")
+
+    return {
+        "price": round(price, 6),
+        "european_price": round(eu_price, 6),
+        "early_exercise_premium": round(eep, 6),
+        "delta": round(delta, 6),
+        "gamma": round(gamma, 8),
+        "theta": round(theta, 6),
+        "vega": round(vega, 6),
+        "rho": round(rho, 6),
+        "exercise_style": style,
+        "engine": engine,
+        "risk_free_rate": round(r, 8),
+        "lake_enrichment": lake_enrichment,
+    }
+
+
 class DerivativesService:
     """Institutional-grade options pricing, chain enrichment, and strategy payoff service."""
 
@@ -580,6 +1198,47 @@ class DerivativesService:
             "theta": round(out["theta"], 6),
             "rho": round(out["rho"], 6),
         }
+
+    @classmethod
+    def price_quantlib_option(
+        cls,
+        spot: float,
+        strike: float,
+        time_to_expiry: float,
+        risk_free_rate: Optional[float] = _DEFAULT_RISK_FREE_RATE,
+        volatility: float = 0.20,
+        option_type: str = "CE",
+        dividend_yield: float = 0.0,
+        exercise_style: str = "american",
+        discrete_dividends: Optional[Sequence[Tuple[float, float]]] = None,
+        time_steps: int = 100,
+        grid_points: int = 100,
+        *,
+        symbol: Optional[str] = None,
+        use_lake_curve: bool = False,
+        use_lake_dividends: bool = False,
+        as_of: Optional[date] = None,
+        lake: Any = None,
+    ) -> Dict[str, Any]:
+        """Price European or American vanilla options (with optional discrete cash dividends) via QuantLib 1.44."""
+        return price_quantlib_option(
+            spot=spot,
+            strike=strike,
+            time_to_expiry=time_to_expiry,
+            risk_free_rate=risk_free_rate,
+            volatility=volatility,
+            option_type=option_type,
+            dividend_yield=dividend_yield,
+            exercise_style=exercise_style,
+            discrete_dividends=discrete_dividends,
+            time_steps=time_steps,
+            grid_points=grid_points,
+            symbol=symbol,
+            use_lake_curve=use_lake_curve,
+            use_lake_dividends=use_lake_dividends,
+            as_of=as_of,
+            lake=lake,
+        )
 
     @classmethod
     def implied_volatility(
@@ -741,18 +1400,21 @@ class DerivativesService:
         risk_free_rate: float = _DEFAULT_RISK_FREE_RATE,
         as_of: Optional[date] = None,
         source: str = "bfinance",
+        dividend_yield: float = 0.0,
     ) -> Dict[str, Any]:
         """Enrich raw call/put rows with BSM Greeks, IV, PCR (OI & Volume), and Max Pain."""
         clean_sym = _clean_symbol(symbol)
         r = _require_finite("risk_free_rate", risk_free_rate)
-        _validate_bsm_bounds(0.0, r, 0.0)
+        q = _require_finite("dividend_yield", dividend_yield)
+        _validate_bsm_bounds(0.0, r, q)
         spot_val = _safe_float(spot)
         if spot_val is not None and spot_val <= 0.0:
             spot_val = None
         tte = cls._time_to_expiry_years(expiry, as_of=as_of)
 
-        _validate_bsm_bounds(tte, r, 0.0)
+        _validate_bsm_bounds(tte, r, q)
         _safe_discount_factor(r, tte, "risk_free_rate")
+        _safe_discount_factor(q, tte, "dividend_yield")
 
         def _prepare_side(rows: Sequence[Dict[str, Any]], opt_type: str) -> List[Tuple[Dict[str, Any], Optional[float]]]:
             prepared: List[Tuple[Dict[str, Any], Optional[float]]] = []
@@ -781,10 +1443,10 @@ class DerivativesService:
                 iv = raw_iv
                 if iv is None and spot_val is not None and ref_price is not None and ref_price > 0.0 and tte > 0.0:
                     used_rust_iv, rust_iv = _try_rust_implied_volatility(
-                        ref_price, spot_val, strike, tte, r, opt_type, 0.0
+                        ref_price, spot_val, strike, tte, r, opt_type, q
                     )
                     iv = rust_iv if used_rust_iv else _implied_volatility_python(
-                        ref_price, spot_val, strike, tte, r, opt_type
+                        ref_price, spot_val, strike, tte, r, opt_type, dividend_yield=q
                     )
 
                 moneyness: Optional[str] = None
@@ -840,7 +1502,7 @@ class DerivativesService:
                     batch_strikes.append(item["strike"])
                     batch_ttes.append(tte)
                     batch_rates.append(r)
-                    batch_divs.append(0.0)
+                    batch_divs.append(q)
                     batch_sigmas.append(iv)
                     batch_is_calls.append(item["option_type"] == "call")
                 else:
@@ -875,7 +1537,7 @@ class DerivativesService:
                     risk_free_rate=r,
                     volatility=iv,
                     option_type=item["option_type"],
-                    dividend_yield=0.0,
+                    dividend_yield=q,
                 )
                 item["theoretical_price"] = round(bs["price"], 6)
                 item["delta"] = round(bs["delta"], 6)

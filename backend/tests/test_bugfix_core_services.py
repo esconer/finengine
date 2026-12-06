@@ -14,8 +14,7 @@ cache UNIQUE upsert (test_p08_cache), beta genuine-0%-day mask
 (test_analytics_engine).
 """
 
-import asyncio
-import time
+import threading
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -37,40 +36,6 @@ def _clear_memo_caches():
     yield
     DataService._in_memory_df_cache.clear()
     DataService._quote_memo.clear()
-
-
-async def _progress_during(work_factory, *, tick=0.005):
-    """Sentinel ticks observed before ``work_factory()`` finishes.
-
-    Work that blocks the event loop yields ~0 (the sentinel cannot run while
-    the loop is stuck in a synchronous sleep); work offloaded via
-    ``asyncio.to_thread`` leaves the loop free, so a 300ms in-thread sleep
-    produces ~60 ticks (fewer under coverage). Threshold 3 separates the
-    two: blocked work yields ~0, any offloaded work clears 3.
-    """
-    progress = 0
-    done = False
-
-    async def sentinel():
-        nonlocal progress
-        while not done:
-            await asyncio.sleep(tick)
-            progress += 1
-
-    async def runner():
-        nonlocal done
-        out = await work_factory()
-        snap = progress
-        done = True
-        return out, snap
-
-    sent = asyncio.create_task(sentinel())
-    try:
-        out, snap = await runner()
-    finally:
-        done = True
-        await sent
-    return out, snap
 
 
 @pytest.mark.asyncio
@@ -212,8 +177,11 @@ class TestStressScenarioMatching:
 @pytest.mark.asyncio
 class TestOffEventLoopWork:
     async def test_garch_fit_runs_off_event_loop(self):
-        """P2 opt: arch model.fit must not block the event loop."""
+        """P2 opt: arch model.fit must run in a worker thread off the event loop."""
         engine = AnalyticsEngine()
+        loop_tid = threading.get_ident()
+        worker_tids = []
+
         fitted = MagicMock()
         fcast = MagicMock()
         fcast.variance.values = np.array([[0.04]])
@@ -221,11 +189,11 @@ class TestOffEventLoopWork:
 
         model = MagicMock()
 
-        def _slow_fit(*_a, **_k):
-            time.sleep(0.3)
+        def _fit(*_a, **_k):
+            worker_tids.append(threading.get_ident())
             return fitted
 
-        model.fit.side_effect = _slow_fit
+        model.fit.side_effect = _fit
         returns = pd.Series(
             np.random.default_rng(1).normal(0, 0.01, 100),
             index=pd.bdate_range("2024-01-01", periods=100),
@@ -234,34 +202,32 @@ class TestOffEventLoopWork:
         with patch(
             "app.services.analytics_engine.arch_model", return_value=model
         ):
-            res, ticks = await _progress_during(
-                lambda: engine.forecast_volatility(returns, model="GARCH", horizon=1)
-            )
+            res = await engine.forecast_volatility(returns, model="GARCH", horizon=1)
 
         assert "error" not in res, res
         assert res["model"] == "GARCH"
-        assert ticks >= 3, f"event loop stalled during fit ({ticks} sentinel ticks)"
+        assert worker_tids and worker_tids[0] != loop_tid
 
     async def test_validate_ticker_history_runs_off_event_loop(
         self, test_db: AsyncSession
     ):
-        """P2: yfinance stock.history in validate_ticker must not block the loop."""
+        """P2: yfinance stock.history in validate_ticker must run off the event loop."""
         service = DataService(test_db)
+        loop_tid = threading.get_ident()
+        worker_tids = []
         fake = MagicMock()
 
-        def _slow_history(*_a, **_k):
-            time.sleep(0.3)
+        def _history(*_a, **_k):
+            worker_tids.append(threading.get_ident())
             return pd.DataFrame({"Close": [100.0]})
 
-        fake.history.side_effect = _slow_history
+        fake.history.side_effect = _history
 
         with patch("yfinance.Ticker", return_value=fake):
-            valid, ticks = await _progress_during(
-                lambda: service.validate_ticker("RELIANCE")
-            )
+            valid = await service.validate_ticker("RELIANCE")
 
         assert valid is True
-        assert ticks >= 3, f"event loop stalled in history() ({ticks} sentinel ticks)"
+        assert worker_tids and worker_tids[0] != loop_tid
 
     async def test_validate_ticker_identity_skips_real_bfinance(
         self, test_db: AsyncSession
@@ -304,28 +270,28 @@ class TestOffEventLoopWork:
     async def test_corporate_actions_runs_off_event_loop(
         self, test_db: AsyncSession
     ):
-        """P2: yfinance splits/dividends access must not block the loop."""
+        """P2: yfinance splits/dividends access must run off the event loop."""
         service = DataService(test_db)
+        loop_tid = threading.get_ident()
+        worker_tids = []
 
-        class _SlowTicker:
+        class _TickerSpy:
             @property
             def splits(self):
-                time.sleep(0.15)
+                worker_tids.append(threading.get_ident())
                 return pd.Series([2.0], index=[pd.Timestamp("2024-01-01")])
 
             @property
             def dividends(self):
-                time.sleep(0.15)
+                worker_tids.append(threading.get_ident())
                 return pd.Series([10.0], index=[pd.Timestamp("2024-06-01")])
 
-        with patch("yfinance.Ticker", return_value=_SlowTicker()):
-            actions, ticks = await _progress_during(
-                lambda: service.get_corporate_actions("TCS.NS")
-            )
+        with patch("yfinance.Ticker", return_value=_TickerSpy()):
+            actions = await service.get_corporate_actions("TCS.NS")
 
         assert actions["ticker"] == "TCS.NS"
         assert len(actions["splits"]) == 1
-        assert ticks >= 3, f"event loop stalled in splits/dividends ({ticks} ticks)"
+        assert len(worker_tids) == 2 and all(tid != loop_tid for tid in worker_tids)
 
 
 @pytest.mark.asyncio

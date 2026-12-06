@@ -180,7 +180,7 @@ def test_min_cvar_falls_back_to_cvxpy_on_rust_error(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 3. TTL negative-cache speedup + invalidation tests
+# 3. TTL negative-cache hit, expiry & invalidation tests (mocked monotonic clock)
 # ---------------------------------------------------------------------------
 
 
@@ -188,41 +188,42 @@ def test_min_cvar_falls_back_to_cvxpy_on_rust_error(monkeypatch):
 async def test_market_data_gateway_fx_and_macro_negative_cache(monkeypatch):
     import bfinance as bf
 
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
+
     MarketDataGateway.clear_cache()
     fx_calls = {"n": 0}
     macro_calls = {"n": 0}
 
-    def slow_empty_fx(start=None, end=None):
+    def empty_fx(start=None, end=None):
         fx_calls["n"] += 1
-        time.sleep(0.05)
         return pd.DataFrame()
 
-    def slow_empty_macro(start=None, end=None):
+    def empty_macro(start=None, end=None):
         macro_calls["n"] += 1
-        time.sleep(0.05)
         return pd.DataFrame()
 
-    monkeypatch.setattr(bf, "fx_rates", slow_empty_fx)
-    monkeypatch.setattr(bf, "macro_rates", slow_empty_macro)
+    monkeypatch.setattr(bf, "fx_rates", empty_fx)
+    monkeypatch.setattr(bf, "macro_rates", empty_macro)
 
-    t0 = time.perf_counter()
     assert await MarketDataGateway.get_fx_rates(start="2025-01-01", end="2025-01-10") == []
-    first_fx_ms = (time.perf_counter() - t0) * 1000.0
-
-    t1 = time.perf_counter()
+    clock["t"] += 1.0
     assert await MarketDataGateway.get_fx_rates(start="2025-01-01", end="2025-01-10") == []
-    second_fx_ms = (time.perf_counter() - t1) * 1000.0
-
     assert fx_calls["n"] == 1
-    assert second_fx_ms < first_fx_ms / 5.0
 
     # Explicit clear_cache invalidates cached empty result
     MarketDataGateway.clear_cache()
     assert await MarketDataGateway.get_fx_rates(start="2025-01-01", end="2025-01-10") == []
     assert fx_calls["n"] == 2
 
+    # Advancing monotonic clock past TTL expires negative cache
+    clock["t"] += 10_000.0
+    assert await MarketDataGateway.get_fx_rates(start="2025-01-01", end="2025-01-10") == []
+    assert fx_calls["n"] == 3
+
     # Same for macro rates
     assert await MarketDataGateway.get_macro_rates(start="2025-01-01", end="2025-01-10") == []
+    clock["t"] += 1.0
     assert await MarketDataGateway.get_macro_rates(start="2025-01-01", end="2025-01-10") == []
     assert macro_calls["n"] == 1
 
@@ -231,66 +232,67 @@ async def test_market_data_gateway_fx_and_macro_negative_cache(monkeypatch):
     assert macro_calls["n"] == 2
 
 
-def test_filings_service_negative_cache_and_invalidation():
+def test_filings_service_negative_cache_and_invalidation(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
+
     fetch_calls = {"n": 0}
 
-    class SlowEmptyTicker:
+    class EmptyTicker:
         def __init__(self, symbol: str):
             self.symbol = symbol
 
         def announcements(self):
             fetch_calls["n"] += 1
-            time.sleep(0.05)
             return []
 
-    fake_bf = SimpleNamespace(Ticker=SlowEmptyTicker, lake=None)
+    fake_bf = SimpleNamespace(Ticker=EmptyTicker, lake=None)
     svc = FilingsAlertsService(db_path=":memory:", bfinance_loader=lambda: fake_bf)
 
-    t0 = time.perf_counter()
     assert svc.get_corporate_filings(ticker="RELIANCE.NS", limit=10) == []
-    first_ms = (time.perf_counter() - t0) * 1000.0
-
-    t1 = time.perf_counter()
+    clock["t"] += 1.0
     assert svc.get_corporate_filings(ticker="RELIANCE.NS", limit=10) == []
-    second_ms = (time.perf_counter() - t1) * 1000.0
-
     assert fetch_calls["n"] == 1
-    assert second_ms < first_ms / 5.0
 
     svc.clear_cache()
     assert svc.get_corporate_filings(ticker="RELIANCE.NS", limit=10) == []
     assert fetch_calls["n"] == 2
 
+    clock["t"] += 10_000.0
+    assert svc.get_corporate_filings(ticker="RELIANCE.NS", limit=10) == []
+    assert fetch_calls["n"] == 3
+
 
 @pytest.mark.asyncio
 async def test_derivatives_get_option_chain_negative_cache_and_invalidation(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
+
     DerivativesService.clear_cache()
     bf_calls = {"n": 0}
 
-    def slow_none_chain(symbol: str, expiry=None):
+    def none_chain(symbol: str, expiry=None):
         bf_calls["n"] += 1
-        time.sleep(0.05)
         return None
 
     async def empty_summary(symbol: str = "NIFTY"):
         return {"data_status": "unavailable", "option_chain": []}
 
-    monkeypatch.setattr(DerivativesService, "_fetch_bfinance_chain_sync", classmethod(lambda cls, s, e=None: slow_none_chain(s, e)))
+    monkeypatch.setattr(DerivativesService, "_fetch_bfinance_chain_sync", classmethod(lambda cls, s, e=None: none_chain(s, e)))
     monkeypatch.setattr(MarketDataGateway, "get_derivatives_summary", classmethod(lambda cls, symbol="NIFTY": empty_summary(symbol)))
 
-    t0 = time.perf_counter()
     res1 = await DerivativesService.get_option_chain("NIFTY")
-    first_ms = (time.perf_counter() - t0) * 1000.0
-
-    t1 = time.perf_counter()
+    clock["t"] += 1.0
     res2 = await DerivativesService.get_option_chain("NIFTY")
-    second_ms = (time.perf_counter() - t1) * 1000.0
 
     assert res1["status"] == "unavailable"
     assert res2["status"] == "unavailable"
     assert bf_calls["n"] == 1
-    assert second_ms < first_ms / 5.0
 
     DerivativesService.clear_cache()
     await DerivativesService.get_option_chain("NIFTY")
     assert bf_calls["n"] == 2
+
+    clock["t"] += 10_000.0
+    await DerivativesService.get_option_chain("NIFTY")
+    assert bf_calls["n"] == 3

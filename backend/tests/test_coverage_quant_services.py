@@ -49,7 +49,8 @@ class TestTailRiskService:
         with pytest.raises(ValueError, match="Insufficient observations"):
             TailRiskService.calculate_evt_pot_var_es(short_series)
 
-        rets = pd.Series(np.random.normal(0.0002, 0.02, 300))
+        rng = np.random.default_rng(42)
+        rets = pd.Series(rng.normal(0.0002, 0.02, 300))
         res = TailRiskService.calculate_evt_pot_var_es(rets, confidence_level=0.99, threshold_quantile=0.95)
         assert res["total_observations"] == 300
         assert res["evt_pot_var_99"] < 0
@@ -74,7 +75,8 @@ class TestTailRiskService:
 
 class TestVolatilityService:
     def test_rolling_realized_volatility(self):
-        s = pd.Series(np.random.normal(0, 0.01, 100))
+        rng = np.random.default_rng(42)
+        s = pd.Series(rng.normal(0, 0.01, 100))
         vol = VolatilityService.calculate_rolling_realized_volatility(s, window=21)
         assert not vol.empty
         assert (vol > 0).all()
@@ -83,7 +85,8 @@ class TestVolatilityService:
         assert empty_vol.empty
 
     def test_ewma_volatility(self):
-        s = pd.Series(np.random.normal(0, 0.01, 100))
+        rng = np.random.default_rng(42)
+        s = pd.Series(rng.normal(0, 0.01, 100))
         ewma_vol = VolatilityService.calculate_ewma_volatility(s)
         assert ewma_vol > 0
         # Empty input must not fabricate a forecast (was: hardcoded 0.20)
@@ -107,14 +110,16 @@ class TestVolatilityService:
         assert VolatilityService.calculate_ewma_volatility(pd.Series([0.05])) is None
 
     def test_forecast_garch_volatility(self):
-        s = pd.Series(np.random.normal(0, 0.015, 200))
+        rng = np.random.default_rng(42)
+        s = pd.Series(rng.normal(0, 0.015, 200))
         res = VolatilityService.forecast_garch_volatility(s, horizon=5)
         assert "annualized_vol" in res
         assert res["annualized_vol"] > 0
         assert "params" in res
 
     def test_calculate_volatility_cone(self):
-        s = pd.Series(np.random.normal(0, 0.015, 300))
+        rng = np.random.default_rng(42)
+        s = pd.Series(rng.normal(0, 0.015, 300))
         cone = VolatilityService.calculate_volatility_cone(s, windows=[10, 21, 63])
         assert len(cone["windows"]) == 3
         assert "current_forecast" in cone

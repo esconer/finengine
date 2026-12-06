@@ -4,11 +4,15 @@ Multi-window rolling realized volatility quantiles, GARCH(1,1)/EWMA volatility f
 and term structure positioning (cheap / normal / rich).
 """
 
-from typing import Any, Dict, List, Optional, Union
+from collections import OrderedDict
+import hashlib
+import threading
+from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from app.services import rust_accel
 import pandas as pd
 from arch import arch_model
+from scipy import stats
 
 from app.utils.logger import setup_logger
 
@@ -181,6 +185,107 @@ def _percentile_rank_basis(
     }
 
 
+
+_VALID_VOL_MODELS = frozenset({"garch", "gjr_garch", "egarch"})
+_VALID_INNOVATION_DISTS = frozenset({"normal", "t"})
+
+_GARCH_CACHE_MAXSIZE = 256
+_GARCH_CACHE: "OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_GARCH_CACHE_LOCK = threading.Lock()
+
+
+def clear_garch_cache() -> None:
+    """Clear the bounded LRU memo cache for GARCH/GJR-GARCH/EGARCH fits."""
+    with _GARCH_CACHE_LOCK:
+        _GARCH_CACHE.clear()
+
+
+def _build_garch_cache_key(
+    r: np.ndarray,
+    p: int,
+    q: int,
+    horizon: int,
+    vol_model: str,
+    dist: str,
+) -> Tuple[Any, ...]:
+    """Build a collision-resistant cache key for a cleaned 1-D return array."""
+    arr = np.ascontiguousarray(r, dtype=np.float64)
+    digest = hashlib.blake2b(arr.tobytes(), digest_size=16).digest()
+    return (
+        int(arr.size),
+        float(arr[0]),
+        float(arr[-1]),
+        digest,
+        int(p),
+        int(q),
+        int(horizon),
+        vol_model,
+        dist,
+    )
+
+
+def _clone_garch_result(
+    template: Dict[str, Any],
+    mean_daily_vol: float,
+    annualization_factor: float,
+) -> Dict[str, Any]:
+    """Return an isolated copy of a cached forecast result scaled to annualization_factor."""
+    result = dict(template)
+    result["annualized_vol"] = float(mean_daily_vol * annualization_factor)
+    result["params"] = dict(template["params"])
+    tail = template.get("parametric_tail_risk")
+    result["parametric_tail_risk"] = dict(tail) if isinstance(tail, dict) else tail
+    return result
+
+
+def _compute_parametric_tail_risk(
+    daily_vol: float,
+    dist: str = "normal",
+    df: Optional[float] = None,
+) -> Optional[Dict[str, float]]:
+    """Compute exact 1-day parametric VaR and Expected Shortfall at 95% and 99%.
+
+    Returns signed left-tail daily returns (negative values for losses):
+    ``es_99 <= var_99 <= var_95 <= 0`` and ``es_95 <= var_95 <= 0``.
+
+    For standardized Student-t innovations with ``df > 2``:
+        s_nu = sqrt((nu - 2) / nu)
+        q_alpha = s_nu * t_nu^{-1}(alpha)
+        VaR_alpha = daily_vol * q_alpha
+        ES_alpha  = -daily_vol * s_nu * (f_nu(t_alpha) / alpha) * ((nu + t_alpha^2) / (nu - 1))
+    """
+    if not np.isfinite(daily_vol) or daily_vol < 0.0:
+        return None
+
+    if dist == "t":
+        if df is None or not np.isfinite(df) or df <= 2.0:
+            return None
+        nu = float(df)
+        scale = float(np.sqrt((nu - 2.0) / nu))
+        out: Dict[str, float] = {}
+        for alpha, suffix in ((0.05, "95"), (0.01, "99")):
+            t_alpha = float(stats.t.ppf(alpha, df=nu))
+            f_alpha = float(stats.t.pdf(t_alpha, df=nu))
+            var_val = float(daily_vol * scale * t_alpha)
+            es_val = float(
+                -daily_vol * scale * (f_alpha / alpha) * ((nu + t_alpha * t_alpha) / (nu - 1.0))
+            )
+            out[f"var_{suffix}"] = var_val
+            out[f"es_{suffix}"] = es_val
+        return out
+
+    if dist == "normal":
+        out = {}
+        for alpha, suffix in ((0.05, "95"), (0.01, "99")):
+            z_alpha = float(stats.norm.ppf(alpha))
+            phi_alpha = float(stats.norm.pdf(z_alpha))
+            out[f"var_{suffix}"] = float(daily_vol * z_alpha)
+            out[f"es_{suffix}"] = float(-daily_vol * (phi_alpha / alpha))
+        return out
+
+    return None
+
+
 class VolatilityService:
     """
     Service for calculating realized volatility term structure cones,
@@ -221,8 +326,11 @@ class VolatilityService:
         if finite_count == 0:
             return pd.Series(dtype=float)
 
+        if window < 1:
+            return pd.Series(dtype=float)
+
         if min_periods is None:
-            min_periods = max(5, min(window, finite_count))
+            min_periods = min(window, max(5, min(window, finite_count)))
 
         if (
             min_periods == window
@@ -301,80 +409,223 @@ class VolatilityService:
         weighted_variance = np.sum(weights * (r ** 2))
         return float(np.sqrt(max(0.0, weighted_variance)) * annualization_factor)
 
+    clear_garch_cache = staticmethod(clear_garch_cache)
+
     @staticmethod
     def forecast_garch_volatility(
         returns: Union[pd.Series, np.ndarray],
         horizon: int = 21,
         annualization_factor: float = np.sqrt(252.0),
+        vol_model: str = "garch",
+        dist: str = "normal",
+        p: int = 1,
+        q: int = 1,
     ) -> Dict[str, Any]:
         """
-        Fit GARCH(1,1) model on returns and compute annualized multi-step volatility forecast.
+        Fit GARCH, GJR-GARCH (asymmetric leverage), or EGARCH model on returns
+        with Normal or Student-t innovations and compute annualized multi-step
+        volatility forecast plus exact 1-day parametric VaR/ES.
 
         Parameters
         ----------
         returns : pd.Series or np.ndarray
             Daily return series.
         horizon : int
-            Forecast horizon in trading days.
+            Forecast horizon in trading days (>= 1).
         annualization_factor : float
             Annualization factor (default sqrt(252)).
+        vol_model : str
+            Volatility specification: ``"garch"`` (default), ``"gjr_garch"``, or ``"egarch"``.
+        dist : str
+            Innovation distribution: ``"normal"`` (default) or ``"t"`` (Student-t).
+        p : int
+            ARCH lag order (default 1).
+        q : int
+            GARCH lag order (default 1).
 
         Returns
         -------
         Dict[str, Any]
-            Dictionary with annualized volatility forecast and fitted model
-            parameters. ``horizon`` is the number of days the returned number was
-            actually forecast for, and is ``None`` when the answer came from the
-            EWMA fallback: that fallback is a one-step spot estimate that ignores
-            ``horizon`` entirely, so publishing the requested horizon beside it
-            claimed coverage the number does not have.
+            Dictionary with annualized volatility forecast, fitted model
+            parameters, ``vol_model``, ``innovation_dist``, ``parametric_tail_risk``,
+            and (when applicable) ``leverage_gamma`` and ``student_t_df``.
+            ``horizon`` is ``None`` when the answer came from the EWMA fallback.
         """
+        if not isinstance(vol_model, str) or vol_model.strip().lower() not in _VALID_VOL_MODELS:
+            raise ValueError(
+                f"Unsupported vol_model={vol_model!r}; expected one of {sorted(_VALID_VOL_MODELS)}"
+            )
+        if not isinstance(dist, str) or dist.strip().lower() not in _VALID_INNOVATION_DISTS:
+            raise ValueError(
+                f"Unsupported dist={dist!r}; expected one of {sorted(_VALID_INNOVATION_DISTS)}"
+            )
+        if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+            raise ValueError(f"horizon must be a positive integer, got {horizon!r}")
+        if isinstance(p, bool) or not isinstance(p, int) or p < 1:
+            raise ValueError(f"p must be a positive integer, got {p!r}")
+        if isinstance(q, bool) or not isinstance(q, int) or q < 1:
+            raise ValueError(f"q must be a positive integer, got {q!r}")
+
+        norm_vol_model = vol_model.strip().lower()
+        norm_dist = dist.strip().lower()
+        ann_factor = float(annualization_factor)
+
         if isinstance(returns, pd.Series):
-            r = returns.replace([np.inf, -np.inf], np.nan).dropna().values
+            r = returns.replace([np.inf, -np.inf], np.nan).dropna().to_numpy(dtype=np.float64)
         else:
-            values = np.asarray(returns)
+            values = np.asarray(returns, dtype=np.float64)
             r = values[np.isfinite(values)]
+
+        if len(r) >= 2 and float(np.ptp(r)) == 0.0:
+            return {
+                "annualized_vol": 0.0,
+                "model": "constant_zero_dispersion",
+                "horizon": None,
+                "vol_model": norm_vol_model,
+                "innovation_dist": norm_dist,
+                "params": {"fallback": True, "reason": "zero_dispersion"},
+            }
 
         if len(r) < 30:
             # Insufficient observations for stable GARCH convergence -> fallback to EWMA
-            ewma_vol = VolatilityService.calculate_ewma_volatility(r, annualization_factor=annualization_factor)
+            ewma_vol = VolatilityService.calculate_ewma_volatility(r, annualization_factor=ann_factor)
             return {
                 "annualized_vol": ewma_vol,
                 "model": "EWMA",
                 "horizon": None,
+                "vol_model": norm_vol_model,
+                "innovation_dist": norm_dist,
                 "params": {"decay": 0.94, "fallback": True},
             }
+
+        cache_key = _build_garch_cache_key(r, p, q, horizon, norm_vol_model, norm_dist)
+        with _GARCH_CACHE_LOCK:
+            cached = _GARCH_CACHE.get(cache_key)
+            if cached is not None:
+                _GARCH_CACHE.move_to_end(cache_key)
+                cached_daily_vol, cached_template = cached
+                return _clone_garch_result(cached_template, cached_daily_vol, ann_factor)
+
+        if norm_vol_model == "garch":
+            arch_vol = "Garch"
+            o_order = 0
+            model_label = f"GARCH({p},{q})"
+        elif norm_vol_model == "gjr_garch":
+            arch_vol = "Garch"
+            o_order = 1
+            model_label = f"GJR-GARCH({p},1,{q})"
+        else:
+            arch_vol = "EGARCH"
+            o_order = 1
+            model_label = f"EGARCH({p},1,{q})"
 
         try:
             # Scale by 100 for numerical stability in arch package
             scaled_r = r * 100.0
-            am = arch_model(scaled_r, vol="Garch", p=1, q=1, mean="Zero", dist="normal", rescale=False)
+            am = arch_model(
+                scaled_r,
+                vol=arch_vol,
+                p=p,
+                o=o_order,
+                q=q,
+                mean="Zero",
+                dist=norm_dist,
+                rescale=False,
+            )
             res = am.fit(disp="off", show_warning=False)
+            if getattr(res, "convergence_flag", 0) != 0:
+                raise ValueError(
+                    f"{model_label} optimizer did not converge (flag={res.convergence_flag})"
+                )
 
-            forecasts = res.forecast(horizon=horizon, reindex=False)
-            var_steps = forecasts.variance.iloc[-1].values  # Variance of 100 * returns
+            if norm_vol_model == "egarch" and horizon > 1:
+                forecasts = res.forecast(
+                    horizon=horizon,
+                    method="simulation",
+                    simulations=500,
+                    random_state=42,
+                    reindex=False,
+                )
+            else:
+                forecasts = res.forecast(horizon=horizon, reindex=False)
+
+            var_steps = np.asarray(forecasts.variance.iloc[-1].values, dtype=float)
+            if var_steps.size == 0 or not np.isfinite(var_steps).all() or np.any(var_steps < 0.0):
+                raise ValueError(f"{model_label} produced non-finite or negative variance forecast")
 
             # Average daily variance over the forecast horizon
             mean_daily_variance = float(np.mean(var_steps))
-            # Rescale back from 100x return units and apply caller's annualization_factor
-            ann_vol = float((np.sqrt(max(0.0, mean_daily_variance)) / 100.0) * annualization_factor)
+            if not np.isfinite(mean_daily_variance) or mean_daily_variance < 0.0:
+                raise ValueError(f"{model_label} mean daily variance is non-finite or negative")
 
-            params = {
-                "omega": float(res.params.get("omega", 0.0)) / (100.0 ** 2),
-                "alpha": float(res.params.get("alpha[1]", 0.0)),
-                "beta": float(res.params.get("beta[1]", 0.0)),
-                "persistence": float(res.params.get("alpha[1]", 0.0) + res.params.get("beta[1]", 0.0)),
+            # Rescale back from 100x return units
+            mean_daily_vol = float(np.sqrt(mean_daily_variance) / 100.0)
+            daily_vol_1d = float(np.sqrt(var_steps[0]) / 100.0)
+            ann_vol = float(mean_daily_vol * ann_factor)
+            if not np.isfinite(ann_vol) or not np.isfinite(daily_vol_1d):
+                raise ValueError(f"{model_label} annualized volatility is non-finite")
+
+            omega_raw = float(res.params.get("omega", 0.0))
+            alpha_sum = float(sum(float(res.params.get(f"alpha[{i}]", 0.0)) for i in range(1, p + 1)))
+            beta_sum = float(sum(float(res.params.get(f"beta[{j}]", 0.0)) for j in range(1, q + 1)))
+            if norm_vol_model == "egarch":
+                # Rescale EGARCH intercept from 100x return log-variance units to decimal log-variance:
+                # ln(100^2 * sigma_t^2) = 2*ln(100) + ln(sigma_t^2)
+                omega = float(omega_raw - (1.0 - beta_sum) * (2.0 * np.log(100.0)))
+            else:
+                omega = float(omega_raw / (100.0 ** 2))
+            gamma_val = float(res.params.get("gamma[1]", 0.0)) if o_order > 0 else None
+
+            if norm_vol_model == "gjr_garch" and gamma_val is not None:
+                persistence = float(alpha_sum + 0.5 * gamma_val + beta_sum)
+            elif norm_vol_model == "egarch":
+                persistence = float(beta_sum)
+            else:
+                persistence = float(alpha_sum + beta_sum)
+
+            params: Dict[str, Any] = {
+                "omega": omega,
+                "alpha": alpha_sum,
+                "beta": beta_sum,
+                "persistence": persistence,
+                "daily_vol_1d": daily_vol_1d,
             }
+            if gamma_val is not None:
+                params["gamma"] = gamma_val
 
-            return {
+            nu_val: Optional[float] = None
+            if norm_dist == "t":
+                raw_nu = res.params.get("nu")
+                if raw_nu is not None and np.isfinite(float(raw_nu)):
+                    nu_val = float(raw_nu)
+                    params["nu"] = nu_val
+
+            tail_risk = _compute_parametric_tail_risk(daily_vol_1d, dist=norm_dist, df=nu_val)
+
+            template: Dict[str, Any] = {
                 "annualized_vol": ann_vol,
-                "model": "GARCH(1,1)",
+                "model": model_label,
                 "horizon": horizon,
+                "vol_model": norm_vol_model,
+                "innovation_dist": norm_dist,
                 "params": params,
+                "parametric_tail_risk": tail_risk,
             }
+            if gamma_val is not None:
+                template["leverage_gamma"] = gamma_val
+            if nu_val is not None:
+                template["student_t_df"] = nu_val
+
+            with _GARCH_CACHE_LOCK:
+                _GARCH_CACHE[cache_key] = (mean_daily_vol, template)
+                _GARCH_CACHE.move_to_end(cache_key)
+                while len(_GARCH_CACHE) > _GARCH_CACHE_MAXSIZE:
+                    _GARCH_CACHE.popitem(last=False)
+
+            return _clone_garch_result(template, mean_daily_vol, ann_factor)
         except Exception as e:
-            logger.warning(f"GARCH(1,1) fitting failed ({e}), falling back to EWMA")
-            ewma_vol = VolatilityService.calculate_ewma_volatility(r, annualization_factor=annualization_factor)
+            logger.warning(f"{model_label} fitting failed ({e}), falling back to EWMA")
+            ewma_vol = VolatilityService.calculate_ewma_volatility(r, annualization_factor=ann_factor)
             return {
                 "annualized_vol": ewma_vol,
                 "model": "EWMA",
@@ -382,6 +633,8 @@ class VolatilityService:
                 # number is a spot estimate, so the requested horizon does not
                 # describe it.
                 "horizon": None,
+                "vol_model": norm_vol_model,
+                "innovation_dist": norm_dist,
                 "params": {"decay": 0.94, "fallback": True, "error": str(e)},
             }
 

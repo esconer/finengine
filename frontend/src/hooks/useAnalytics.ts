@@ -9,7 +9,8 @@ import type {
   PerformanceHistoryRow,
   RealizedRiskEnvelope,
 } from '@/lib/api';
-import { usePortfolioStore } from '@/lib/store';
+import * as storeModule from '@/lib/store';
+import { usePortfolioStore, type AnalyticsWindow } from '@/lib/store';
 
 interface AnalyticsData {
   summary: any;
@@ -20,6 +21,51 @@ interface AnalyticsData {
   liquidity: any;
   riskScore: any;
 }
+
+const VALID_ANALYTICS_WINDOWS: ReadonlySet<AnalyticsWindow> = new Set([
+  '3M',
+  '6M',
+  '1Y',
+  '3Y',
+  'HELD',
+]);
+
+/**
+ * Convert the global Header analytics window token into calendar lookback days.
+ */
+export const analyticsWindowToDays = (window: AnalyticsWindow): number => {
+  switch (window) {
+    case '3M':
+      return 90;
+    case '6M':
+      return 180;
+    case '1Y':
+      return 365;
+    case '3Y':
+      return 1095;
+    case 'HELD':
+      return 3650;
+    default:
+      return 365;
+  }
+};
+
+const useSafeAnalyticsWindow = (): AnalyticsWindow => {
+  let uiStoreHook: typeof storeModule.useUIStore | undefined;
+  try {
+    uiStoreHook = storeModule.useUIStore;
+  } catch {
+    return '1Y';
+  }
+  if (typeof uiStoreHook !== 'function') {
+    return '1Y';
+  }
+  const raw = uiStoreHook((s) => s?.analyticsWindow);
+  if (typeof raw === 'string' && VALID_ANALYTICS_WINDOWS.has(raw as AnalyticsWindow)) {
+    return raw as AnalyticsWindow;
+  }
+  return '1Y';
+};
 
 const isZeroMetricsPayload = (value: unknown): boolean => {
   return value !== null
@@ -148,13 +194,16 @@ export const usePortfolioAnalytics = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { positions } = usePortfolioStore();
+  const analyticsWindow = useSafeAnalyticsWindow();
+  const lookbackDays = analyticsWindowToDays(analyticsWindow);
   const requestIdRef = useRef(0);
   const mountedRef = useRef(true);
   const inFlightRef = useRef<{ key: string; requestId: number; promise: Promise<void> } | null>(null);
   const tickerKey = positions.map(p => `${p.ticker}:${p.weight}:${p.last_price}`).join(',');
+  const requestKey = `${tickerKey}|${lookbackDays}`;
 
   const fetchAnalyticsData = async () => {
-    if (inFlightRef.current?.key === tickerKey && inFlightRef.current.requestId === requestIdRef.current) {
+    if (inFlightRef.current?.key === requestKey && inFlightRef.current.requestId === requestIdRef.current) {
       return inFlightRef.current.promise;
     }
 
@@ -180,7 +229,7 @@ export const usePortfolioAnalytics = () => {
           analyticsApi.getSummary(),
           analyticsApi.getRealizedRisk({ tickers }),
           analyticsApi.getForecastRisk({ tickers }),
-          analyticsApi.getFactorExposure({ tickers }),
+          analyticsApi.getFactorExposure({ tickers, lookback_days: lookbackDays }),
           analyticsApi.getConcentrationMetrics(),
           analyticsApi.getLiquidityMetrics(),
           analyticsApi.getRiskScore(),
@@ -218,7 +267,7 @@ export const usePortfolioAnalytics = () => {
       }
     })();
 
-    inFlightRef.current = { key: tickerKey, requestId, promise: request };
+    inFlightRef.current = { key: requestKey, requestId, promise: request };
     try {
       await request;
     } finally {
@@ -250,7 +299,7 @@ export const usePortfolioAnalytics = () => {
     return () => {
       mountedRef.current = false;
     };
-  }, [tickerKey]);
+  }, [requestKey]);
 
   return {
     data,
@@ -260,11 +309,13 @@ export const usePortfolioAnalytics = () => {
   };
 };
 
-export const usePerformanceData = (days: number = 90) => {
+export const usePerformanceData = (days?: number) => {
   const [performanceData, setPerformanceData] = useState<PerformanceHistoryRow[]>([]);
   const [freshness, setFreshness] = useState<PerformanceFreshness | null>(null);
   const [loading, setLoading] = useState(true);
   const { positions } = usePortfolioStore();
+  const analyticsWindow = useSafeAnalyticsWindow();
+  const effectiveDays = days ?? analyticsWindowToDays(analyticsWindow);
   const tickerKey = positions.map(p => `${p.ticker}:${p.quantity || 0}`).join(',');
 
   useEffect(() => {
@@ -283,12 +334,12 @@ export const usePerformanceData = (days: number = 90) => {
         // Opt into the disclosure envelope: the chart must be able to say how
         // much of the requested window it actually received.
         const payload = await analyticsApi.getPerformanceHistory({
-          days,
+          days: effectiveDays,
           tickers,
           include_metadata: true,
         });
         if (isMounted) {
-          const normalized = normalizePerformanceHistory(payload, days);
+          const normalized = normalizePerformanceHistory(payload, effectiveDays);
           setPerformanceData(normalized.rows);
           setFreshness(normalized.freshness);
         }
@@ -309,10 +360,12 @@ export const usePerformanceData = (days: number = 90) => {
     return () => {
       isMounted = false;
     };
-  }, [tickerKey, days]);
+  }, [tickerKey, effectiveDays]);
 
   return { performanceData, loading, freshness };
 };
+
+export const usePerformanceHistory = usePerformanceData;
 
 export const useSectorAllocation = () => {
   const [sectorData, setSectorData] = useState<any[]>([]);

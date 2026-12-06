@@ -172,10 +172,10 @@ jobs:
       with:
         # A literal, not `latest`. `latest` is resolved by the action at run
         # time, so it moves under the build with no commit and no review --
-        # the same hazard as a floating action tag, one level down. 1.4.2 is
+        # the same hazard as a floating action tag, one level down. 1.4.5 is
         # both the current release tag in oven-sh/bun and what this repo runs
         # locally, so the two agree.
-        bun-version: 1.4.2
+        bun-version: 1.4.5
 
     - name: Install dependencies
       working-directory: frontend

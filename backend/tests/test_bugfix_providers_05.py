@@ -172,7 +172,7 @@ async def test_full_profile_outage_route_is_not_404():
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             resp = await ac.get("/api/v1/company/RELIANCE/full-profile")
     # 503 once the API handoff lands; never 404 for an outage
-    assert resp.status_code in (500, 503)
+    assert resp.status_code == 503
 
 
 async def test_full_profile_not_found_route_stays_404():
@@ -233,7 +233,7 @@ async def test_screen_route_taxonomy_outage_not_400_unknown_strategy_400():
         mock_cls.return_value.run_screen = AsyncMock(side_effect=RuntimeError("down"))
         async with AsyncClient(transport=transport, base_url="http://test") as ac:
             resp = await ac.get("/api/v1/screens/coffee_can")
-        assert resp.status_code in (500, 503)  # never 400 for a vendor outage
+        assert resp.status_code == 503  # never 400 for a vendor outage
 
         mock_cls.return_value.run_screen = AsyncMock(side_effect=ValueError("Unknown strategy"))
         async with AsyncClient(transport=transport, base_url="http://test") as ac:

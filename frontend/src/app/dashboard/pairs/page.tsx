@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import { RefreshCw, Radar, AlertCircle, Cpu, Download, FileJson, Zap } from 'lucide-react';
 import api, {
     analyticsApi,
@@ -10,7 +11,9 @@ import api, {
     type FastPairScreenItem,
     type FastPairsScreenResponse,
 } from '@/lib/api';
+import { useUIStore } from '@/lib/store';
 import { exportToCsv } from '@/lib/exportUtils';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import {
     SectionProvenance,
     sectionCoverage,
@@ -97,6 +100,7 @@ function fmtNum(val: number | null | undefined, decimals = 4): string {
 }
 
 export default function PairsScannerPage() {
+    const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [pairs, setPairs] = useState<CointPairRow[]>([]);
@@ -321,6 +325,7 @@ export default function PairsScannerPage() {
                     <h1 className="text-2xl font-bold text-gray-900 dark:text-white flex items-center gap-2">
                         <Radar className="w-6 h-6 text-blue-600" />
                         Cointegration &amp; Pairs Scanner
+                        <MetricHelp metricKey="cointegration_half_life" />
                     </h1>
                     <p className="text-sm text-gray-500 dark:text-gray-400">
                         Engle-Granger &amp; Johansen rank tests with Ornstein-Uhlenbeck mean-reversion half-life.
@@ -539,9 +544,32 @@ export default function PairsScannerPage() {
             </div>
 
             <div className="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-6 shadow-sm">
-                <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
-                    Ranked Statistical Arbitrage &amp; Mean-Reversion Pairs
-                </h3>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                    <div>
+                        <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
+                            Ranked Statistical Arbitrage &amp; Mean-Reversion Pairs
+                        </h3>
+                        {!isProMode && (
+                            <p className="text-xs text-gray-500 dark:text-gray-400">
+                                Switch to Pro Mode for expanded custom-universe OLS &amp; Dickey-Fuller screening controls.
+                            </p>
+                        )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
+                        <Link
+                            href="/dashboard/backtest"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors"
+                        >
+                            <span>Backtest Pair Strategy</span>
+                        </Link>
+                        <Link
+                            href="/dashboard/action-center"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                        >
+                            <span>Open Action Center</span>
+                        </Link>
+                    </div>
+                </div>
                 {loading ? (
                     <div className="py-12 text-center text-gray-500">Scanning pairs across your universe...</div>
                 ) : error ? (

@@ -14,7 +14,7 @@ import {
 } from '@/components/provenance/SectionProvenance';
 import { analyticsApi } from '@/lib/api';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { usePortfolioStore } from '@/lib/store';
+import { usePortfolioStore, useUIStore } from '@/lib/store';
 import {
   Target,
   BarChart3,
@@ -313,6 +313,7 @@ interface FactorData {
 }
 
 export default function FactorExposurePage() {
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   const [factorData, setFactorData] = useState<FactorData | null>(null);
   const [lookbackDays, setLookbackDays] = useState(252);
   const [loading, setLoading] = useState(false);
@@ -695,6 +696,7 @@ export default function FactorExposurePage() {
             value={portBeta != null ? formatFactor(portBeta, 3) : 'N/A'}
             icon={Target}
             loading={loading}
+            helpKey="factor_beta"
           />
           <div className="absolute top-4 right-4">
             <HelpBtn itemKey="market_beta" onOpen={setActiveExplainer} />
@@ -767,7 +769,7 @@ export default function FactorExposurePage() {
                   Market Beta (β)
                   <HelpBtn itemKey="market_beta" onOpen={setActiveExplainer} />
                 </span>
-                <span className={`font-mono font-semibold ${portBeta != null ? getRiskColor(portBeta) : 'text-gray-400'}`}>
+                <span className={`font-mono tabular-nums font-semibold ${portBeta != null ? getRiskColor(portBeta) : 'text-gray-400'}`}>
                   {portBeta != null ? formatFactor(portBeta, 3) : 'N/A'}
                 </span>
               </div>
@@ -791,7 +793,7 @@ export default function FactorExposurePage() {
                   Jensen's Alpha (α)
                   <HelpBtn itemKey="jensens_alpha" onOpen={setActiveExplainer} />
                 </span>
-                <span className={`font-mono font-semibold ${portAlphaDaily != null && portAlphaAnn != null ? (portAlphaAnn >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400') : 'text-gray-400'}`}>
+                <span className={`font-mono tabular-nums font-semibold ${portAlphaDaily != null && portAlphaAnn != null ? (portAlphaAnn >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400') : 'text-gray-400'}`}>
                   {portAlphaDaily != null && portAlphaAnn != null
                     ? `${portAlphaDaily >= 0 ? '+' : ''}${portAlphaDaily.toFixed(4)} (${portAlphaAnn >= 0 ? '+' : ''}${(portAlphaAnn * 100).toFixed(1)}% p.a.)`
                     : 'N/A'}
@@ -908,9 +910,44 @@ export default function FactorExposurePage() {
 
       {/* Factor Insights */}
       <div className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-6 border border-gray-200 dark:border-gray-700">
-        <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">
-          Factor Analysis Insights & Strategy Implications
-        </h3>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div>
+            <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+              Factor Analysis Insights &amp; Strategy Implications
+            </h3>
+            {!isProMode && (
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Switch to Pro Mode for granular daily alpha and R² regression decomposition.
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
+            <Link
+              href="/dashboard/stress-testing"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-semibold transition-colors"
+            >
+              <span>Test Market Drop Impact</span>
+            </Link>
+            <Link
+              href="/dashboard/volatility-sizing"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Dial Down High-Beta Positions</span>
+            </Link>
+            <Link
+              href="/dashboard/optimize"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Compare Optimized Allocation</span>
+            </Link>
+            <Link
+              href="/dashboard/action-center"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Open Action Center</span>
+            </Link>
+          </div>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="flex items-start space-x-3 p-3.5 bg-gray-50 dark:bg-gray-900/50 rounded-lg border border-gray-200 dark:border-gray-800">
             <Target className="w-5 h-5 text-teal-600 mt-0.5 shrink-0" />

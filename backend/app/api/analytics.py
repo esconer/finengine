@@ -7,7 +7,7 @@ import inspect
 import math
 import weakref
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional, Sequence, Tuple
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ValidationError, validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -138,10 +138,20 @@ _MONTE_CARLO_METHODS = frozenset({"gbm", "student_t", "bootstrap"})
 _VOLATILITY_MODELS = frozenset({"GARCH", "EGARCH", "EWMA"})
 
 
+_STRATEGY_ALIASES = {
+    "min_volatility": "min_vol",
+    "minimum_volatility": "min_vol",
+    "minimum_variance": "min_vol",
+    "max_sharpe_ratio": "max_sharpe",
+    "hierarchical_risk_parity": "hrp",
+}
+
+
 class OptimizeRequest(BaseModel):
     """Bounded API-local contract; schemas.py remains foundation-owned."""
 
     strategy: str = "hrp"
+    method: Optional[str] = None
     #: Read through a factory, so the default is the CONFIGURED rate at
     #: validation time and not a literal captured at import.  `0.02` was
     #: written here as well as in `app/config.py`, which means `RISK_FREE_RATE`
@@ -155,10 +165,20 @@ class OptimizeRequest(BaseModel):
     tickers: Optional[List[str]] = Field(default=None, max_length=_MAX_TICKERS)
     views: Optional[Dict[str, float]] = None
     relative_views: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=_MAX_TICKERS)
+    cov_estimator: Literal["sample", "ledoit_wolf", "oas"] = "sample"
+    view_confidences: Optional[Dict[str, float]] = None
 
     @validator("strategy", pre=True)
     def normalize_strategy(cls, value):
-        return str(value or "hrp").strip().lower()
+        norm = str(value or "hrp").strip().lower()
+        return _STRATEGY_ALIASES.get(norm, norm)
+
+    @validator("method", pre=True)
+    def normalize_method(cls, value):
+        if value is None:
+            return None
+        norm = str(value).strip().lower()
+        return _STRATEGY_ALIASES.get(norm, norm)
 
     @validator("views")
     def finite_views(cls, value):
@@ -178,6 +198,24 @@ class OptimizeRequest(BaseModel):
                     if key in view and not math.isfinite(float(view[key])):
                         raise ValueError("relative view values must be finite")
         return value
+
+    @validator("view_confidences", pre=True)
+    def valid_view_confidences(cls, value):
+        if value is None:
+            return None
+        if not isinstance(value, Mapping):
+            raise ValueError("view_confidences must be a mapping of ticker to confidence in (0, 1]")
+        if len(value) > _MAX_TICKERS:
+            raise ValueError("too many view_confidences")
+        cleaned: Dict[str, float] = {}
+        for key, raw_conf in value.items():
+            if isinstance(raw_conf, bool):
+                raise ValueError("view_confidences values must be finite numbers in (0, 1], not booleans")
+            conf = float(raw_conf)
+            if not math.isfinite(conf) or conf <= 0.0 or conf > 1.0:
+                raise ValueError("view_confidences values must be finite numbers in (0, 1]")
+            cleaned[str(key)] = conf
+        return cleaned
 
 
 class BacktestRequest(BaseModel):
@@ -8448,7 +8486,6 @@ from app.api.analytics_routes import (  # noqa: E402, F401
     get_regime,
     run_monte_carlo,
     get_correlation_stability,
-    get_tail_risk_and_copula,
     screen_pairs_fast,
     get_india_institutional_flows,
     get_delivery_anomalies,
@@ -8468,9 +8505,22 @@ from app.api.analytics_routes import (  # noqa: E402, F401
     get_tear_sheet,
 )
 
+from app.api import analytics_routes as _analytics_routes  # noqa: E402
+from app.api.analytics_routes.stress_volatility import (  # noqa: E402, F401
+    get_tail_risk_and_copula,
+)
+
+# Keep package-level re-export synchronized with the upgraded tail-dependence handler.
+_analytics_routes.get_tail_risk_and_copula = get_tail_risk_and_copula
+
+_factor_regime_filtered_router = APIRouter()
+for _route in factor_regime_router.routes:
+    if getattr(_route, "path", None) not in {"/tail-dependence", "/tails"}:
+        _factor_regime_filtered_router.routes.append(_route)
+
 router.include_router(concentration_liquidity_router)
 router.include_router(stress_volatility_router)
-router.include_router(factor_regime_router)
+router.include_router(_factor_regime_filtered_router)
 router.include_router(india_market_router)
 router.include_router(optimization_backtest_router)
 router.include_router(risk_contribution_router)

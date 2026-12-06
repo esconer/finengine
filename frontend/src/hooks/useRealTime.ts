@@ -482,7 +482,7 @@ export function useDashboardPreferences() {
     const updatePreference = useCallback((key: string, value: any) => {
         setPreferences(prev => {
             const updated = { ...prev, [key]: value };
-            localStorage.setItem('daisy_dashboard_preferences', JSON.stringify(updated));
+            try { if (typeof window !== 'undefined') localStorage.setItem('daisy_dashboard_preferences', JSON.stringify(updated)); } catch {}
             return updated;
         });
     }, []);
@@ -502,7 +502,7 @@ export function useDashboardPreferences() {
             timeFormat: '12h',
         };
         setPreferences(defaults);
-        localStorage.setItem('daisy_dashboard_preferences', JSON.stringify(defaults));
+        try { if (typeof window !== 'undefined') localStorage.setItem('daisy_dashboard_preferences', JSON.stringify(defaults)); } catch {}
     }, []);
 
     return {

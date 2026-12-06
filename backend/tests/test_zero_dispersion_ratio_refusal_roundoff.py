@@ -108,7 +108,7 @@ def test_a_constant_series_measures_a_standard_deviation_of_pure_round_off():
     # And the ratio over it is the 9e16 the defect published.
     annual_return = float(returns.mean() * 252)
     sharpe = (annual_return - ENGINE.risk_free_rate) / (std * np.sqrt(252))
-    assert sharpe == pytest.approx(9.011074614399442e16, rel=1e-9)
+    assert sharpe == pytest.approx(6.418374117929013e16, rel=1e-9)
 
 
 def test_the_predicate_is_exactly_max_equals_min_and_needs_no_tolerance():

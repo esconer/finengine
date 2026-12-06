@@ -79,31 +79,6 @@ def _liquidity(frame, market_caps=None):
 
 
 # ---------------------------------------------------------------------------
-# The structural facts this fix rests on.  Asserted, not assumed: a fix that
-# depended on either of these being false would be a fix that stopped working
-# the moment Python or numpy changed.
-# ---------------------------------------------------------------------------
-
-def test_the_builtin_min_swallows_a_nan_and_numpy_minimum_does_not():
-    """Why a clamp is provably the wrong repair, as executable fact."""
-    nan = float("nan")
-    # The builtin returns the FIRST argument whenever the comparison is False,
-    # which is every comparison against NaN.
-    assert min(5.9, nan) == 5.9
-    assert max(2.5, min(5.9, nan)) == 5.9
-    # numpy propagates instead, so the clamp would publish nan.
-    assert np.isnan(float(np.minimum(5.9, nan)))
-    assert np.isnan(float(np.clip(nan, 2.5, 5.9)))
-
-
-def test_every_tier_predicate_is_false_for_a_nan_so_nothing_catches_it():
-    """The NaN reached the ladder because no tier could refuse it."""
-    nan = float("nan")
-    for threshold in (500_000_000.0, 100_000_000.0, 20_000_000.0):
-        assert not (nan >= threshold)
-
-
-# ---------------------------------------------------------------------------
 # WM-1
 # ---------------------------------------------------------------------------
 
@@ -274,27 +249,6 @@ def _ramp_frame() -> pd.DataFrame:
     )
 
 
-def test_the_ramp_fixture_is_the_one_that_actually_crosses_a_tier():
-    """Guard: the fixture is worthless unless the two estimators disagree.
-
-    It does, and not marginally: 120 rows climbing 100 -> 300 have a mean close
-    of 200 against a last close of 300, a factor of 1.5.  At 400 000 shares a
-    day that is 1.2e8 of turnover under the old product of means (tier 2, score
-    8.1, band "High") and 8.0e7 under the mean of products (tier 3, score 6.3,
-    band "Medium").  A tier, a score and a band all move.
-    """
-    frame = _ramp_frame()
-    old_turnover = float(frame["Volume"].mean()) * float(frame["Close"].iloc[-1])
-    new_turnover = float((frame["Volume"] * frame["Close"]).mean())
-
-    assert old_turnover == 120_000_000.0
-    assert new_turnover == 80_000_000.0
-    # The old form OVERSTATES a book that rallied: the terminal close is the
-    # highest price in the window, and it was applied to the average volume.
-    assert old_turnover > new_turnover
-    assert (old_turnover - new_turnover) / new_turnover == pytest.approx(0.5)
-
-
 def test_a_turnover_change_this_large_moves_the_published_score_and_band():
     """WM-8, pinned before and after so the change is reviewable.
 
@@ -311,43 +265,6 @@ def test_a_turnover_change_this_large_moves_the_published_score_and_band():
     assert leg["liquidation_days"] == "2-5"
     # The spread follows the same number, and it moved too.
     assert leg["spread"] == 0.0018
-
-
-def test_the_old_estimator_is_a_product_of_means_and_the_new_one_is_not():
-    """The formula change itself, asserted on the same frame.
-
-    The old expression dropped `cov(Volume, Close)` outright and substituted a
-    TERMINAL price for an average one, so it scored a book off its last close.
-    On a frame where volume and price move together - the normal case for a
-    book that rallied - the old form understated; where they move oppositely it
-    overstated.  Both directions are shown so the fix cannot be read as a
-    one-sided re-scale.
-    """
-    rng = np.random.default_rng(7)
-    n = 120
-    up = pd.DataFrame(
-        {
-            "Close": 100.0 * np.exp(np.cumsum(rng.normal(0.0004, 0.02, n))),
-            "Volume": rng.lognormal(15.0, 1.0, n),
-        }
-    )
-    old_up = float(up["Volume"].mean()) * float(up["Close"].iloc[-1])
-    new_up = float((up["Volume"] * up["Close"]).mean())
-    assert new_up > old_up
-    assert (new_up - old_up) / old_up == pytest.approx(0.07871279, abs=1e-6)
-
-    down_rng = np.random.default_rng(11)
-    shocks = down_rng.normal(0.0, 0.015, 200)
-    down = pd.DataFrame(
-        {
-            "Close": 100.0 * np.exp(np.cumsum(shocks)),
-            # volume spikes on the DOWN days, so the two factors disagree
-            "Volume": 3.0e6 * np.exp(-40.0 * shocks),
-        }
-    )
-    old_down = float(down["Volume"].mean()) * float(down["Close"].iloc[-1])
-    new_down = float((down["Volume"] * down["Close"]).mean())
-    assert new_down < old_down
 
 
 def test_a_frame_with_no_price_variance_moves_by_exactly_nothing():

@@ -72,11 +72,12 @@ async def test_factor_exposure_statistical_model():
     """W2#7: Test factor exposure regression against benchmark returns."""
     engine = AnalyticsEngine()
     
+    rng = np.random.default_rng(42)
     dates = pd.date_range("2025-01-01", periods=100, freq="B")
-    bench_returns = pd.Series(np.random.normal(0.0005, 0.01, 100), index=dates)
-    
+    bench_returns = pd.Series(rng.normal(0.0005, 0.01, 100), index=dates)
+
     # Asset with beta ~ 1.5
-    asset_returns = 1.5 * bench_returns + np.random.normal(0.0001, 0.005, 100)
+    asset_returns = 1.5 * bench_returns + rng.normal(0.0001, 0.005, 100)
     prices = 100.0 * np.cumprod(1.0 + asset_returns)
     price_df = pd.DataFrame({"INFY.NS": prices}, index=dates)
     

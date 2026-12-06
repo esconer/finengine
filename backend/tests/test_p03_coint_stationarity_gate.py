@@ -611,6 +611,23 @@ class TestThePayloadCarriesTheGate:
             assert leg["reason"]
         assert row["stationarity_gate"]["verdict"] == STATIONARITY_GATE_SPURIOUS
         assert row["stationarity_gate"]["reason"]
+        # Route-wiring contract (signal_policy, withholding counts, status demotion, actionable split)
+        policy = payload["signal_policy"]
+        assert policy["stationarity_gate_rule"]
+        assert policy["stationarity_lag_rule"] == STATIONARITY_LAG_RULE
+        assert policy["stationarity_alpha"] == 0.05
+        assert set(policy["stationarity_withholding_heads"]) == {
+            SIGNAL_SPURIOUS,
+            SIGNAL_STATIONARITY_UNDETERMINED,
+        }
+        assert payload["spurious_regression_rejected_count"] == 1
+        assert payload["stationarity_undetermined_count"] == 0
+        assert payload["data_status"] == "partial"
+        assert payload["multiple_testing"]["actionable_pairs_count"] == 0
+        assert (
+            payload["multiple_testing"]["actionable_pairs_count"]
+            <= payload["multiple_testing"]["survivor_count"]
+        )
 
     async def test_a_negative_pair_still_publishes_its_legs(self):
         """The measurement runs whatever Engle-Granger said, so a reader is

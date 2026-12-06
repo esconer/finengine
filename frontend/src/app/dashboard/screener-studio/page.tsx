@@ -36,10 +36,10 @@ import { MarginalImpactPanel } from '@/components/portfolio/MarginalImpactPanel'
 import { ScreenerStock, ScreenerStrategyMeta, ScreenerStrategyResponse } from '@/types';
 
 const STRATEGY_ICONS: Record<string, React.ReactNode> = {
-  coffee_can: <TrendingUp className="w-4 h-4 text-emerald-400" />,
-  magic_formula: <Sparkles className="w-4 h-4 text-indigo-400" />,
-  debt_free: <Shield className="w-4 h-4 text-cyan-400" />,
-  high_dividend: <Coins className="w-4 h-4 text-amber-400" />,
+  coffee_can: <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+  magic_formula: <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+  debt_free: <Shield className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />,
+  high_dividend: <Coins className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
   undervalued_growth: <BarChart3 className="w-4 h-4 text-purple-400" />,
 };
 
@@ -98,6 +98,13 @@ export default function ScreenerStudioPage() {
   // layer and needs no new plumbing. Holding `symbol` here instead would ask
   // analytics about a ticker that does not exist.
   const [impactTicker, setImpactTicker] = useState<string | null>(null);
+  const impactPanelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (impactTicker) {
+      impactPanelRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    }
+  }, [impactTicker]);
 
   const fetchStrategies = async () => {
     try {
@@ -315,7 +322,7 @@ export default function ScreenerStudioPage() {
         header: '#',
         id: 'index',
         cell: (info) => (
-          <span className="text-slate-400 font-mono text-xs">{info.row.index + 1}</span>
+          <span className="text-slate-600 dark:text-slate-400 font-mono text-xs">{info.row.index + 1}</span>
         ),
       },
       {
@@ -328,16 +335,16 @@ export default function ScreenerStudioPage() {
               <div className="flex items-center gap-1.5">
                 <Link
                   href={`/dashboard/equity-research?ticker=${encodeURIComponent(data.symbol)}`}
-                  className="font-bold text-blue-400 hover:underline flex items-center gap-1"
+                  className="font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
                 >
                   {data.symbol}
                   <ExternalLink className="w-3 h-3 text-slate-500" />
                 </Link>
-                <span className="px-1.5 py-0.2 text-[10px] bg-slate-800 text-slate-400 rounded">
+                <span className="px-1.5 py-0.2 text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 rounded">
                   NSE
                 </span>
               </div>
-              <span className="text-xs text-slate-300 truncate max-w-xs">{data.name}</span>
+              <span className="text-xs text-slate-700 dark:text-slate-300 truncate max-w-xs">{data.name}</span>
             </div>
           );
         },
@@ -350,14 +357,14 @@ export default function ScreenerStudioPage() {
             className="flex items-center gap-1 text-right w-full justify-end font-mono"
           >
             Price (₹)
-            <ArrowUpDown className="w-3 h-3 text-slate-400" />
+            <ArrowUpDown className="w-3 h-3 text-slate-600 dark:text-slate-400" />
           </button>
         ),
         cell: ({ row }) => {
           const data = row.original;
           const price = measuredPrice(data);
           return (
-            <div className="text-right font-mono font-semibold text-white">
+            <div className="text-right font-mono font-semibold text-slate-900 dark:text-white">
               {price === null ? (
                 <>
                   {/* The dash is this file's own absent marker for a numeric
@@ -384,13 +391,13 @@ export default function ScreenerStudioPage() {
             className="flex items-center gap-1 text-right w-full justify-end font-mono"
           >
             Market Cap
-            <ArrowUpDown className="w-3 h-3 text-slate-400" />
+            <ArrowUpDown className="w-3 h-3 text-slate-600 dark:text-slate-400" />
           </button>
         ),
         cell: ({ row }) => {
           const data = row.original;
           return (
-            <div className="text-right font-mono text-slate-200">
+            <div className="text-right font-mono text-slate-800 dark:text-slate-200">
               {formatCr(data.market_cap_cr)}
             </div>
           );
@@ -404,13 +411,13 @@ export default function ScreenerStudioPage() {
             className="flex items-center gap-1 text-right w-full justify-end font-mono"
           >
             P/E
-            <ArrowUpDown className="w-3 h-3 text-slate-400" />
+            <ArrowUpDown className="w-3 h-3 text-slate-600 dark:text-slate-400" />
           </button>
         ),
         cell: ({ row }) => {
           const data = row.original;
           return (
-            <div className="text-right font-mono text-slate-300">
+            <div className="text-right font-mono text-slate-700 dark:text-slate-300">
               {data.pe_ratio !== null && data.pe_ratio !== undefined ? `${data.pe_ratio.toFixed(1)}x` : '-'}
             </div>
           );
@@ -424,13 +431,13 @@ export default function ScreenerStudioPage() {
             className="flex items-center gap-1 text-right w-full justify-end font-mono"
           >
             ROCE (%)
-            <ArrowUpDown className="w-3 h-3 text-slate-400" />
+            <ArrowUpDown className="w-3 h-3 text-slate-600 dark:text-slate-400" />
           </button>
         ),
         cell: ({ row }) => {
           const data = row.original;
           return (
-            <div className="text-right font-mono font-bold text-emerald-400">
+            <div className="text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">
               {data.roce_pct !== null && data.roce_pct !== undefined ? `${data.roce_pct.toFixed(1)}%` : '-'}
             </div>
           );
@@ -444,13 +451,13 @@ export default function ScreenerStudioPage() {
             className="flex items-center gap-1 text-right w-full justify-end font-mono"
           >
             ROE (%)
-            <ArrowUpDown className="w-3 h-3 text-slate-400" />
+            <ArrowUpDown className="w-3 h-3 text-slate-600 dark:text-slate-400" />
           </button>
         ),
         cell: ({ row }) => {
           const data = row.original;
           return (
-            <div className="text-right font-mono font-bold text-emerald-400">
+            <div className="text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">
               {data.roe_pct !== null && data.roe_pct !== undefined ? `${data.roe_pct.toFixed(1)}%` : '-'}
             </div>
           );
@@ -464,13 +471,13 @@ export default function ScreenerStudioPage() {
             className="flex items-center gap-1 text-right w-full justify-end font-mono"
           >
             Div Yield
-            <ArrowUpDown className="w-3 h-3 text-slate-400" />
+            <ArrowUpDown className="w-3 h-3 text-slate-600 dark:text-slate-400" />
           </button>
         ),
         cell: ({ row }) => {
           const data = row.original;
           return (
-            <div className="text-right font-mono text-cyan-300">
+            <div className="text-right font-mono text-cyan-700 dark:text-cyan-300">
               {data.dividend_yield_pct !== null && data.dividend_yield_pct !== undefined
                 ? `${data.dividend_yield_pct.toFixed(2)}%`
                 : '-'}
@@ -493,7 +500,7 @@ export default function ScreenerStudioPage() {
             <div className="flex items-center gap-2">
               <Link
                 href={`/dashboard/equity-research?ticker=${encodeURIComponent(data.symbol)}`}
-                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-blue-300 rounded text-xs transition-colors"
+                className="p-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-blue-700 dark:text-blue-300 rounded text-xs transition-colors"
                 title="Deep Equity Research"
               >
                 <BookOpen className="w-3.5 h-3.5" />
@@ -504,13 +511,22 @@ export default function ScreenerStudioPage() {
                   nothing — the Portfolio button below is still the only action
                   that writes a position. */}
               <button
+                type="button"
                 onClick={() => setImpactTicker(data.ticker)}
                 aria-label={`What would ${data.ticker} do to your portfolio?`}
-                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-cyan-300 rounded text-xs transition-colors border border-cyan-900/50"
+                className="inline-flex items-center gap-1 px-2 py-1 bg-cyan-50 dark:bg-slate-800 hover:bg-cyan-100 dark:hover:bg-slate-700 text-cyan-700 dark:text-cyan-300 rounded text-xs font-medium transition-colors border border-cyan-200 dark:border-cyan-800"
                 title="What would this do to your portfolio?"
               >
                 <Scale className="w-3.5 h-3.5" />
+                <span>Fit?</span>
               </button>
+              <Link
+                href={`/dashboard/action-center?ticker=${encodeURIComponent(data.ticker)}&side=BUY`}
+                className="inline-flex items-center px-2 py-1 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 rounded text-xs font-medium transition-colors border border-indigo-200 dark:border-indigo-800"
+                title={`Evaluate ${data.ticker} in Action Center`}
+              >
+                Evaluate
+              </Link>
               <button
                 onClick={() => handleAddToPortfolio(data)}
                 disabled={isAdding || isAdded || !hasPrice}
@@ -522,7 +538,7 @@ export default function ScreenerStudioPage() {
                 className={`flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                   isAdded
                     ? 'bg-emerald-600 text-white'
-                    : 'bg-blue-600/30 hover:bg-blue-600 text-blue-200 hover:text-white border border-blue-500/40'
+                    : 'bg-blue-600/30 hover:bg-blue-600 text-blue-700 dark:text-blue-200 hover:text-white border border-blue-500/40'
                 }`}
               >
                 {isAdded ? (
@@ -566,21 +582,21 @@ export default function ScreenerStudioPage() {
   });
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 lg:p-6 space-y-6">
+    <div className="space-y-6 text-slate-900 dark:text-slate-100">
       {/* Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-900/80 backdrop-blur border border-slate-800 p-4 rounded-xl shadow-lg">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white dark:bg-slate-900/80 backdrop-blur border border-slate-200 dark:border-slate-800 p-4 rounded-xl shadow-lg">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-indigo-600/20 text-indigo-400 rounded-lg border border-indigo-500/30">
+          <div className="p-2.5 bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 rounded-lg border border-indigo-500/30">
             <Filter className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-xl font-bold tracking-tight text-white flex items-center gap-2">
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
               Screener Studio
-              <span className="px-2 py-0.5 text-xs font-medium bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 rounded">
+              <span className="px-2 py-0.5 text-xs font-medium bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 rounded">
                 Institutional Formulae
               </span>
             </h1>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Quantitative screening engine for Indian equities powered by bfinance 10-year audited fundamentals
             </p>
           </div>
@@ -588,23 +604,23 @@ export default function ScreenerStudioPage() {
 
         <button
           onClick={() => setShowCustomFilters(!showCustomFilters)}
-          className="flex items-center gap-2 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors self-start md:self-auto"
+          className="flex items-center gap-2 px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold transition-colors self-start md:self-auto"
         >
-          <Sliders className="w-4 h-4 text-indigo-400" />
+          <Sliders className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
           <span>{showCustomFilters ? 'Hide Custom Builder' : 'Custom Screener Builder'}</span>
         </button>
       </div>
 
       {/* Pre-built Strategy Selector Cards */}
       {strategiesError ? (
-        <div className="bg-red-950/40 border border-red-800 text-red-300 p-4 rounded-xl flex items-center justify-between gap-3 text-xs">
+        <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 p-4 rounded-xl flex items-center justify-between gap-3 text-xs">
           <span className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-red-400" />
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400" />
             {strategiesError}
           </span>
           <button
             onClick={fetchStrategies}
-            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded font-semibold"
+            className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded font-semibold"
           >
             Retry
           </button>
@@ -612,15 +628,15 @@ export default function ScreenerStudioPage() {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {activeStrategy === 'custom' && (
-            <div className="p-3.5 rounded-xl border bg-slate-900 border-blue-500 shadow-md ring-1 ring-blue-500/30 relative overflow-hidden">
+            <div className="p-3.5 rounded-xl border bg-white dark:bg-slate-900 border-blue-500 shadow-md ring-1 ring-blue-500/30 relative overflow-hidden">
               <div className="flex items-center justify-between mb-1.5">
-                <div className="p-1.5 bg-slate-950 rounded border border-slate-800">
-                  <Sliders className="w-4 h-4 text-indigo-400" />
+                <div className="p-1.5 bg-slate-50 dark:bg-slate-950 rounded border border-slate-200 dark:border-slate-800">
+                  <Sliders className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                 </div>
                 <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
               </div>
-              <div className="text-xs font-bold text-white">Custom Screen</div>
-              <p className="text-[11px] text-slate-400 leading-snug">Your multi-parameter filters</p>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">Custom Screen</div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">Your multi-parameter filters</p>
             </div>
           )}
           {strategies.map((strat) => {
@@ -632,21 +648,21 @@ export default function ScreenerStudioPage() {
                 disabled={loading}
                 className={`p-3.5 rounded-xl border text-left transition-all relative overflow-hidden flex flex-col justify-between disabled:opacity-60 ${
                   isActive
-                    ? 'bg-slate-900 border-blue-500 shadow-md ring-1 ring-blue-500/30'
-                    : 'bg-slate-900/60 border-slate-800 hover:bg-slate-900 hover:border-slate-700'
+                    ? 'bg-white dark:bg-slate-900 border-blue-500 shadow-md ring-1 ring-blue-500/30'
+                    : 'bg-white/80 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:bg-white dark:hover:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <div className="p-1.5 bg-slate-950 rounded border border-slate-800">
-                      {STRATEGY_ICONS[strat.key] || <TrendingUp className="w-4 h-4 text-blue-400" />}
+                    <div className="p-1.5 bg-slate-50 dark:bg-slate-950 rounded border border-slate-200 dark:border-slate-800">
+                      {STRATEGY_ICONS[strat.key] || <TrendingUp className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
                     </div>
                     {isActive && (
                       <span className="w-2 h-2 rounded-full bg-blue-500 animate-pulse" />
                     )}
                   </div>
-                  <div className="text-xs font-bold text-white">{strat.name}</div>
-                  <p className="text-[11px] text-slate-400 line-clamp-2 leading-snug">
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">{strat.name}</div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2 leading-snug">
                     {strat.description}
                   </p>
                 </div>
@@ -660,19 +676,19 @@ export default function ScreenerStudioPage() {
       {showCustomFilters && (
         <form
           onSubmit={handleCustomScreenSubmit}
-          className="bg-slate-900 border border-indigo-500/40 p-5 rounded-xl shadow-xl space-y-4 animate-in fade-in slide-in-from-top-2 duration-200"
+          className="bg-white dark:bg-slate-900 border border-indigo-500/40 p-5 rounded-xl shadow-xl space-y-4 animate-in fade-in slide-in-from-top-2 duration-200"
         >
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-              <Sliders className="w-4 h-4 text-indigo-400" />
+          <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Sliders className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
               Multi-Parameter Custom Screening Criteria
             </h3>
-            <span className="text-xs text-slate-400">Scan entire Indian stock universe</span>
+            <span className="text-xs text-slate-600 dark:text-slate-400">Scan entire Indian stock universe</span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 text-xs">
             <div>
-              <label htmlFor="sf-min-roce" className="block text-slate-300 font-semibold mb-1">Min ROCE (%)</label>
+              <label htmlFor="sf-min-roce" className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">Min ROCE (%)</label>
               <input
                 id="sf-min-roce"
                 type="number"
@@ -680,12 +696,12 @@ export default function ScreenerStudioPage() {
                 step="0.5"
                 value={minRoce}
                 onChange={(e) => setMinRoce(Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-700 text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
               />
             </div>
 
             <div>
-              <label htmlFor="sf-min-roe" className="block text-slate-300 font-semibold mb-1">Min ROE (%)</label>
+              <label htmlFor="sf-min-roe" className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">Min ROE (%)</label>
               <input
                 id="sf-min-roe"
                 type="number"
@@ -693,12 +709,12 @@ export default function ScreenerStudioPage() {
                 step="0.5"
                 value={minRoe}
                 onChange={(e) => setMinRoe(Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-700 text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
               />
             </div>
 
             <div>
-              <label htmlFor="sf-max-pe" className="block text-slate-300 font-semibold mb-1">Max P/E Multiple</label>
+              <label htmlFor="sf-max-pe" className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">Max P/E Multiple</label>
               <input
                 id="sf-max-pe"
                 type="number"
@@ -706,12 +722,12 @@ export default function ScreenerStudioPage() {
                 step="0.5"
                 value={maxPe}
                 onChange={(e) => setMaxPe(Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-700 text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
               />
             </div>
 
             <div>
-              <label htmlFor="sf-min-mcap" className="block text-slate-300 font-semibold mb-1">Min Market Cap (₹ Cr)</label>
+              <label htmlFor="sf-min-mcap" className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">Min Market Cap (₹ Cr)</label>
               <input
                 id="sf-min-mcap"
                 type="number"
@@ -719,12 +735,12 @@ export default function ScreenerStudioPage() {
                 step="100"
                 value={minMcapCr}
                 onChange={(e) => setMinMcapCr(Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-700 text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
               />
             </div>
 
             <div>
-              <label htmlFor="sf-min-div" className="block text-slate-300 font-semibold mb-1">Min Div. Yield (%)</label>
+              <label htmlFor="sf-min-div" className="block text-slate-700 dark:text-slate-300 font-semibold mb-1">Min Div. Yield (%)</label>
               <input
                 id="sf-min-div"
                 type="number"
@@ -732,7 +748,7 @@ export default function ScreenerStudioPage() {
                 step="0.1"
                 value={minDivYield}
                 onChange={(e) => setMinDivYield(Number(e.target.value))}
-                className="w-full bg-slate-950 border border-slate-700 text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white px-3 py-2 rounded-lg focus:outline-none focus:border-indigo-500 font-mono"
               />
             </div>
           </div>
@@ -751,25 +767,25 @@ export default function ScreenerStudioPage() {
       )}
 
         {/* Screen Results Workspace */}
-        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg space-y-4">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-lg space-y-4">
           {addError && (
-            <div className="mx-4 mt-4 p-3 bg-red-950/40 border border-red-800 text-red-300 rounded-lg text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+            <div className="mx-4 mt-4 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 rounded-lg text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
               {addError}
             </div>
           )}
           {/* Active Strategy Header & Search Filter */}
-        <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/90">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900/90">
           <div>
-            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               {screenerData?.name || 'Screen Results'}
               {screenerData && (
-                <span className="px-2 py-0.5 bg-blue-950 text-blue-300 border border-blue-800 rounded-full text-xs font-mono">
+                <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-full text-xs font-mono">
                   {screenerData.count} Stocks Found
                 </span>
               )}
             </h3>
-            <p className="text-xs text-slate-400 mt-0.5">{screenerData?.description}</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{screenerData?.description}</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -777,7 +793,7 @@ export default function ScreenerStudioPage() {
               type="button"
               onClick={handleExportCsv}
               disabled={!screenerData?.stocks?.length}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium disabled:opacity-40 transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-medium disabled:opacity-40 transition-colors"
               title="Export screened stocks to CSV"
             >
               <Download className="w-3.5 h-3.5" />
@@ -787,7 +803,7 @@ export default function ScreenerStudioPage() {
               type="button"
               onClick={handleExportJson}
               disabled={!screenerData?.stocks?.length}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium disabled:opacity-40 transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-medium disabled:opacity-40 transition-colors"
               title="Export screened stocks to JSON"
             >
               <FileJson className="w-3.5 h-3.5" />
@@ -799,17 +815,17 @@ export default function ScreenerStudioPage() {
                 value={globalFilter ?? ''}
                 onChange={(e) => setGlobalFilter(e.target.value)}
                 placeholder="Search screened stocks..."
-                className="bg-slate-950 border border-slate-700 text-slate-100 pl-8 pr-3 py-1.5 rounded-lg text-xs focus:outline-none focus:border-blue-500 w-56"
+                className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 pl-8 pr-3 py-1.5 rounded-lg text-xs focus:outline-none focus:border-blue-500 w-56"
               />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+              <Search className="w-3.5 h-3.5 text-slate-600 dark:text-slate-400 absolute left-2.5 top-2.5" />
             </div>
           </div>
         </div>
 
         {loading ? (
           <div className="flex flex-col items-center justify-center py-20 space-y-3">
-            <RefreshCw className="w-7 h-7 text-indigo-400 animate-spin" />
-            <p className="text-xs text-slate-400">Scanning Indian equity universe with 10-year audited metrics...</p>
+            <RefreshCw className="w-7 h-7 text-indigo-600 dark:text-indigo-400 animate-spin" />
+            <p className="text-xs text-slate-600 dark:text-slate-400">Scanning Indian equity universe with 10-year audited metrics...</p>
             {slowRunHint && (
               <p className="text-xs text-slate-500 text-center max-w-md leading-relaxed">
                 First run audits 10 years of audited fundamentals per stock — this can take up to a minute. Subsequent runs are cached and instant.
@@ -817,15 +833,23 @@ export default function ScreenerStudioPage() {
             )}
           </div>
         ) : error ? (
-          <div className="p-6 text-center text-red-300 text-xs">
-            <AlertCircle className="w-6 h-6 text-red-400 mx-auto mb-2" />
-            {error}
+          <div className="p-6 text-center text-red-700 dark:text-red-300 text-xs space-y-3">
+            <AlertCircle className="w-6 h-6 text-red-600 dark:text-red-400 mx-auto" />
+            <p>{error}</p>
+            <button
+              type="button"
+              onClick={() => runScreen(activeStrategy)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-red-600 hover:bg-red-700 text-white font-semibold transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry
+            </button>
           </div>
         ) : (
           <>
             <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left text-slate-300">
-                <thead className="bg-slate-950 text-slate-400 font-mono uppercase border-b border-slate-800">
+              <table className="w-full text-xs text-left text-slate-700 dark:text-slate-300 tabular-nums">
+                <thead className="bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 font-mono uppercase border-b border-slate-200 dark:border-slate-800">
                   {table.getHeaderGroups().map((headerGroup) => (
                     <tr key={headerGroup.id}>
                       {headerGroup.headers.map((header) => (
@@ -838,16 +862,24 @@ export default function ScreenerStudioPage() {
                     </tr>
                   ))}
                 </thead>
-                <tbody className="divide-y divide-slate-800">
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                   {table.getRowModel().rows.length === 0 ? (
                     <tr>
-                      <td colSpan={columns.length} className="text-center py-10 text-slate-500 italic">
-                        No stocks matched the specified screen criteria.
+                      <td colSpan={columns.length} className="text-center py-10 text-slate-500 space-y-3">
+                        <div className="italic">No stocks matched the specified screen criteria.</div>
+                        <button
+                          type="button"
+                          onClick={() => setShowCustomFilters(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold not-italic transition-colors"
+                        >
+                          <Sliders className="w-3.5 h-3.5" />
+                          Modify Filters
+                        </button>
                       </td>
                     </tr>
                   ) : (
                     table.getRowModel().rows.map((row) => (
-                      <tr key={row.id} className="hover:bg-slate-800/40 transition-colors">
+                      <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
                         {row.getAllCells().map((cell) => (
                           <td key={cell.id} className="py-3 px-4">
                             {flexRender(cell.column.columnDef.cell, cell.getContext())}
@@ -862,7 +894,7 @@ export default function ScreenerStudioPage() {
 
             {/* Pagination Controls */}
             {table.getFilteredRowModel().rows.length > 0 && (
-              <div className="p-4 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400">
+              <div className="p-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
                 <div>
                   Showing {table.state.pagination.pageIndex * table.state.pagination.pageSize + 1} to{' '}
                   {Math.min(
@@ -875,14 +907,14 @@ export default function ScreenerStudioPage() {
                   <button
                     onClick={() => table.previousPage()}
                     disabled={!table.getCanPreviousPage()}
-                    className="px-3 py-1 bg-slate-800 text-slate-200 rounded disabled:opacity-40"
+                    className="px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded disabled:opacity-40"
                   >
                     Previous
                   </button>
                   <button
                     onClick={() => table.nextPage()}
                     disabled={!table.getCanNextPage()}
-                    className="px-3 py-1 bg-slate-800 text-slate-200 rounded disabled:opacity-40"
+                    className="px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded disabled:opacity-40"
                   >
                     Next
                   </button>
@@ -898,12 +930,14 @@ export default function ScreenerStudioPage() {
           weight is the panel's own default and is labelled user-supplied there
           — nothing here implies the reader chose it. */}
       {impactTicker ? (
-        <MarginalImpactPanel
-          ticker={impactTicker}
-          defaultTargetWeight={0.05}
-          subject="Screened candidate"
-          onClose={() => setImpactTicker(null)}
-        />
+        <div ref={impactPanelRef}>
+          <MarginalImpactPanel
+            ticker={impactTicker}
+            defaultTargetWeight={0.05}
+            subject="Screened candidate"
+            onClose={() => setImpactTicker(null)}
+          />
+        </div>
       ) : null}
     </div>
   );

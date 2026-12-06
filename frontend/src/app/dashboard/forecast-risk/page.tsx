@@ -5,8 +5,10 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import Link from 'next/link';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import {
   SectionProvenance,
   sectionCoverage,
@@ -369,7 +371,45 @@ interface ForecastData {
   error?: string;
 }
 
+function ForecastChartTooltip({
+  active,
+  label,
+  payload,
+  mode,
+}: {
+  active?: boolean;
+  label?: string | number;
+  payload?: ReadonlyArray<{ name?: string; value?: number; color?: string }>;
+  mode: 'vol' | 'var';
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs shadow-lg text-slate-900 dark:text-slate-100">
+      <div className="font-mono font-semibold text-slate-700 dark:text-slate-300 mb-1">{label}</div>
+      {payload.map((entry, idx) => {
+        const displayName =
+          mode === 'vol'
+            ? entry.name === 'forecast'
+              ? 'Volatility Forecast'
+              : entry.name === 'upperCI'
+              ? 'Upper +20% (illustrative)'
+              : 'Lower −20% (illustrative)'
+            : entry.name === 'var'
+            ? '95% VaR'
+            : '95% CVaR (Expected Shortfall)';
+        return (
+          <div key={idx} className="flex items-center justify-between gap-4 font-mono tabular-nums">
+            <span style={{ color: entry.color }}>{displayName}:</span>
+            <span className="font-semibold">{entry.value != null ? `${entry.value}%` : 'N/A'}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function ForecastRiskPage() {
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   const [selectedModel, setSelectedModel] = useState('GARCH');
   const [forecastHorizon, setForecastHorizon] = useState(1);
   const [forecastData, setForecastData] = useState<ForecastData | null>(null);
@@ -765,6 +805,7 @@ export default function ForecastRiskPage() {
             value={formatPercentage(forecastData?.portfolio?.var_forecast)}
             icon={Calculator}
             loading={loading}
+            helpKey="var_95"
           />
           <div className="absolute top-4 right-4 z-10">
             <HelpBtn explainerKey="var" onOpen={setActiveExplainer} />
@@ -828,6 +869,7 @@ export default function ForecastRiskPage() {
               <h3 className="text-lg font-bold text-gray-900 dark:text-white">
                 Forecast Model
               </h3>
+              <MetricHelp metricKey="gjr_garch" />
               <HelpBtn explainerKey="garch" onOpen={setActiveExplainer} />
             </div>
             <span className="text-xs text-gray-500 font-mono">Select statistical model</span>
@@ -907,7 +949,7 @@ export default function ForecastRiskPage() {
                 onClick={() => handleHorizonChange(horizon)}
               >
                 <div className="text-center">
-                  <div className="text-lg">{horizon}</div>
+                  <div className="text-lg tabular-nums">{horizon}</div>
                   <div className="text-[11px] uppercase tracking-wider font-semibold opacity-75">
                     day{horizon !== 1 ? 's' : ''}
                   </div>
@@ -925,7 +967,7 @@ export default function ForecastRiskPage() {
               >
                 Custom Horizon (1 - 30 days)
               </label>
-              <span className="text-xs font-mono text-blue-600 dark:text-blue-400 font-bold">
+              <span className="text-xs font-mono tabular-nums text-blue-600 dark:text-blue-400 font-bold">
                 {forecastHorizon} Days Active
               </span>
             </div>
@@ -971,16 +1013,7 @@ export default function ForecastRiskPage() {
                 <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
                 <XAxis dataKey="day" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} unit="%" domain={['auto', 'auto']} />
-                <Tooltip
-                  formatter={(value: any, name: any) => [
-                    `${value}%`,
-                    name === 'forecast'
-                      ? 'Volatility Forecast'
-                      : name === 'upperCI'
-                      ? 'Upper +20% (illustrative)'
-                      : 'Lower −20% (illustrative)',
-                  ]}
-                />
+                <Tooltip content={<ForecastChartTooltip mode="vol" />} />
                 <Line
                   type="monotone"
                   dataKey="upperCI"
@@ -989,6 +1022,7 @@ export default function ForecastRiskPage() {
                   strokeWidth={1}
                   dot={false}
                   name="upperCI"
+                  isAnimationActive={false}
                 />
                 <Line
                   type="monotone"
@@ -997,6 +1031,7 @@ export default function ForecastRiskPage() {
                   strokeWidth={2.5}
                   dot={{ r: 3 }}
                   name="forecast"
+                  isAnimationActive={false}
                 />
                 <Line
                   type="monotone"
@@ -1006,9 +1041,41 @@ export default function ForecastRiskPage() {
                   strokeWidth={1}
                   dot={false}
                   name="lowerCI"
+                  isAnimationActive={false}
                 />
               </LineChart>
             </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Decision Clarity: Forecast Takeaway Strip (spans full grid on lg) */}
+        <div className="lg:col-span-2 bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+          <div className="text-indigo-950 dark:text-indigo-100 space-y-0.5 tabular-nums">
+            <div className="font-bold text-indigo-800 dark:text-indigo-300">Forecast Takeaway ({forecastHorizon}-Day Horizon)</div>
+            <p>
+              Model-projected tail exposure over the next {forecastHorizon} trading day{forecastHorizon === 1 ? '' : 's'} — validate crash resilience or adjust position sizes to stay within your risk budget.
+              {!isProMode && ' Switch to Pro Mode for full GARCH/EGARCH parameter tuning.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href="/dashboard/stress-testing"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold transition-colors"
+            >
+              <span>Stress-Test Shocks</span>
+            </Link>
+            <Link
+              href="/dashboard/volatility-sizing"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Adjust Position Sizes</span>
+            </Link>
+            <Link
+              href="/dashboard/action-center"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Open Action Center</span>
+            </Link>
           </div>
         </div>
 
@@ -1034,12 +1101,7 @@ export default function ForecastRiskPage() {
                 <CartesianGrid strokeDasharray="3 3" opacity={0.15} />
                 <XAxis dataKey="day" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} unit="%" domain={['auto', 0]} />
-                <Tooltip
-                  formatter={(value: any, name: any) => [
-                    `${value}%`,
-                    name === 'var' ? '95% VaR' : '95% CVaR (Expected Shortfall)',
-                  ]}
-                />
+                <Tooltip content={<ForecastChartTooltip mode="var" />} />
                 <Area
                   type="monotone"
                   dataKey="cvar"
@@ -1048,6 +1110,7 @@ export default function ForecastRiskPage() {
                   fillOpacity={0.2}
                   strokeWidth={1.5}
                   name="cvar"
+                  isAnimationActive={false}
                 />
                 <Line
                   type="monotone"
@@ -1056,6 +1119,7 @@ export default function ForecastRiskPage() {
                   strokeWidth={2.5}
                   dot={{ r: 2 }}
                   name="var"
+                  isAnimationActive={false}
                 />
               </AreaChart>
             </ResponsiveContainer>

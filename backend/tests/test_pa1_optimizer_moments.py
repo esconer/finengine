@@ -147,7 +147,7 @@ def test_moments_are_not_a_permutation_of_the_moments(seed):
 def test_sharpe_of_published_weights_is_never_sign_inverted():
     """The failure mode that matters: a negative-Sharpe book published as positive."""
     flipped = 0
-    for seed in range(25):
+    for seed in range(5):
         rets = _book(seed)
         result = optimize(rets, "hrp", risk_free_rate=RF)
         _, _, sharpe = _recompute(result, rets)

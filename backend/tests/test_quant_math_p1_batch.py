@@ -159,7 +159,7 @@ class TestBacktestOneWayTurnover:
         for start, end in zip(boundaries[:-1], boundaries[1:]):
             turnover = 0.5 * np.abs(target - weights).sum()
             exp_events.append(round(float(turnover), 4))
-            cost = turnover * 0.01
+            cost = 2.0 * turnover * 0.01
             weights = target.copy()
             for offset, row in enumerate(values[start:end]):
                 gross = float(weights @ row)

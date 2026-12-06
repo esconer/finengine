@@ -20,7 +20,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from app.models.database import PortfolioPosition
 from app.models.ledger import (
     PortfolioTransaction,
     RealizedLotDisposal,
@@ -32,6 +34,19 @@ from app.services import rust_accel
 from app.services.data_service import canonical_ticker
 
 _QTY_EPS = 1e-9
+
+
+def _calendar_anniversary(acq_d: date) -> date:
+    """Return the 12-calendar-month anniversary date per IT Act Sec 2(42A).
+
+    Handles Feb 29 -> Feb 28 in non-leap years, matching Rust
+    ``is_long_term_calendar``. Listed equity is LTCG strictly when the
+    disposal/evaluation date is greater than this anniversary date.
+    """
+    try:
+        return acq_d.replace(year=acq_d.year + 1)
+    except ValueError:
+        return date(acq_d.year + 1, 2, 28)
 _XIRR_TOL = 1e-12
 _XIRR_MAX_ITER = 200
 _TICKER_RE = re.compile(r"^[A-Z0-9\-\&\.]{1,20}$")
@@ -296,42 +311,43 @@ async def replay_fifo_for_ticker(db: AsyncSession, ticker: str) -> List[TaxLot]:
                     lot.unit_cost_net = float(lot.unit_cost_net) / ratio
 
         elif ttype == "BONUS":
+            # Indian Income-tax Act Sec 55(2)(aa)(iiia) & Sec 2(42A):
+            # Bonus shares do NOT dilute the original lot's cost basis or inherit
+            # its acquisition date; they create a separate zero-cost lot acquired
+            # on the bonus allotment/effective date.
             open_lots = [lot for lot in all_lots if lot.remaining_quantity > _QTY_EPS]
+            bonus_qty = 0.0
             if txn.split_ratio is not None and txn.split_ratio > 0:
                 multiplier = float(txn.split_ratio)
-                for lot in open_lots:
-                    lot.original_quantity = float(lot.original_quantity) * multiplier
-                    lot.remaining_quantity = float(lot.remaining_quantity) * multiplier
-                    lot.unit_cost = float(lot.unit_cost) / multiplier
-                    lot.unit_cost_net = float(lot.unit_cost_net) / multiplier
-            elif txn.quantity > 0:
-                total_open = sum(float(lot.remaining_quantity) for lot in open_lots)
-                if total_open > _QTY_EPS:
-                    multiplier = (total_open + float(txn.quantity)) / total_open
-                    for lot in open_lots:
-                        lot.original_quantity = float(lot.original_quantity) * multiplier
-                        lot.remaining_quantity = float(lot.remaining_quantity) * multiplier
-                        lot.unit_cost = float(lot.unit_cost) / multiplier
-                        lot.unit_cost_net = float(lot.unit_cost_net) / multiplier
-                else:
-                    lot = TaxLot(
-                        ticker=canonical,
-                        buy_transaction_id=txn.id,
-                        acquired_date=txn.trade_date,
-                        original_quantity=float(txn.quantity),
-                        remaining_quantity=float(txn.quantity),
-                        unit_cost=0.0,
-                        unit_cost_net=0.0,
-                        currency=txn.currency,
-                        status="OPEN",
+                if multiplier <= 1.0:
+                    raise LedgerValidationError(
+                        f"BONUS transaction for {canonical} requires split_ratio > 1.0"
                     )
-                    db.add(lot)
-                    await db.flush()
-                    all_lots.append(lot)
+                bonus_ratio = multiplier - 1.0
+                total_open = sum(float(lot.remaining_quantity) for lot in open_lots)
+                bonus_qty = total_open * bonus_ratio
+            elif txn.quantity > 0:
+                bonus_qty = float(txn.quantity)
             else:
                 raise LedgerValidationError(
-                    f"BONUS transaction for {canonical} requires split_ratio > 0 or quantity > 0"
+                    f"BONUS transaction for {canonical} requires split_ratio > 1.0 or quantity > 0"
                 )
+
+            if bonus_qty > _QTY_EPS:
+                lot = TaxLot(
+                    ticker=canonical,
+                    buy_transaction_id=txn.id,
+                    acquired_date=txn.trade_date,
+                    original_quantity=bonus_qty,
+                    remaining_quantity=bonus_qty,
+                    unit_cost=0.0,
+                    unit_cost_net=0.0,
+                    currency=txn.currency,
+                    status="OPEN",
+                )
+                db.add(lot)
+                await db.flush()
+                all_lots.append(lot)
 
         elif ttype == "SELL":
             sell_qty = float(txn.quantity)
@@ -369,11 +385,7 @@ async def replay_fifo_for_ticker(db: AsyncSession, ticker: str) -> List[TaxLot]:
                 holding_days = max(0, (disp_d - acq_d).days)
                 # Indian Income-tax Act Sec 2(42A): listed equity is LTCG only if held
                 # strictly MORE than 12 calendar months (handles leap years accurately).
-                try:
-                    anniversary = acq_d.replace(year=acq_d.year + 1)
-                except ValueError:
-                    # Feb 29 -> Feb 28 in non-leap year
-                    anniversary = date(acq_d.year + 1, 2, 28)
+                anniversary = _calendar_anniversary(acq_d)
                 term_class = "LTCG" if disp_d > anniversary else "STCG"
 
                 disposal = RealizedLotDisposal(
@@ -890,9 +902,33 @@ async def compute_portfolio_xirr(
 # ---------------------------------------------------------------------------
 
 _GRANDFATHERING_CUTOFF = date(2018, 1, 31)
+_BUDGET_2024_RATE_CHANGE_DATE = date(2024, 7, 23)
+_INDIAN_LTCG_EXEMPTION_PRE_BUDGET2024_INR = 100_000.0
+_INDIAN_STCG_TAX_RATE_PRE_BUDGET2024 = 0.15
+_INDIAN_LTCG_TAX_RATE_PRE_BUDGET2024 = 0.10
 _INDIAN_LTCG_EXEMPTION_INR = 125_000.0
 _INDIAN_STCG_TAX_RATE = 0.20
 _INDIAN_LTCG_TAX_RATE = 0.125
+
+
+def _indian_cg_rates_for_date(d: date) -> Tuple[float, float, float]:
+    """Return (stcg_rate, ltcg_rate, ltcg_exemption_inr) for Indian listed equity on date ``d``.
+
+    Finance (No. 2) Act, 2024 effective 23-Jul-2024:
+    - Before 2024-07-23: 15% STCG (Sec 111A), 10% LTCG (Sec 112A), Rs 1,00,000 exemption.
+    - On/after 2024-07-23: 20% STCG (Sec 111A), 12.5% LTCG (Sec 112A), Rs 1,25,000 exemption.
+    """
+    if d < _BUDGET_2024_RATE_CHANGE_DATE:
+        return (
+            _INDIAN_STCG_TAX_RATE_PRE_BUDGET2024,
+            _INDIAN_LTCG_TAX_RATE_PRE_BUDGET2024,
+            _INDIAN_LTCG_EXEMPTION_PRE_BUDGET2024_INR,
+        )
+    return (
+        _INDIAN_STCG_TAX_RATE,
+        _INDIAN_LTCG_TAX_RATE,
+        _INDIAN_LTCG_EXEMPTION_INR,
+    )
 
 
 def _simulate_open_lots_as_of(
@@ -942,31 +978,26 @@ def _simulate_open_lots_as_of(
                         lot["unit_cost"] /= float(ratio)
                         lot["unit_cost_net"] /= float(ratio)
         elif ttype == "BONUS":
+            # Indian Income-tax Act Sec 55(2)(aa)(iiia) & Sec 2(42A):
+            # Bonus shares form a separate zero-cost lot acquired on txn.trade_date.
             open_lots = [lot for lot in lots if lot["remaining_quantity"] > _QTY_EPS]
-            if txn.split_ratio is not None and txn.split_ratio > 0.0:
-                mult = float(txn.split_ratio)
-                for lot in open_lots:
-                    lot["remaining_quantity"] *= mult
-                    lot["unit_cost"] /= mult
-                    lot["unit_cost_net"] /= mult
-            elif txn.quantity > 0.0:
+            bonus_qty = 0.0
+            if txn.split_ratio is not None and txn.split_ratio > 1.0:
+                bonus_ratio = float(txn.split_ratio) - 1.0
                 total_open = sum(lot["remaining_quantity"] for lot in open_lots)
-                if total_open > _QTY_EPS:
-                    mult = (total_open + float(txn.quantity)) / total_open
-                    for lot in open_lots:
-                        lot["remaining_quantity"] *= mult
-                        lot["unit_cost"] /= mult
-                        lot["unit_cost_net"] /= mult
-                else:
-                    lots.append(
-                        {
-                            "acquired_date": txn.trade_date,
-                            "remaining_quantity": float(txn.quantity),
-                            "unit_cost": 0.0,
-                            "unit_cost_net": 0.0,
-                            "currency": txn.currency,
-                        }
-                    )
+                bonus_qty = total_open * bonus_ratio
+            elif txn.quantity > 0.0:
+                bonus_qty = float(txn.quantity)
+            if bonus_qty > _QTY_EPS:
+                lots.append(
+                    {
+                        "acquired_date": txn.trade_date,
+                        "remaining_quantity": bonus_qty,
+                        "unit_cost": 0.0,
+                        "unit_cost_net": 0.0,
+                        "currency": txn.currency,
+                    }
+                )
         elif ttype == "SELL":
             rem_to_sell = float(txn.quantity)
             for lot in lots:
@@ -1003,7 +1034,8 @@ async def apply_corporate_action(
     Conventions:
     - ``SPLIT``: ``ratio`` is the split factor (e.g., ``5.0`` for a 5:1 split -> qty * 5, unit_cost / 5).
     - ``BONUS``: ``ratio`` is bonus shares per existing share (e.g., ``1.0`` for a 1:1 bonus ->
-      total share multiplier ``1 + ratio = 2.0``, qty * 2, unit_cost / 2).
+      appends a separate zero-cost tax lot of ``existing_qty * ratio`` acquired on ``effective_date``
+      per Indian Income-tax Act Sec 55(2)(aa)(iiia) & Sec 2(42A), leaving original lots unchanged).
     - ``DEMERGER``: ``ratio`` is demerged shares received per parent share; ``cost_allocation_pct``
       (in ``(0, 100)``) specifies the percentage of parent cost basis transferred to ``demerged_ticker``.
       Demerged tax lots inherit the parent lot's ``acquired_date`` (Indian Income-tax Act Sec 2(42A) & 49(2C)).
@@ -1194,11 +1226,54 @@ async def apply_corporate_action(
     }
 
 
+def _resolve_lake_fmv_2018(
+    symbol_or_isin: str,
+    *,
+    lake: Any = None,
+) -> Optional[float]:
+    """Look up statutory 31-Jan-2018 Section 112A FMV via bfinance LakeClient.fmv_2018.
+
+    Gracefully returns ``None`` if the data lake is unavailable or the security is missing.
+    """
+    token = str(symbol_or_isin or "").strip()
+    if not token:
+        return None
+    client = lake
+    if client is None:
+        try:
+            from bfinance.lake.client import default_lake
+
+            client = default_lake()
+        except Exception:
+            return None
+    fmv_fn = getattr(client, "fmv_2018", None)
+    if not callable(fmv_fn):
+        return None
+    try:
+        mapping = fmv_fn([token])
+    except Exception:
+        return None
+    if not isinstance(mapping, dict) or not mapping:
+        return None
+    raw_val = mapping.get(token)
+    if raw_val is None:
+        raw_val = mapping.get(token.upper())
+    if raw_val is None and len(mapping) == 1:
+        raw_val = next(iter(mapping.values()))
+    try:
+        val = float(raw_val)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return val if (math.isfinite(val) and val > 0.0) else None
+
+
 async def generate_indian_tax_report(
     db: AsyncSession,
     portfolio_id: str,
     financial_year: Optional[str] = None,
     grandfathering_fmv: Optional[Dict[str, float]] = None,
+    *,
+    lake: Any = None,
 ) -> Dict[str, Any]:
     """Generate Indian Income-tax capital gains schedule (FIFO STCG vs LTCG).
 
@@ -1220,16 +1295,30 @@ async def generate_indian_tax_report(
                 base_tk = norm_tk.split(".")[0]
                 normalized_fmv.setdefault(base_tk, val)
 
+    buy_txn = aliased(PortfolioTransaction)
+    sell_txn = aliased(PortfolioTransaction)
     stmt = (
-        select(RealizedLotDisposal, TaxLot.acquired_date)
+        select(
+            RealizedLotDisposal,
+            TaxLot.acquired_date,
+            TaxLot.unit_cost,
+            TaxLot.unit_cost_net,
+            TaxLot.original_quantity,
+            buy_txn.taxes,
+            sell_txn.taxes,
+            sell_txn.quantity,
+        )
         .join(TaxLot, RealizedLotDisposal.tax_lot_id == TaxLot.id)
+        .outerjoin(buy_txn, TaxLot.buy_transaction_id == buy_txn.id)
+        .outerjoin(sell_txn, RealizedLotDisposal.sell_transaction_id == sell_txn.id)
     )
 
     normalized_fy: Optional[str] = None
+    fy_start_dt: Optional[datetime] = None
     if financial_year is not None and str(financial_year).strip():
-        normalized_fy, start_dt, end_dt = _parse_indian_fy(financial_year)
+        normalized_fy, fy_start_dt, end_dt = _parse_indian_fy(financial_year)
         stmt = stmt.where(
-            RealizedLotDisposal.disposal_date >= start_dt,
+            RealizedLotDisposal.disposal_date >= fy_start_dt,
             RealizedLotDisposal.disposal_date <= end_dt,
         )
 
@@ -1242,11 +1331,22 @@ async def generate_indian_tax_report(
 
     fy_buckets: Dict[str, Dict[str, Any]] = {}
     disposal_items: List[Dict[str, Any]] = []
+    lake_fmv_cache: Dict[str, Optional[float]] = {}
 
-    for disposal, acquired_dt in rows:
+    for (
+        disposal,
+        acquired_dt,
+        lot_unit_cost,
+        lot_unit_cost_net,
+        lot_orig_qty,
+        buy_txn_taxes,
+        sell_txn_taxes,
+        sell_txn_qty,
+    ) in rows:
         disp_date = disposal.disposal_date.date()
         acq_date = acquired_dt.date() if acquired_dt else disp_date
         fy_label = _indian_fy_for_date(disp_date)
+        is_post_budget2024 = disp_date >= _BUDGET_2024_RATE_CHANGE_DATE
 
         qty = float(disposal.quantity_disposed)
         actual_cost = float(disposal.cost_basis_unit)
@@ -1254,42 +1354,106 @@ async def generate_indian_tax_report(
         alloc_fees = float(disposal.allocated_fees)
         term_class = disposal.term_class
 
+        buy_fee_alloc = min(
+            alloc_fees,
+            max(0.0, (float(lot_unit_cost_net) - float(lot_unit_cost)) * qty),
+        )
+        sell_fee_alloc = max(0.0, alloc_fees - buy_fee_alloc)
+
+        # Sec 48 (7th proviso): Securities Transaction Tax (STT, stored in txn.taxes)
+        # is NOT deductible in computing statutory capital gains, while brokerage,
+        # exchange charges, stamp duty, and GST (txn.fees) remain deductible.
+        buy_stt_alloc = (
+            float(buy_txn_taxes) * (qty / float(lot_orig_qty))
+            if buy_txn_taxes is not None and lot_orig_qty is not None and float(lot_orig_qty) > 0.0
+            else 0.0
+        )
+        sell_stt_alloc = (
+            float(sell_txn_taxes) * (qty / float(sell_txn_qty))
+            if sell_txn_taxes is not None and sell_txn_qty is not None and float(sell_txn_qty) > 0.0
+            else 0.0
+        )
+
         deemed_cost = actual_cost
+        effective_fees = alloc_fees
+        effective_stt = min(effective_fees, max(0.0, buy_stt_alloc + sell_stt_alloc))
         grandfathered = False
         fmv_used: Optional[float] = None
+        fmv_source: Optional[str] = None
 
         if term_class == "LTCG" and acq_date <= _GRANDFATHERING_CUTOFF:
             fmv = normalized_fmv.get(disposal.ticker) or normalized_fmv.get(disposal.ticker.split(".")[0])
+            if fmv is not None:
+                fmv_source = "manual"
+            else:
+                if disposal.ticker not in lake_fmv_cache:
+                    lake_fmv_cache[disposal.ticker] = _resolve_lake_fmv_2018(
+                        disposal.ticker, lake=lake
+                    )
+                fmv = lake_fmv_cache[disposal.ticker]
+                if fmv is not None:
+                    fmv_source = "lake_sec112a_2018"
+
             if fmv is not None and math.isfinite(fmv) and fmv > 0.0:
                 fmv_used = fmv
-                deemed_cost = max(actual_cost, min(fmv, sale_price))
-                grandfathered = deemed_cost > actual_cost + 1e-12
+                actual_cost_with_buy_fees = actual_cost + (buy_fee_alloc / qty if qty > 0.0 else 0.0)
+                fmv_capped = min(fmv, sale_price)
+                if fmv_capped > actual_cost_with_buy_fees + 1e-12:
+                    deemed_cost = fmv_capped
+                    grandfathered = True
+                    # Sec 112A / 55(2)(ac): 31-Jan-2018 FMV substitutes original acquisition cost
+                    # (including pre-2018 buy fees), so only transfer (sell) fees remain deductible.
+                    effective_fees = sell_fee_alloc
+                    effective_stt = min(effective_fees, max(0.0, sell_stt_alloc))
 
+        deductible_fees = max(0.0, effective_fees - effective_stt)
         pnl_gross = (sale_price - deemed_cost) * qty
-        pnl_net = pnl_gross - alloc_fees
+        pnl_net = pnl_gross - effective_fees
+        taxable_capital_gain = pnl_gross - deductible_fees
 
         if fy_label not in fy_buckets:
             fy_buckets[fy_label] = {
                 "financial_year": fy_label,
                 "stcg_gross": 0.0,
                 "stcg_net": 0.0,
+                "stcg_taxable_pre": 0.0,
+                "stcg_taxable_post": 0.0,
                 "ltcg_gross": 0.0,
                 "ltcg_net": 0.0,
+                "ltcg_taxable_pre": 0.0,
+                "ltcg_taxable_post": 0.0,
+                "has_pre_budget2024": False,
+                "has_post_budget2024": False,
                 "stcg_count": 0,
                 "ltcg_count": 0,
                 "grandfathered_count": 0,
                 "total_allocated_fees": 0.0,
+                "total_non_deductible_stt": 0.0,
             }
 
         bucket = fy_buckets[fy_label]
-        bucket["total_allocated_fees"] += alloc_fees
+        bucket["total_allocated_fees"] += effective_fees
+        bucket["total_non_deductible_stt"] += effective_stt
+        if is_post_budget2024:
+            bucket["has_post_budget2024"] = True
+        else:
+            bucket["has_pre_budget2024"] = True
+
         if term_class == "STCG":
             bucket["stcg_gross"] += pnl_gross
             bucket["stcg_net"] += pnl_net
+            if is_post_budget2024:
+                bucket["stcg_taxable_post"] += taxable_capital_gain
+            else:
+                bucket["stcg_taxable_pre"] += taxable_capital_gain
             bucket["stcg_count"] += 1
         else:
             bucket["ltcg_gross"] += pnl_gross
             bucket["ltcg_net"] += pnl_net
+            if is_post_budget2024:
+                bucket["ltcg_taxable_post"] += taxable_capital_gain
+            else:
+                bucket["ltcg_taxable_pre"] += taxable_capital_gain
             bucket["ltcg_count"] += 1
             if grandfathered:
                 bucket["grandfathered_count"] += 1
@@ -1306,12 +1470,16 @@ async def generate_indian_tax_report(
                 "quantity_disposed": qty,
                 "actual_cost_unit": round(actual_cost, 6),
                 "grandfathering_fmv_unit": round(fmv_used, 6) if fmv_used is not None else None,
+                "grandfathering_fmv_source": fmv_source,
                 "deemed_cost_unit": round(deemed_cost, 6),
                 "grandfathered": grandfathered,
                 "proceeds_unit": round(sale_price, 6),
-                "allocated_fees": round(alloc_fees, 6),
+                "allocated_fees": round(effective_fees, 6),
+                "allocated_stt": round(effective_stt, 6),
+                "deductible_fees": round(deductible_fees, 6),
                 "realized_pnl_gross": round(pnl_gross, 6),
                 "realized_pnl_net": round(pnl_net, 6),
+                "taxable_capital_gain": round(taxable_capital_gain, 6),
                 "currency": disposal.currency,
             }
         )
@@ -1321,6 +1489,7 @@ async def generate_indian_tax_report(
     tot_stcg_net = 0.0
     tot_ltcg_gross = 0.0
     tot_ltcg_net = 0.0
+    tot_stcl_offset = 0.0
     tot_exemption_used = 0.0
     tot_taxable_ltcg = 0.0
     tot_taxable_stcg = 0.0
@@ -1328,14 +1497,56 @@ async def generate_indian_tax_report(
     tot_est_ltcg_tax = 0.0
     tot_grandfathered = 0
     tot_fees = 0.0
+    tot_stt = 0.0
 
     for fy_label in sorted(fy_buckets.keys()):
         b = fy_buckets[fy_label]
-        exemption_used = min(max(0.0, b["ltcg_net"]), _INDIAN_LTCG_EXEMPTION_INR)
-        taxable_ltcg = max(0.0, b["ltcg_net"] - _INDIAN_LTCG_EXEMPTION_INR)
-        taxable_stcg = max(0.0, b["stcg_net"])
-        est_stcg_tax = taxable_stcg * _INDIAN_STCG_TAX_RATE
-        est_ltcg_tax = taxable_ltcg * _INDIAN_LTCG_TAX_RATE
+        stcg_pre = b["stcg_taxable_pre"]
+        stcg_post = b["stcg_taxable_post"]
+        ltcg_pre = b["ltcg_taxable_pre"]
+        ltcg_post = b["ltcg_taxable_post"]
+        stcg_stat_net = stcg_pre + stcg_post
+        ltcg_stat_net = ltcg_pre + ltcg_post
+
+        # Date-keyed exemption limit: Rs 1,00,000 if all disposals are pre-2024-07-23,
+        # Rs 1,25,000 once any disposal is on/after 2024-07-23.
+        fy_exemption_limit = (
+            _INDIAN_LTCG_EXEMPTION_PRE_BUDGET2024_INR
+            if (b["has_pre_budget2024"] and not b["has_post_budget2024"])
+            else _INDIAN_LTCG_EXEMPTION_INR
+        )
+
+        # Sec 70(2) intra-head set-off: STCL can offset LTCG before LTCG exemption & tax
+        stcl_offset = min(max(0.0, ltcg_stat_net), max(0.0, -stcg_stat_net))
+        ltcg_after_setoff = ltcg_stat_net - stcl_offset
+
+        exemption_used = min(max(0.0, ltcg_after_setoff), fy_exemption_limit)
+        taxable_ltcg = max(0.0, ltcg_after_setoff - fy_exemption_limit)
+        taxable_stcg = max(0.0, stcg_stat_net)
+
+        # Split-rate STCG tax (offset any intra-FY STCL against 20% post bucket first, then 15% pre)
+        stcg_loss_intra = max(0.0, -stcg_pre) + max(0.0, -stcg_post)
+        stcg_pos_post = max(0.0, stcg_post)
+        stcg_pos_pre = max(0.0, stcg_pre)
+        taxable_stcg_post = max(0.0, stcg_pos_post - stcg_loss_intra)
+        stcg_loss_rem = max(0.0, stcg_loss_intra - stcg_pos_post)
+        taxable_stcg_pre = max(0.0, stcg_pos_pre - stcg_loss_rem)
+        est_stcg_tax = (
+            taxable_stcg_pre * _INDIAN_STCG_TAX_RATE_PRE_BUDGET2024
+            + taxable_stcg_post * _INDIAN_STCG_TAX_RATE
+        )
+
+        # Split-rate LTCG tax (apply LTCL, Sec 70(2) STCL offset, and exemption against 12.5% post first, then 10% pre)
+        ltcg_deductions = max(0.0, -ltcg_pre) + max(0.0, -ltcg_post) + stcl_offset + exemption_used
+        ltcg_pos_post = max(0.0, ltcg_post)
+        ltcg_pos_pre = max(0.0, ltcg_pre)
+        taxable_ltcg_post = max(0.0, ltcg_pos_post - ltcg_deductions)
+        ltcg_ded_rem = max(0.0, ltcg_deductions - ltcg_pos_post)
+        taxable_ltcg_pre = max(0.0, ltcg_pos_pre - ltcg_ded_rem)
+        est_ltcg_tax = (
+            taxable_ltcg_pre * _INDIAN_LTCG_TAX_RATE_PRE_BUDGET2024
+            + taxable_ltcg_post * _INDIAN_LTCG_TAX_RATE
+        )
 
         fy_summary = {
             "financial_year": fy_label,
@@ -1343,7 +1554,8 @@ async def generate_indian_tax_report(
             "stcg_net": round(b["stcg_net"], 6),
             "ltcg_gross": round(b["ltcg_gross"], 6),
             "ltcg_net": round(b["ltcg_net"], 6),
-            "ltcg_exemption_limit": _INDIAN_LTCG_EXEMPTION_INR,
+            "stcl_setoff_against_ltcg_inr": round(stcl_offset, 6),
+            "ltcg_exemption_limit": fy_exemption_limit,
             "ltcg_exemption_used": round(exemption_used, 6),
             "taxable_ltcg": round(taxable_ltcg, 6),
             "taxable_stcg": round(taxable_stcg, 6),
@@ -1354,6 +1566,7 @@ async def generate_indian_tax_report(
             "ltcg_count": b["ltcg_count"],
             "grandfathered_count": b["grandfathered_count"],
             "total_allocated_fees": round(b["total_allocated_fees"], 6),
+            "total_non_deductible_stt": round(b["total_non_deductible_stt"], 6),
         }
         by_fy.append(fy_summary)
 
@@ -1361,6 +1574,7 @@ async def generate_indian_tax_report(
         tot_stcg_net += b["stcg_net"]
         tot_ltcg_gross += b["ltcg_gross"]
         tot_ltcg_net += b["ltcg_net"]
+        tot_stcl_offset += stcl_offset
         tot_exemption_used += exemption_used
         tot_taxable_ltcg += taxable_ltcg
         tot_taxable_stcg += taxable_stcg
@@ -1368,14 +1582,28 @@ async def generate_indian_tax_report(
         tot_est_ltcg_tax += est_ltcg_tax
         tot_grandfathered += b["grandfathered_count"]
         tot_fees += b["total_allocated_fees"]
+        tot_stt += b["total_non_deductible_stt"]
+
+    # Determine top-level headline rates/exemption based on requested FY (if historical)
+    if fy_start_dt is not None and fy_start_dt.year < 2024:
+        headline_stcg_rate = _INDIAN_STCG_TAX_RATE_PRE_BUDGET2024
+        headline_ltcg_rate = _INDIAN_LTCG_TAX_RATE_PRE_BUDGET2024
+        headline_exemption = _INDIAN_LTCG_EXEMPTION_PRE_BUDGET2024_INR
+    else:
+        headline_stcg_rate = _INDIAN_STCG_TAX_RATE
+        headline_ltcg_rate = _INDIAN_LTCG_TAX_RATE
+        headline_exemption = _INDIAN_LTCG_EXEMPTION_INR
 
     return {
         "portfolio_id": str(portfolio_id),
         "financial_year": normalized_fy or "ALL",
-        "ltcg_exemption_limit": _INDIAN_LTCG_EXEMPTION_INR,
+        "ltcg_exemption_limit": headline_exemption,
         "tax_rates": {
-            "stcg_rate": _INDIAN_STCG_TAX_RATE,
-            "ltcg_rate": _INDIAN_LTCG_TAX_RATE,
+            "stcg_rate": headline_stcg_rate,
+            "ltcg_rate": headline_ltcg_rate,
+            "pre_budget_2024_stcg_rate": _INDIAN_STCG_TAX_RATE_PRE_BUDGET2024,
+            "pre_budget_2024_ltcg_rate": _INDIAN_LTCG_TAX_RATE_PRE_BUDGET2024,
+            "rate_change_date": _BUDGET_2024_RATE_CHANGE_DATE.isoformat(),
             "grandfathering_cutoff": _GRANDFATHERING_CUTOFF.isoformat(),
         },
         "summary": {
@@ -1383,6 +1611,7 @@ async def generate_indian_tax_report(
             "stcg_net": round(tot_stcg_net, 6),
             "ltcg_gross": round(tot_ltcg_gross, 6),
             "ltcg_net": round(tot_ltcg_net, 6),
+            "stcl_setoff_against_ltcg_inr": round(tot_stcl_offset, 6),
             "ltcg_exemption_used": round(tot_exemption_used, 6),
             "taxable_ltcg": round(tot_taxable_ltcg, 6),
             "taxable_stcg": round(tot_taxable_stcg, 6),
@@ -1390,6 +1619,7 @@ async def generate_indian_tax_report(
             "estimated_ltcg_tax": round(tot_est_ltcg_tax, 6),
             "estimated_total_tax": round(tot_est_stcg_tax + tot_est_ltcg_tax, 6),
             "total_allocated_fees": round(tot_fees, 6),
+            "total_non_deductible_stt": round(tot_stt, 6),
             "grandfathered_disposals_count": tot_grandfathered,
             "total_disposals": len(disposal_items),
         },
@@ -1430,4 +1660,233 @@ def simulate_fifo_indian_tax_lots(
             }
             for o in open_lots
         ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Unrealized Tax-Loss & Rs 1.25L LTCG Harvest Planner
+# ---------------------------------------------------------------------------
+
+_STCL_SET_OFF_RULE = (
+    "Section 70/74 IT Act: Short-Term Capital Loss (STCL) can be set off against both "
+    "STCG and LTCG; unabsorbed loss can be carried forward for up to 8 assessment years."
+)
+_LTCL_SET_OFF_RULE = (
+    "Section 70/74 IT Act: Long-Term Capital Loss (LTCL) can be set off ONLY against "
+    "LTCG (not STCG); unabsorbed loss can be carried forward for up to 8 assessment years."
+)
+
+
+def _resolve_harvest_cost_schedule_date(target_date: date) -> Tuple[date, Optional[str]]:
+    """Resolve a date covered by bfinance.costs.bundled_schedule() with explicit fallback reason."""
+    import bfinance.costs as bf_costs
+
+    sched = bf_costs.bundled_schedule()
+    if sched.covers(target_date):
+        return target_date, None
+    if sched.ceiling is not None and target_date > sched.ceiling:
+        return sched.ceiling, "requested_date_after_schedule_ceiling"
+    if sched.floor is not None and target_date < sched.floor:
+        return sched.floor, "requested_date_before_schedule_floor"
+    fallback = sched.ceiling or sched.stt_circular.effective_from or sched.floor or target_date
+    return fallback, "requested_date_outside_schedule_window"
+
+
+def _quote_round_trip_statutory_cost_inr(
+    trade_value_inr: float,
+    trade_date: date,
+    brokerage_pct: float,
+) -> Tuple[float, date, Optional[str]]:
+    """Quote delivery round-trip statutory cost via bfinance.costs.quote."""
+    if trade_value_inr <= 0.0:
+        return 0.0, trade_date, None
+    import bfinance.costs as bf_costs
+
+    sched = bf_costs.bundled_schedule()
+    sched_date, fallback_reason = _resolve_harvest_cost_schedule_date(trade_date)
+    try:
+        q = bf_costs.quote(
+            "delivery_buy",
+            "delivery_sell",
+            trade_date=sched_date,
+            buy_amount=trade_value_inr,
+            sell_amount=trade_value_inr,
+            brokerage_pct=brokerage_pct,
+            schedule=sched,
+        )
+    except bf_costs.CostScheduleCoverageError:
+        sched_date = sched.ceiling or sched.stt_circular.effective_from or sched.floor
+        fallback_reason = "cost_schedule_coverage_fallback"
+        q = bf_costs.quote(
+            "delivery_buy",
+            "delivery_sell",
+            trade_date=sched_date,
+            buy_amount=trade_value_inr,
+            sell_amount=trade_value_inr,
+            brokerage_pct=brokerage_pct,
+            schedule=sched,
+        )
+    return round(float(q.round_trip_rupees), 2), sched_date, fallback_reason
+
+
+async def analyze_tax_harvest(
+    db: AsyncSession,
+    portfolio_id: int,
+    as_of_date: Optional[date] = None,
+    fy_realized_ltcg_inr: float = 0.0,
+    fy_realized_stcg_inr: float = 0.0,
+    brokerage_pct: float = 0.0,
+) -> Dict[str, Any]:
+    """Analyze open FIFO TaxLots for LTCG cliff alerts, Rs 1.25L LTCG harvest, and STCL/LTCL loss harvesting."""
+    if not math.isfinite(brokerage_pct) or brokerage_pct < 0.0 or brokerage_pct > 5.0:
+        raise LedgerValidationError("brokerage_pct must be a finite number between 0.0 and 5.0")
+    if not math.isfinite(fy_realized_ltcg_inr):
+        raise LedgerValidationError("fy_realized_ltcg_inr must be a finite number")
+    if not math.isfinite(fy_realized_stcg_inr):
+        raise LedgerValidationError("fy_realized_stcg_inr must be a finite number")
+
+    as_of = as_of_date if as_of_date is not None else date.today()
+    financial_year = _indian_fy_for_date(as_of)
+
+    stcg_tax_rate, ltcg_tax_rate, ltcg_exemption_limit_inr = _indian_cg_rates_for_date(as_of)
+    ltcg_exemption_used_inr = round(min(ltcg_exemption_limit_inr, max(0.0, float(fy_realized_ltcg_inr))), 2)
+    ltcg_exemption_remaining_inr = round(
+        max(0.0, ltcg_exemption_limit_inr - max(0.0, float(fy_realized_ltcg_inr))), 2
+    )
+
+    pos_res = await db.execute(select(PortfolioPosition))
+    price_by_ticker: Dict[str, float] = {}
+    for pos in pos_res.scalars().all():
+        lp = float(pos.last_price or 0.0)
+        if math.isfinite(lp) and lp > 0.0:
+            price_by_ticker[canonical_ticker(pos.ticker)] = lp
+
+    lot_res = await db.execute(
+        select(TaxLot)
+        .where(TaxLot.remaining_quantity > _QTY_EPS, TaxLot.status != "CLOSED")
+        .order_by(TaxLot.acquired_date.asc(), TaxLot.id.asc())
+    )
+    open_lots = lot_res.scalars().all()
+
+    ltcg_cliff_alerts: List[Dict[str, Any]] = []
+    ltcg_125k_harvest_plan: List[Dict[str, Any]] = []
+    tax_loss_harvest_candidates: List[Dict[str, Any]] = []
+
+    cost_schedule_date, _ = _resolve_harvest_cost_schedule_date(as_of)
+    remaining_exemption = ltcg_exemption_remaining_inr
+
+    for lot in open_lots:
+        tk = canonical_ticker(lot.ticker)
+        current_price = price_by_ticker.get(tk)
+        if current_price is None or current_price <= 0.0:
+            continue
+
+        qty = float(lot.remaining_quantity)
+        unit_cost = float(lot.unit_cost)
+        buy_date = (
+            lot.acquired_date.date()
+            if isinstance(lot.acquired_date, datetime)
+            else lot.acquired_date
+        )
+        holding_days = max(0, (as_of - buy_date).days)
+        anniversary = _calendar_anniversary(buy_date)
+        is_ltcg = as_of > anniversary
+        days_to_ltcg = (anniversary - as_of).days + 1
+        gain_per_share = current_price - unit_cost
+        unrealized_pnl = gain_per_share * qty
+
+        # 1. LTCG Cliff Alerts: profitable STCG lots within 30 calendar days of crossing >12m anniversary
+        if unrealized_pnl > 0.0 and not is_ltcg and 1 <= days_to_ltcg <= 30:
+            tax_saved_by_waiting = unrealized_pnl * (stcg_tax_rate - ltcg_tax_rate)
+            ltcg_cliff_alerts.append(
+                {
+                    "ticker": tk,
+                    "lot_id": lot.id,
+                    "buy_date": buy_date.isoformat(),
+                    "holding_days": holding_days,
+                    "days_to_ltcg": days_to_ltcg,
+                    "quantity": round(qty, 4),
+                    "unit_cost_inr": round(unit_cost, 2),
+                    "current_price_inr": round(current_price, 2),
+                    "unrealized_gain_inr": round(unrealized_pnl, 2),
+                    "tax_saved_by_waiting_inr": round(tax_saved_by_waiting, 2),
+                }
+            )
+
+        # 2. Rs 1.25L LTCG Harvest Plan: profitable LTCG lots (as_of > 12-month anniversary) in FIFO order
+        if unrealized_pnl > 0.0 and is_ltcg and remaining_exemption > 1e-6:
+            max_shares_for_exemption = remaining_exemption / gain_per_share
+            qty_to_harvest = round(min(qty, max_shares_for_exemption), 4)
+            if qty_to_harvest > _QTY_EPS:
+                harvested_gain = round(qty_to_harvest * gain_per_share, 2)
+                trade_value = round(qty_to_harvest * current_price, 2)
+                est_tax_saved = round(harvested_gain * ltcg_tax_rate, 2)
+                rt_cost, used_sched_date, _ = _quote_round_trip_statutory_cost_inr(
+                    trade_value_inr=trade_value,
+                    trade_date=as_of,
+                    brokerage_pct=float(brokerage_pct),
+                )
+                cost_schedule_date = used_sched_date
+                net_benefit = round(est_tax_saved - rt_cost, 2)
+                if est_tax_saved > rt_cost and net_benefit > 0.0:
+                    ltcg_125k_harvest_plan.append(
+                        {
+                            "ticker": tk,
+                            "lot_id": lot.id,
+                            "buy_date": buy_date.isoformat(),
+                            "holding_days": holding_days,
+                            "available_quantity": round(qty, 4),
+                            "quantity_to_harvest": qty_to_harvest,
+                            "unit_cost_inr": round(unit_cost, 2),
+                            "current_price_inr": round(current_price, 2),
+                            "trade_value_inr": trade_value,
+                            "harvested_gain_inr": harvested_gain,
+                            "estimated_tax_saved_inr": est_tax_saved,
+                            "round_trip_statutory_cost_inr": rt_cost,
+                            "net_benefit_inr": net_benefit,
+                        }
+                    )
+                    remaining_exemption = max(0.0, remaining_exemption - harvested_gain)
+
+        # 3. Tax-Loss Harvest Candidates: open lots with unrealized_loss_inr < 0
+        if unrealized_pnl < 0.0:
+            loss_class = "LTCL" if is_ltcg else "STCL"
+            set_off_rule = _LTCL_SET_OFF_RULE if loss_class == "LTCL" else _STCL_SET_OFF_RULE
+            offset_rate = ltcg_tax_rate if loss_class == "LTCL" else stcg_tax_rate
+            est_loss_tax_saved = round(abs(unrealized_pnl) * offset_rate, 2)
+            tax_loss_harvest_candidates.append(
+                {
+                    "ticker": tk,
+                    "lot_id": lot.id,
+                    "buy_date": buy_date.isoformat(),
+                    "holding_days": holding_days,
+                    "quantity": round(qty, 4),
+                    "unit_cost_inr": round(unit_cost, 2),
+                    "current_price_inr": round(current_price, 2),
+                    "unrealized_loss_inr": round(unrealized_pnl, 2),
+                    "loss_class": loss_class,
+                    "set_off_rule": set_off_rule,
+                    "estimated_tax_saved_inr": est_loss_tax_saved,
+                }
+            )
+
+    total_potential_tax_saved_inr = round(
+        sum(item["tax_saved_by_waiting_inr"] for item in ltcg_cliff_alerts)
+        + sum(item["net_benefit_inr"] for item in ltcg_125k_harvest_plan)
+        + sum(item["estimated_tax_saved_inr"] for item in tax_loss_harvest_candidates),
+        2,
+    )
+
+    return {
+        "portfolio_id": portfolio_id,
+        "as_of_date": as_of.isoformat(),
+        "financial_year": financial_year,
+        "cost_schedule_date": cost_schedule_date.isoformat(),
+        "ltcg_exemption_limit_inr": ltcg_exemption_limit_inr,
+        "ltcg_exemption_used_inr": ltcg_exemption_used_inr,
+        "ltcg_exemption_remaining_inr": ltcg_exemption_remaining_inr,
+        "total_potential_tax_saved_inr": total_potential_tax_saved_inr,
+        "ltcg_cliff_alerts": ltcg_cliff_alerts,
+        "ltcg_125k_harvest_plan": ltcg_125k_harvest_plan,
+        "tax_loss_harvest_candidates": tax_loss_harvest_candidates,
     }

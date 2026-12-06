@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import { formatRelativeTime } from '@/components/ui/LoadingState';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 
@@ -11,8 +12,9 @@ import { PerformanceChart } from '@/components/charts/PerformanceChart';
 import { SectorAllocationChart } from '@/components/charts/SectorAllocationChart';
 import { RiskMetricsDisplay } from '@/components/charts/RiskMetricsDisplay';
 import { AddPositionModalSimple } from '@/components/portfolio/AddPositionModalSimple';
+import { ActionCenterWidget } from '@/components/dashboard/ActionCenterWidget';
 import { usePortfolioStore, useUIStore, useAnalyticsStore, type PortfolioPosition } from '@/lib/store';
-import { portfolioApi, analyticsApi } from '@/lib/api';
+import { portfolioApi, analyticsApi, type PortfolioHealthBriefResponse } from '@/lib/api';
 import { usePortfolioAnalytics, usePerformanceData, useSectorAllocation } from '@/hooks/useAnalytics';
 import {
   TrendingUp,
@@ -26,7 +28,14 @@ import {
   RefreshCw,
   Download,
   Radar,
-  PieChart
+  PieChart,
+  ArrowRight,
+  BookOpen,
+  FileSearch,
+  Layers,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
 } from 'lucide-react';
 
 const REGIME_CHIP: Record<string, string> = {
@@ -35,20 +44,45 @@ const REGIME_CHIP: Record<string, string> = {
   crisis: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300'
 };
 
+const HEALTH_SEVERITY_BADGE: Record<string, string> = {
+  high: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-900/30 dark:text-rose-300 dark:border-rose-800',
+  critical: 'bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-900/30 dark:text-rose-300 dark:border-rose-800',
+  medium: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800',
+  warning: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800',
+  low: 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800',
+  info: 'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800',
+};
+
 // Reuse shared relative-time formatter (with invalid-date guard).
 const formatLastUpdated = (timestamp: string | null) => formatRelativeTime(timestamp);
 
 export default function DashboardSummary() {
   const router = useRouter();
   const { positions, fetchPortfolio, isLoading, error, totalValue } = usePortfolioStore();
-  const { lastUpdated, updateLastUpdated, liveDataMode } = useUIStore();
+  const { lastUpdated, updateLastUpdated, liveDataMode, experienceMode } = useUIStore();
+  const isSimpleMode = experienceMode === 'simple';
+  const [showInstitutionalRisk, setShowInstitutionalRisk] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [isSeedingDemo, setIsSeedingDemo] = useState(false);
+
+  const handleLoadDemo = async () => {
+    setIsSeedingDemo(true);
+    try {
+      await portfolioApi.seedDemo(false);
+      await fetchPortfolio();
+    } catch (err) {
+      console.error('Failed to load demo portfolio:', err);
+    } finally {
+      setIsSeedingDemo(false);
+    }
+  };
   const [exportError, setExportError] = useState<string | null>(null);
   const { data: analyticsData, loading: analyticsLoading, refresh: refreshAnalytics } = usePortfolioAnalytics();
   const { performanceData, loading: performanceLoading, freshness: performanceFreshness } = usePerformanceData(90);
   const sectorData = useSectorAllocation();
   const [regimeInfo, setRegimeInfo] = useState<{ current_regime: string; stability_pct: number } | null>(null);
   const [riskDrivers, setRiskDrivers] = useState<[string, number][] | null>(null);
+  const [healthBrief, setHealthBrief] = useState<PortfolioHealthBriefResponse | null>(null);
   const supplementaryRequestRef = useRef<Promise<{
     regime: { current_regime: string; stability_pct: number } | null;
     risk: Record<string, any> | null;
@@ -95,6 +129,32 @@ export default function DashboardSummary() {
 
     return () => { mounted = false; };
   }, []);
+
+  // Non-blocking Portfolio Health Brief fetch when holdings exist.
+  useEffect(() => {
+    if (positions.length === 0) {
+      setHealthBrief(null);
+      return;
+    }
+    const getHealthBrief = portfolioApi?.getHealthBrief;
+    if (typeof getHealthBrief !== 'function') return;
+    let mounted = true;
+    void Promise.resolve()
+      .then(() => getHealthBrief())
+      .then((res) => {
+        if (mounted && res && Array.isArray(res.items)) {
+          setHealthBrief(res);
+        }
+      })
+      .catch(() => {
+        if (mounted) {
+          setHealthBrief(null);
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [positions.length]);
 
   useEffect(() => {
     if (!isLoading && !error && positions.length > 0) {
@@ -266,7 +326,7 @@ export default function DashboardSummary() {
           return <div className="text-gray-500">N/A</div>;
         }
         return (
-          <div className="text-gray-900 dark:text-white font-medium">
+          <div className="text-gray-900 dark:text-white font-medium tabular-nums">
             {`${(liveWeight * 100).toFixed(2)}%`}
           </div>
         );
@@ -281,7 +341,7 @@ export default function DashboardSummary() {
           ? data.market_value_base
           : (typeof data.current_value_base === 'number' ? data.current_value_base : null);
         return (
-          <div className="text-gray-900 dark:text-white">
+          <div className="text-gray-900 dark:text-white tabular-nums">
             {baseValue !== null ? `₹${baseValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'N/A'}
           </div>
         );
@@ -296,7 +356,7 @@ export default function DashboardSummary() {
           ? data.last_price_base
           : null;
         return (
-          <div className="text-gray-900 dark:text-white">
+          <div className="text-gray-900 dark:text-white tabular-nums">
             {basePrice !== null ? `₹${basePrice.toFixed(2)}` : 'N/A'}
           </div>
         );
@@ -408,20 +468,49 @@ export default function DashboardSummary() {
               )}
             </div>
           </div>
-          <div className="hidden md:flex items-center space-x-2">
+          <div className="flex items-center space-x-2 shrink-0">
             <button
               type="button"
               onClick={handleRefreshData}
               disabled={isOverallLoading}
               aria-label="Refresh portfolio data"
-              className="bg-white/20 hover:bg-white/30 rounded-lg p-2 transition-colors"
+              className="inline-flex items-center gap-1.5 bg-white/20 hover:bg-white/30 rounded-lg px-3 py-2 text-sm font-medium transition-colors"
             >
-              <RefreshCw className={`w-5 h-5 ${isOverallLoading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${isOverallLoading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
             </button>
-            <BarChart3 className="w-16 h-16 text-blue-200" />
+            <BarChart3 className="hidden md:block w-14 h-14 text-blue-200" />
           </div>
         </div>
       </div>
+
+      {/* Portfolio Action Center CTA (shown when no holdings; otherwise ActionCenterWidget renders) */}
+      {positions.length === 0 && (
+        <Link
+          href="/dashboard/action-center"
+          className="group flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-gradient-to-r from-indigo-50 via-white to-blue-50 dark:from-indigo-950/40 dark:via-slate-900 dark:to-blue-950/30 p-4 shadow-sm hover:border-indigo-300 dark:hover:border-indigo-700 transition-colors"
+        >
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="rounded-lg bg-indigo-600/10 dark:bg-indigo-500/20 p-2 text-indigo-600 dark:text-indigo-300 shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                Portfolio Action Center
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Review prioritized next actions, tax-harvest alerts, concentration trims, and evaluate new buys before trading.
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-indigo-600 dark:text-indigo-300 group-hover:translate-x-0.5 transition-transform shrink-0">
+            Portfolio Action Center →
+          </span>
+        </Link>
+      )}
+
+      {/* Compact Live Action Center Widget */}
+      {positions.length > 0 && <ActionCenterWidget />}
 
       {/* Empty Portfolio CTA */}
       {!isOverallLoading && positions.length === 0 && (
@@ -438,6 +527,15 @@ export default function DashboardSummary() {
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleLoadDemo}
+              disabled={isSeedingDemo}
+              data-testid="load-demo-portfolio-btn"
+              className="inline-flex items-center px-4 py-2 text-sm font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white transition-colors disabled:opacity-50"
+            >
+              {isSeedingDemo ? 'Loading Demo...' : 'Load Indian Demo'}
+            </button>
             <button
               type="button"
               onClick={() => setShowAddModal(true)}
@@ -459,6 +557,7 @@ export default function DashboardSummary() {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <MetricCard
           title="Total Portfolio Value"
+          helpKey="portfolio_value"
           value={portfolioMetrics.totalValue ?? 'N/A'}
           prefix="₹"
           icon={TrendingUp}
@@ -482,6 +581,7 @@ export default function DashboardSummary() {
         <div>
           <MetricCard
             title="Annual Volatility"
+            helpKey="annual_volatility"
             value={volCardValue === null ? 'N/A' : `${(volCardValue * 100).toFixed(2)}%`}
             icon={Activity}
             loading={analyticsLoading}
@@ -499,6 +599,7 @@ export default function DashboardSummary() {
         </div>
         <MetricCard
           title="Diversification Score"
+          helpKey="diversification_score"
           value={portfolioMetrics.diversificationScore === null
             ? 'N/A'
             : `${portfolioMetrics.diversificationScore.toFixed(1)}%`}
@@ -506,6 +607,79 @@ export default function DashboardSummary() {
           loading={analyticsLoading}
         />
       </div>
+
+      {/* Portfolio Health Brief Strip (Wave 5B) */}
+      {positions.length > 0 && healthBrief && healthBrief.items.length > 0 && (
+        <div
+          data-testid="portfolio-health-brief"
+          className="bg-white dark:bg-gray-800 rounded-xl shadow-md p-5 border border-gray-200 dark:border-gray-700"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Shield className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              <h2 className="text-base font-semibold text-gray-900 dark:text-white">
+                Portfolio Health Brief
+              </h2>
+            </div>
+            <div className="flex items-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+              {healthBrief.benchmark_basis && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 font-medium">
+                  <span>{healthBrief.benchmark_basis}</span>
+                  <MetricHelp metric="tri_benchmark" align="right" />
+                </span>
+              )}
+              {healthBrief.as_of && (
+                <span className="font-mono">As of {healthBrief.as_of}</span>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {healthBrief.items.map((item, idx) => {
+              const sevKey = (item.severity || 'info').toLowerCase();
+              const sevClass =
+                HEALTH_SEVERITY_BADGE[sevKey] ??
+                'bg-gray-100 text-gray-800 border-gray-200 dark:bg-gray-700 dark:text-gray-200 dark:border-gray-600';
+              return (
+                <div
+                  key={item.id ?? `${item.title}-${idx}`}
+                  className="flex flex-col justify-between gap-2.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 p-3.5"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide border ${sevClass}`}
+                      >
+                        {sevKey.toUpperCase()}
+                      </span>
+                      {item.category && (
+                        <span className="text-[11px] text-gray-500 dark:text-gray-400 capitalize">
+                          {item.category}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-sm font-semibold text-gray-900 dark:text-white leading-snug">
+                      {item.title}
+                    </h3>
+                    <p className="text-xs text-gray-600 dark:text-gray-300 leading-relaxed">
+                      {item.detail}
+                    </p>
+                  </div>
+
+                  {item.action_route && (
+                    <Link
+                      href={item.action_route}
+                      className="inline-flex items-center text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      {item.action_label || 'Review →'}
+                    </Link>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Market Regime + Top Risk Drivers */}
       {(regimeInfo || (riskDrivers && riskDrivers.length > 0)) && (
@@ -581,26 +755,65 @@ export default function DashboardSummary() {
         </div>
       )}
 
-      {/* Risk Metrics Display */}
-      <RiskMetricsDisplay
-        data={{
-          risk_score: portfolioMetrics.riskScore,
-          risk_level: analyticsData.riskScore?.risk_level || 'Unknown',
-          annual_volatility: portfolioMetrics.volatility,
-          sharpe_ratio: portfolioMetrics.sharpeRatio,
-          max_drawdown: portfolioMetrics.maxDrawdown,
-          var_95: analyticsData.realizedRisk?.portfolio?.var_95 ?? null,
-          cvar_95: analyticsData.realizedRisk?.portfolio?.cvar_95 ?? null,
-          // Add FORECAST RISK DATA - This fixes the N/A issue
-          // `??` not `||`: a measured 0.0 forecast volatility/vol is a real
-          // measurement and must reach the formatter as 0, not be collapsed to
-          // null and rendered N/A.
-          forecast_volatility: analyticsData.forecastRisk?.portfolio?.volatility_forecast ?? null,
-          forecast_var: analyticsData.forecastRisk?.portfolio?.var_forecast ?? null,
-          realized_volatility: analyticsData.summary?.realized_volatility ?? portfolioMetrics.volatility,
-        }}
-        loading={analyticsLoading}
-      />
+      {/* Risk Metrics Display — progressive disclosure in Simple mode */}
+      {isSimpleMode && !showInstitutionalRisk ? (
+        <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Shield className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
+            <div>
+              <div className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-2">
+                <span>Portfolio Risk Level: {analyticsData.riskScore?.risk_level || 'Evaluating'}</span>
+                {portfolioMetrics.riskScore !== null && (
+                  <span className="text-xs font-mono tabular-nums px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200">
+                    Score {portfolioMetrics.riskScore.toFixed(0)}/100
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Institutional VaR, CVaR, and GARCH volatility metrics are collapsed in Simple mode.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowInstitutionalRisk(true)}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+          >
+            Show institutional risk metrics
+            <ChevronDown className="w-4 h-4" />
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {isSimpleMode && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowInstitutionalRisk(false)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200"
+              >
+                Hide institutional risk metrics
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          <RiskMetricsDisplay
+            data={{
+              risk_score: portfolioMetrics.riskScore,
+              risk_level: analyticsData.riskScore?.risk_level || 'Unknown',
+              annual_volatility: portfolioMetrics.volatility,
+              sharpe_ratio: portfolioMetrics.sharpeRatio,
+              max_drawdown: portfolioMetrics.maxDrawdown,
+              var_95: analyticsData.realizedRisk?.portfolio?.var_95 ?? null,
+              cvar_95: analyticsData.realizedRisk?.portfolio?.cvar_95 ?? null,
+              forecast_volatility: analyticsData.forecastRisk?.portfolio?.volatility_forecast ?? null,
+              forecast_var: analyticsData.forecastRisk?.portfolio?.var_forecast ?? null,
+              realized_volatility: analyticsData.summary?.realized_volatility ?? portfolioMetrics.volatility,
+            }}
+            loading={analyticsLoading}
+          />
+        </div>
+      )}
 
       {riskScoreDelta && (
         <p data-testid="risk-score-delta-caption" className="text-xs text-gray-500 dark:text-gray-400 -mt-4">
@@ -693,8 +906,21 @@ export default function DashboardSummary() {
         <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
           Quick Actions
         </h3>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <button
+            type="button"
+            onClick={() => router.push('/dashboard/action-center')}
+            className="p-4 text-left rounded-lg border border-indigo-200 dark:border-indigo-700/70 bg-indigo-50/50 dark:bg-indigo-950/30 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
+          >
+            <Sparkles className="w-6 h-6 text-indigo-600 dark:text-indigo-400 mb-2" />
+            <div className="text-sm font-semibold text-gray-900 dark:text-white flex items-center gap-1">
+              Action Center
+              <ArrowRight className="w-3.5 h-3.5" />
+            </div>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowAddModal(true)}
             className="p-4 text-left rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
           >
@@ -705,6 +931,40 @@ export default function DashboardSummary() {
           </button>
 
           <button
+            type="button"
+            onClick={() => router.push('/dashboard/ledger')}
+            className="p-4 text-left rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+          >
+            <BookOpen className="w-6 h-6 text-emerald-600 mb-2" />
+            <div className="text-sm font-medium text-gray-900 dark:text-white">
+              Ledger &amp; Tax Lots
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => router.push('/dashboard/equity-research')}
+            className="p-4 text-left rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+          >
+            <FileSearch className="w-6 h-6 text-cyan-600 mb-2" />
+            <div className="text-sm font-medium text-gray-900 dark:text-white">
+              Equity Research
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => router.push('/dashboard/mutual-funds')}
+            className="p-4 text-left rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
+          >
+            <Layers className="w-6 h-6 text-teal-600 mb-2" />
+            <div className="text-sm font-medium text-gray-900 dark:text-white">
+              Mutual Funds
+            </div>
+          </button>
+
+          <button
+            type="button"
             onClick={() => router.push('/dashboard/realized-risk')}
             className="p-4 text-left rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
           >
@@ -715,6 +975,7 @@ export default function DashboardSummary() {
           </button>
 
           <button
+            type="button"
             onClick={() => router.push('/dashboard/optimize')}
             className="p-4 text-left rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
           >
@@ -725,6 +986,7 @@ export default function DashboardSummary() {
           </button>
 
           <button
+            type="button"
             onClick={() => router.push('/dashboard/stress-testing')}
             className="p-4 text-left rounded-lg border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors"
           >
@@ -744,7 +1006,7 @@ export default function DashboardSummary() {
           </h3>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div className="text-center">
-              <div className={`text-2xl font-bold ${
+              <div className={`text-2xl font-bold tabular-nums ${
                 diversificationScore === null
                   ? 'text-gray-500 dark:text-gray-400'
                   : diversificationScore <= 20
@@ -763,7 +1025,7 @@ export default function DashboardSummary() {
               {/* Weight drift needs every leg's weight. When any is absent the
                   sum is unknown, so drift reads N/A rather than a confident
                   figure for a book the page never actually weighed. */}
-              <div className={`text-2xl font-bold ${
+              <div className={`text-2xl font-bold tabular-nums ${
                 portfolioMetrics.totalWeight === null
                   ? 'text-gray-500 dark:text-gray-400'
                   : ((portfolioMetrics.totalWeight - 1) * 100) >= 0
@@ -779,7 +1041,7 @@ export default function DashboardSummary() {
               </div>
             </div>
             <div className="text-center">
-              <div className="text-2xl font-bold text-purple-600 dark:text-purple-400">
+              <div className="text-2xl font-bold tabular-nums text-purple-600 dark:text-purple-400">
                 {sectorData.length}
               </div>
               <div className="text-sm text-gray-600 dark:text-gray-400">

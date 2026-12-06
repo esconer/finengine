@@ -1,8 +1,10 @@
 """Stress testing, volatility sizing, and volatility cone analytics sub-router."""
 
+import copy
 import math
+import time
 from datetime import timedelta
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Literal, Mapping, Optional
 
 import pandas as pd
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -499,14 +501,31 @@ async def get_volatility_sizing(
 async def get_volatility_cone(
     tickers: Optional[str] = Query(default=None, description="Comma-separated tickers or portfolio"),
     lookback_days: int = Query(default=756, ge=60, le=2520, description="Lookback window in days"),
+    vol_model: Literal["garch", "gjr_garch", "egarch"] = Query(
+        default="garch",
+        description="GARCH volatility model: garch, gjr_garch, or egarch",
+    ),
+    dist: Literal["normal", "t"] = Query(
+        default="normal",
+        description="Innovation distribution: normal or t (Student-t)",
+    ),
     db: AsyncSession = Depends(get_db_session),
     data_service: DataService = Depends(get_data_service),
 ) -> Dict[str, Any]:
     """
     Realized volatility term structure cone (10, 21, 63, 126, 252d quantile bands)
-    and current GARCH(1,1) forward volatility forecast.
+    and current GARCH / GJR-GARCH / EGARCH forward volatility forecast.
     """
     try:
+        if not isinstance(vol_model, str):
+            vol_model = getattr(vol_model, "default", "garch")
+        if not isinstance(dist, str):
+            dist = getattr(dist, "default", "normal")
+        if vol_model not in ("garch", "gjr_garch", "egarch"):
+            raise HTTPException(status_code=422, detail="vol_model must be 'garch', 'gjr_garch', or 'egarch'")
+        if dist not in ("normal", "t"):
+            raise HTTPException(status_code=422, detail="dist must be 'normal' or 't'")
+
         try:
             ticker_list, weights = await _core.resolve_allocation(tickers, db)
         except ValueError:
@@ -522,13 +541,37 @@ async def get_volatility_cone(
             raise HTTPException(status_code=400, detail="Insufficient return history for volatility cone")
 
         from app.services.volatility_service import VolatilityService
-        cone_data = await _core._run_cpu(VolatilityService.calculate_volatility_cone, port_ret)
+
+        def _compute_cone_sync():
+            cone = VolatilityService.calculate_volatility_cone(port_ret)
+            garch_fc = VolatilityService.forecast_garch_volatility(
+                port_ret, horizon=21, vol_model=vol_model, dist=dist
+            )
+            return cone, garch_fc
+
+        cone_data, garch_forecast = await _core._run_cpu(_compute_cone_sync)
         coverage = _core._universe_coverage(
             ticker_list,
             history_coverage.get("model_used_tickers", []),
             active=_core._active_weight_tickers(weights),
         )
         if isinstance(cone_data, dict):
+            cone_data["garch_forecast"] = garch_forecast
+            current_fc = cone_data.get("current_forecast")
+            if isinstance(current_fc, dict) and isinstance(garch_forecast, dict):
+                current_fc["vol_model"] = garch_forecast.get("vol_model", vol_model)
+                current_fc["innovation_dist"] = garch_forecast.get("innovation_dist", dist)
+                if "parametric_tail_risk" in garch_forecast:
+                    current_fc["parametric_tail_risk"] = garch_forecast["parametric_tail_risk"]
+                if "leverage_gamma" in garch_forecast:
+                    current_fc["leverage_gamma"] = garch_forecast["leverage_gamma"]
+                if "student_t_df" in garch_forecast:
+                    current_fc["student_t_df"] = garch_forecast["student_t_df"]
+                if vol_model != "garch" or dist != "normal":
+                    current_fc["model"] = garch_forecast.get("model", current_fc.get("model"))
+                    adv_vol = garch_forecast.get("annualized_vol")
+                    if adv_vol is not None and math.isfinite(float(adv_vol)):
+                        current_fc["annualized_vol"] = round(float(adv_vol), 4)
             cone_data["universe_coverage"] = coverage
             cone_data["data_status"] = _core._data_status(
                 coverage, partial=len(port_ret) < _core.MIN_ANNUALIZE_DAYS
@@ -541,6 +584,107 @@ async def get_volatility_cone(
         raise HTTPException(status_code=400, detail="Invalid analytics request")
     except Exception:
         _core.logger.error("Volatility cone request failed")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.get("/tail-dependence")
+@router.get("/tails")
+async def get_tail_risk_and_copula(
+    tickers: Optional[str] = Query(default=None, description="Comma-separated tickers or portfolio"),
+    lookback_days: int = Query(default=756, ge=60, le=2520, description="Lookback window in days"),
+    confidence_level: float = Query(default=0.99, ge=0.90, le=0.999, description="Confidence level for EVT VaR"),
+    threshold_quantile: float = Query(default=0.95, ge=0.80, le=0.98, description="POT threshold quantile"),
+    corr_method: Literal["pearson", "kendall"] = Query(
+        default="pearson",
+        description="Copula correlation estimator: pearson or kendall",
+    ),
+    db: AsyncSession = Depends(get_db_session),
+    data_service: DataService = Depends(get_data_service),
+) -> Dict[str, Any]:
+    """
+    Extreme Value Theory (EVT) Peaks-Over-Threshold 99% VaR/Expected Shortfall
+    and pairwise Student-t Copula lower-tail dependence crash comovement matrix.
+    """
+    try:
+        if not isinstance(corr_method, str):
+            corr_method = getattr(corr_method, "default", "pearson")
+        if corr_method not in ("pearson", "kendall"):
+            raise HTTPException(status_code=422, detail="corr_method must be 'pearson' or 'kendall'")
+
+        try:
+            ticker_list, weights = await _core.resolve_allocation(tickers, db)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Requested resource not found")
+
+        end = _core.datetime.now().strftime("%Y-%m-%d")
+        start = (_core.datetime.now() - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+        cache_key = (
+            _core._TAILS_RESPONSE_CONTRACT_VERSION,
+            tuple(ticker_list),
+            start,
+            end,
+            confidence_level,
+            threshold_quantile,
+            corr_method,
+            _core._normalised_weights_key(weights),
+        )
+        cache_generation = _core._TAILS_CACHE_GENERATION
+        cached = _core._TAILS_RESPONSE_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) < _core._TAILS_CACHE_TTL_SECONDS:
+            return copy.deepcopy(cached[1])
+        wide_ret, port_ret, _ = await _core._build_wide_returns(ticker_list, weights, start, end, data_service)
+
+        if len(port_ret) < 30:
+            raise HTTPException(status_code=400, detail="Insufficient return history for tail risk modeling")
+
+        from app.services.tail_risk_service import TailRiskService
+
+        def _calculate_tail_sync():
+            evt = TailRiskService.calculate_evt_pot_var_es(
+                port_ret, confidence_level=confidence_level, threshold_quantile=threshold_quantile
+            )
+            matrix = TailRiskService.calculate_tail_dependence_matrix(
+                wide_ret, corr_method=corr_method
+            )
+            return evt, matrix
+
+        evt_stats, tail_copula_matrix = await _core._run_cpu(_calculate_tail_sync)
+
+        matrix_tickers = list((tail_copula_matrix or {}).get("tickers", []))
+        coverage = _core._universe_coverage(
+            ticker_list, matrix_tickers, active=_core._active_weight_tickers(weights)
+        )
+        response = {
+            **evt_stats,
+            "corr_method": corr_method,
+            "tail_dependence_matrix": tail_copula_matrix,
+            # Keep the legacy top-level list aligned with the matrix it describes.
+            "tickers": matrix_tickers,
+            "requested_tickers": ticker_list,
+            "universe_coverage": coverage,
+            "data_status": _core._data_status(coverage),
+            "observations": len(port_ret),
+            **_core._pot_threshold_disclosure(
+                evt_stats,
+                confidence_level=confidence_level,
+                threshold_quantile=threshold_quantile,
+            ),
+            **_core._gpd_shape_usage_disclosure(evt_stats),
+        }
+        if cache_generation == _core._TAILS_CACHE_GENERATION:
+            _core._TAILS_RESPONSE_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(response))
+            # Evict oldest entries beyond the cap (insertion order == age order).
+            while len(_core._TAILS_RESPONSE_CACHE) > _core._TAILS_CACHE_MAX_ENTRIES:
+                _core._TAILS_RESPONSE_CACHE.pop(next(iter(_core._TAILS_RESPONSE_CACHE)))
+        return response
+    except ProviderError as exc:
+        _core._raise_provider_http_error(exc)
+    except HTTPException:
+        raise
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid analytics request")
+    except Exception:
+        _core.logger.error("Tail dependence request failed")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

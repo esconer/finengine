@@ -67,7 +67,7 @@ class TestCurrencyServiceComprehensive:
 
         # Unsupported pair raises instead of silently returning 1.0
         with pytest.raises(ValueError, match="No exchange rate configured"):
-            await service.get_exchange_rate("EUR", "GBP")
+            await service.get_exchange_rate("EUR", "XYZ")
 
     async def test_currency_service_history_and_fallback(self):
         service = CurrencyConversionService()
@@ -241,25 +241,25 @@ class TestDataAPIRoutesComprehensive:
             res2 = await async_client.get("/api/v1/data/verified-snapshot/INFY.NS")
             assert res2.status_code == 200
 
-        # ValueError -> 400 / 404
+        # ValueError -> 400 (/indicators) and 404 (/verified-snapshot)
         mock_ind.compute_window = AsyncMock(side_effect=ValueError("Invalid indicator"))
         mock_ind.verified_snapshot = AsyncMock(side_effect=ValueError("Not found"))
         with self._indicators_service(mock_ind):
             res_val = await async_client.get("/api/v1/data/indicators/INFY.NS")
-            assert res_val.status_code in [200, 400]
+            assert res_val.status_code == 400
 
             res_snap_val = await async_client.get("/api/v1/data/verified-snapshot/INFY.NS")
-            assert res_snap_val.status_code in [200, 400, 404]
+            assert res_snap_val.status_code == 404
 
         # StaleMarketDataError -> 409
         mock_ind.compute_window = AsyncMock(side_effect=StaleMarketDataError("Stale"))
         mock_ind.verified_snapshot = AsyncMock(side_effect=StaleMarketDataError("Stale"))
         with self._indicators_service(mock_ind):
             res_stale1 = await async_client.get("/api/v1/data/indicators/INFY.NS")
-            assert res_stale1.status_code in [200, 404, 409]
+            assert res_stale1.status_code == 409
 
             res_stale2 = await async_client.get("/api/v1/data/verified-snapshot/INFY.NS")
-            assert res_stale2.status_code in [200, 404, 409]
+            assert res_stale2.status_code == 409
 
     @pytest.mark.asyncio
     async def test_fundamentals_financials_insider(self, async_client):

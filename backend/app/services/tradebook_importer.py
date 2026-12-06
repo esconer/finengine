@@ -27,6 +27,7 @@ from app.services.ledger_service import LedgerValidationError, record_transactio
 
 SUPPORTED_BROKER_FORMATS = ("zerodha", "groww", "generic")
 _VALID_SYMBOL_RE = re.compile(r"^[A-Z0-9\-\&\.]{1,20}$")
+_LEGAL_SUFFIX_RE = re.compile(r"(?:\s+(?:LIMITED|LTD\.?|PVT\.?|PRIVATE))+$", re.IGNORECASE)
 _EXECUTED_STATUSES = {"", "executed", "completed", "complete", "success", "filled", "traded"}
 
 _DATE_FORMATS = (
@@ -192,6 +193,7 @@ def _build_dedup_key(
     fees: float,
     currency: str,
     external_id: Optional[str] = None,
+    taxes: float = 0.0,
 ) -> str:
     parts = [
         str(portfolio_id),
@@ -203,10 +205,30 @@ def _build_dedup_key(
         f"{quantity:.8f}",
         f"{price:.8f}",
         f"{fees:.8f}",
+        f"{taxes:.8f}",
         currency,
     ]
     digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:48]
     return f"imp_{digest}"
+
+
+def _normalize_groww_fallback_symbol(raw_name: str) -> str:
+    """Derive a valid exchange-symbol token from a Groww `Stock name` when Symbol is absent."""
+    cleaned = str(raw_name or "").strip().upper()
+    if not cleaned:
+        return ""
+    suffix = ""
+    for exch_suffix in (".NS", ".BO"):
+        if cleaned.endswith(exch_suffix):
+            suffix = exch_suffix
+            cleaned = cleaned[: -len(exch_suffix)].strip()
+            break
+    cleaned = _LEGAL_SUFFIX_RE.sub("", cleaned).strip()
+    cleaned = re.sub(r"[^A-Z0-9\-\&]+", "", cleaned)
+    if not cleaned:
+        return ""
+    # Reserve 3 chars for .NS / .BO suffix within the 20-char _VALID_SYMBOL_RE limit
+    return f"{cleaned[:17]}{suffix}"
 
 
 def _parse_zerodha_row(
@@ -251,7 +273,9 @@ def _parse_groww_row(
     if status and status not in _EXECUTED_STATUSES:
         return None, f"skipped_status:{status}"
 
-    raw_sym = row.get("symbol") or row.get("stock_symbol") or row.get("stock_name") or ""
+    raw_sym = (row.get("symbol") or row.get("stock_symbol") or "").strip()
+    if not raw_sym:
+        raw_sym = _normalize_groww_fallback_symbol(row.get("stock_name") or "")
     exchange = row.get("exchange", "NSE")
     ticker = normalize_tradebook_symbol(raw_sym, exchange=exchange, broker_format="groww")
     txn_type = _normalize_side(row.get("type") or row.get("order_type") or row.get("side") or "")
@@ -315,7 +339,17 @@ def _parse_generic_row(
     taxes = _parse_non_negative_finite("taxes", row.get("taxes"), default=0.0)
     ext_id = row.get("idempotency_key") or row.get("trade_id") or None
     idem_key = _build_dedup_key(
-        portfolio_id, "generic", trade_dt, ticker, txn_type, qty, price, fees, currency, ext_id
+        portfolio_id,
+        "generic",
+        trade_dt,
+        ticker,
+        txn_type,
+        qty,
+        price,
+        fees,
+        currency,
+        ext_id,
+        taxes=taxes,
     )
     return (
         {

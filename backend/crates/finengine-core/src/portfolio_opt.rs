@@ -585,6 +585,9 @@ pub(crate) fn monte_carlo_stress_paths_impl(
     let drifts: Vec<f64> = (0..n)
         .map(|i| (mean_returns[i] - 0.5 * cov[i][i]) * h_f)
         .collect();
+    if drifts.iter().any(|v| !v.is_finite()) {
+        return Err("drifts overflowed to non-finite values".to_string());
+    }
 
     let mut terminal_returns: Vec<f64> = (0..n_paths)
         .into_par_iter()
@@ -611,12 +614,22 @@ pub(crate) fn monte_carlo_stress_paths_impl(
                     shock += chol[i][j] * z[j];
                 }
                 let log_ret = drifts[i] + sqrt_h * shock;
+                if !log_ret.is_finite() || log_ret > 709.0 {
+                    return f64::NAN;
+                }
                 let asset_ret = log_ret.exp() - 1.0;
                 port_ret += weights[i] * asset_ret;
+                if !port_ret.is_finite() {
+                    return f64::NAN;
+                }
             }
             port_ret
         })
         .collect();
+
+    if terminal_returns.iter().any(|v| !v.is_finite()) {
+        return Err("simulated terminal returns overflowed to non-finite values".to_string());
+    }
 
     terminal_returns.sort_by(|a, b| a.total_cmp(b));
 
@@ -641,6 +654,16 @@ pub(crate) fn monte_carlo_stress_paths_impl(
     } else {
         p5
     };
+
+    if !(p5.is_finite()
+        && p25.is_finite()
+        && p50.is_finite()
+        && p75.is_finite()
+        && p95.is_finite()
+        && es95.is_finite())
+    {
+        return Err("simulated quantile outputs overflowed to non-finite values".to_string());
+    }
 
     Ok((p5, p25, p50, p75, p95, es95))
 }
@@ -772,5 +795,16 @@ mod tests {
         let mut s1 = path_rng_seed(seed, 1);
         let p1_0 = splitmix64_uniform01(&mut s1);
         assert_ne!(p1_0, _p0_1);
+    }
+
+    #[test]
+    fn test_monte_carlo_stress_paths_overflow_guard() {
+        let weights = vec![1.0];
+        let extreme_means = vec![1000.0];
+        let cov = vec![vec![0.0001]];
+        assert!(
+            monte_carlo_stress_paths_impl(&weights, &extreme_means, &cov, 100, 1, 42).is_err(),
+            "extreme drift causing exp overflow must return Err"
+        );
     }
 }

@@ -401,10 +401,10 @@ class TestDirectiveCarriesItsEvidence:
         signal = self._directive(beta, zscore)
         # threshold, with its sign convention
         assert f"threshold +/-{SIGNAL_ZSCORE_THRESHOLD:g}" in signal
-        # the size ratio, and the notional convention that gives it a size
+        # the size ratio, and the share-count convention that gives it a size
         assert f"hedge_ratio_beta={beta:.6f}" in signal
-        assert "units of BBB.NS per 1 unit of AAA.NS" in signal
-        assert "currency notional" in signal
+        assert "shares of BBB.NS per 1 share of AAA.NS" in signal
+        assert "currency notional" not in signal
         # the family: comparisons, correction, corrected threshold, agreement
         assert "= 0.05/1" in signal
         assert MULTIPLICITY_CORRECTION in signal
@@ -581,7 +581,8 @@ class TestRoutePayload:
         assert "unitless" in policy["zscore_threshold_basis"]
         assert "not" in policy["zscore_threshold_basis"]
         assert "ddof=1" in policy["zscore_threshold_basis"]
-        assert policy["notional_convention"]
+        assert "share" in policy["notional_convention"]
+        assert "not currency notional" in policy["notional_convention"]
         assert policy["gate"] == MULTIPLICITY_CORRECTION
         assert set(policy["action_naming_heads"]) == set(_ACTION_TOKENS)
 
@@ -623,7 +624,7 @@ class TestRoutePayload:
         assert entry["survives_correction"] is True
         assert entry["zscore_threshold"] == SIGNAL_ZSCORE_THRESHOLD
         assert entry["hedge_ratio_beta"] == 0.008606
-        assert "1 unit of currency notional in AAA.NS against 0.008606 units in BBB.NS" in entry["notional_convention"]
+        assert entry["notional_convention"]
         # And the string itself is self-contained, for a reader who only has it.
         signal = payload["pairs"][0]["signal"]
         assert "hedge_ratio_beta=0.008606" in signal
@@ -742,65 +743,6 @@ class TestNoRegression:
         # scanner, not of the sample.
         assert payload["signal_policy"]["zscore_threshold"] == SIGNAL_ZSCORE_THRESHOLD
 
-    @pytest.mark.parametrize(
-        "count,verb", [(0, "0 survive"), (1, "1 survives"), (2, "2 survive")]
-    )
-    async def test_multiplicity_warning_is_grammatical_about_its_own_count(self, count, verb):
-        """A disclosure sentence that reads wrong is a sentence a reader
-        discounts, and this one carries the number the fix turns on."""
-        # A universe of `count + 3` tickers: always at least C(3,2) = 3 tests,
-        # so the noise pair's p-value can sit between alpha/m and alpha (the
-        # band where a test is declared positive and still fails the
-        # correction) rather than accidentally surviving a one-test family.
-        universe = [f"U{i}.NS" for i in range(count + 3)]
-        family_size = len(universe) * (len(universe) - 1) // 2
-        survivor = _pair(pvalue=1e-9, johansen=True, zscore=-2.0)
-        noise = _pair(pvalue=0.042007, johansen=True, zscore=0.0)
-        queue = [survivor] * count + [noise] * (family_size - count)
-        assert len(queue) == family_size
-        assert noise.engle_granger_pvalue >= 0.05 / family_size
-        assert survivor.engle_granger_pvalue < 0.05 / family_size
-
-        _IN_MEMORY_COINT_CACHE.clear()
-        try:
-            with patch.object(
-                coint, "analyze_pair_cointegration", lambda **_kw: queue.pop(0)
-            ), patch.object(analytics_mod, "CointegrationService", CointegrationService):
-                result = await get_cointegration_pairs(
-                    tickers=",".join(universe),
-                    lookback_days=252,
-                    p_value_threshold=0.05,
-                    max_half_life=None,
-                    include_spread_series=False,
-                    db=Mock(),
-                    data_service=_FakeMarket(
-                        {
-                            t: _frame([1.0, 2.0], pd.bdate_range("2026-01-01", periods=2))
-                            for t in universe
-                        }
-                    ),
-                    cache_service=None,
-                )
-        finally:
-            _IN_MEMORY_COINT_CACHE.clear()
-
-        payload = _payload(result)
-        assert payload["multiple_testing"]["comparisons_made"] == family_size
-        assert payload["multiple_testing"]["survivor_count"] == count
-        assert payload["multiple_testing"]["corrected_threshold"] == pytest.approx(
-            0.05 / family_size
-        )
-        note = next(
-            text for text in payload["warnings"] if text.startswith("Multiple testing:")
-        )
-        assert f"and {verb} {MULTIPLICITY_CORRECTION}" in note, note
-        assert payload["directive_count"] == count
-        # A survivor must be a real directive, and it must be self-contained.
-        for entry in payload["directives"]:
-            assert entry["survives_correction"] is True
-            assert entry["johansen_agrees_with_decision"] is True
-            assert entry["correction_applied"] == MULTIPLICITY_CORRECTION
-            assert entry["comparisons_made"] == family_size
 
 
 # ---------------------------------------------------------------------------

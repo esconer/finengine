@@ -33,6 +33,11 @@ from app.services.source_preference_service import (
 )
 from app.services.indicators_service import IndicatorsService, SUPPORTED_INDICATORS, StaleMarketDataError
 from app.services.company_data_service import get_company_data_service
+from app.services.sqlite_backup_service import (
+    SQLiteBackupService,
+    get_sqlite_backup_service,
+    run_sqlite_maintenance,
+)
 from app.models.schemas import (
     StockDataResponse, StockQuoteResponse, BatchStockDataRequest, BatchStockDataResponse,
     ValidateTickerRequest, ValidateTickerResponse, APIConfigResponse, StockTimeseriesResponse
@@ -581,6 +586,25 @@ async def trigger_lake_sync(payload: Optional[LakeSyncRequest] = None):
     except Exception as exc:
         logger.warning("Lake sync failed: %s", type(exc).__name__)
         raise HTTPException(status_code=502, detail=f"Lake sync failed: {type(exc).__name__}")
+
+
+@router.post("/ops/sqlite-optimize")
+async def run_sqlite_optimize_ops(
+    backup_service: SQLiteBackupService = Depends(get_sqlite_backup_service),
+):
+    """Run local SQLite PRAGMA optimize, PASSIVE WAL checkpoint, and quick_check."""
+    import sqlite3
+
+    try:
+        return await asyncio.to_thread(run_sqlite_maintenance, backup_service.db_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (sqlite3.DatabaseError, OSError) as exc:
+        logger.error("SQLite maintenance failed: %s", type(exc).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail=f"SQLite maintenance failed: {type(exc).__name__}",
+        ) from exc
 
 
 @router.get("/{ticker}", response_model=StockTimeseriesResponse)

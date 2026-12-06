@@ -161,7 +161,7 @@ class SQLiteMigrationRunner:
     def _connect(self) -> sqlite3.Connection:
         if not self._is_memory:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0, isolation_level=None)
         conn.execute("PRAGMA busy_timeout=30000")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
@@ -250,7 +250,6 @@ class SQLiteMigrationRunner:
         skipped_versions: List[str] = []
         try:
             self._ensure_ledger_table(conn)
-            conn.commit()
             already_applied = self.get_applied_migrations(conn=conn)
 
             for migration in self.migrations:
@@ -267,7 +266,8 @@ class SQLiteMigrationRunner:
                     skipped_versions.append(migration.version)
                     continue
 
-                with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
                     for stmt in migration.statements:
                         conn.execute(stmt)
                     if migration.apply_fn is not None:
@@ -282,6 +282,11 @@ class SQLiteMigrationRunner:
                             migration.checksum,
                         ),
                     )
+                    conn.execute("COMMIT")
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
                 applied_versions.append(migration.version)
                 logger.info(
                     "Applied SQLite migration %s (%s) on %s",
@@ -305,7 +310,11 @@ def resolve_sqlite_path_from_url(database_url: str) -> Optional[Path]:
     if url.get_backend_name() != "sqlite":
         return None
     raw_db = url.database or ""
-    if _is_memory_path(raw_db) or "mode=memory" in (url.query.get("uri", "") or ""):
+    if (
+        _is_memory_path(raw_db)
+        or url.query.get("mode") == "memory"
+        or "mode=memory" in (url.query.get("uri", "") or "")
+    ):
         return None
     candidate = Path(raw_db).expanduser()
     if not candidate.is_absolute():

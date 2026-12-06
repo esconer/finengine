@@ -54,7 +54,7 @@ def compute_rolling_avg_correlation(
     if returns_df is None or returns_df.empty:
         raise ValueError("Returns DataFrame is empty or None")
 
-    clean_returns = returns_df.dropna(how="all")
+    clean_returns = returns_df.replace([np.inf, -np.inf], np.nan).dropna(how="all")
     tickers = list(clean_returns.columns)
     n = len(tickers)
 
@@ -69,28 +69,116 @@ def compute_rolling_avg_correlation(
     if min_periods is None:
         min_periods = min(window_days, 30)
 
-    # Compute pairwise rolling correlation for all unique pairs i < j
-    pair_corrs = []
-    for t1, t2 in combinations(tickers, 2):
-        s1 = clean_returns[t1]
-        s2 = clean_returns[t2]
-        pair_corr = s1.rolling(window=window_days, min_periods=min_periods).corr(s2)
-        pair_corrs.append(pair_corr)
+    expected_pairs = n * (n - 1) // 2
+    values = clean_returns.to_numpy(dtype=np.float64, copy=False)
+    use_gram_fast_path = (
+        not clean_returns.columns.has_duplicates
+        and not np.isnan(values).any()
+    )
 
-    # Average across all N*(N-1)/2 pairs.
-    #
-    # The prefactor 2/(N*(N-1)) in the docstring is 1/C, so the formula is the
-    # book's average pairwise correlation ONLY when all C pairs contributed on
-    # that date. `min_periods` leaves a pair unmeasurable whenever either leg is
-    # short - a holding listed part-way through the lookback - and `mean(axis=1)`
-    # skips those, which published the mean of whatever survived under the label
-    # "average pairwise correlation". That number then set the 75th/90th
-    # percentiles and therefore `alert_level` / `is_regime_break`: a book-wide
-    # diversification break read off a 2-pair mean. So the floor is all C pairs
-    # and a date below it is not a measurement of rho_bar at all.
-    pairs_df = pd.concat(pair_corrs, axis=1)
-    expected_pairs = len(pair_corrs)
-    measured_pairs = pairs_df.notna().sum(axis=1)
+    if use_gram_fast_path:
+        # Vectorized sliding Gram-matrix fast path (O(T * N^2) via rank-1
+        # outer-product updates + periodic exact BLAS recomputation to prevent
+        # floating-point cancellation). Mathematically identical to averaging
+        # all N*(N-1)/2 pandas Series.rolling().corr() series.
+        t_len = values.shape[0]
+        # Outlier-robust median shift is correlation-invariant and avoids a
+        # single extreme spike polluting the global mean of normal rows.
+        xc = values - np.median(values, axis=0, keepdims=True)
+        measured_arr = np.zeros(t_len, dtype=np.int64)
+        avg_arr = np.full(t_len, np.nan, dtype=np.float64)
+
+        recompute_interval = 250
+        sum_vec = np.zeros(n, dtype=np.float64)
+        gram = np.zeros((n, n), dtype=np.float64)
+        denom_pairs = float(n * (n - 1))
+
+        for t in range(t_len):
+            start = max(0, t - window_days + 1)
+            m = t - start + 1
+            recomputed_raw = False
+            if t == 0 or (t % recompute_interval == 0):
+                win = xc[start : t + 1]
+                sum_vec = win.sum(axis=0)
+                gram = win.T @ win
+                recomputed_raw = True
+            else:
+                x_in = xc[t]
+                sum_vec = sum_vec + x_in
+                gram += np.outer(x_in, x_in)
+                if t >= window_days:
+                    x_out = xc[t - window_days]
+                    sum_vec = sum_vec - x_out
+                    gram -= np.outer(x_out, x_out)
+                    # If an exiting outlier's squared magnitude dwarfs the
+                    # remaining diagonal, incremental subtraction lost mantissa
+                    # precision: immediately recompute the window Gram matrix.
+                    diag_after = np.diag(gram)
+                    if np.any(
+                        (x_out * x_out) > 1e4 * np.maximum(diag_after, 0.0)
+                    ):
+                        win = xc[start : t + 1]
+                        sum_vec = win.sum(axis=0)
+                        gram = win.T @ win
+                        recomputed_raw = True
+
+            if m < min_periods:
+                continue
+
+            if recomputed_raw:
+                # Recompute centered scatter directly from raw window values so
+                # no global shift can introduce cancellation.
+                win_raw = values[start : t + 1]
+                win_c = win_raw - win_raw.mean(axis=0, keepdims=True)
+                cov_unscaled = win_c.T @ win_c
+                diag = np.diag(cov_unscaled).copy()
+                diag[np.ptp(win_raw, axis=0) == 0.0] = 0.0
+            else:
+                cov_unscaled = gram - np.outer(sum_vec, sum_vec) / float(m)
+                diag = np.diag(cov_unscaled)
+                diag_gram = np.diag(gram)
+                # Guard against catastrophic cancellation (1e-8 of Gram diag)
+                # or near-zero/constant variance by recentering raw window.
+                if (
+                    not np.all(np.isfinite(diag))
+                    or np.any(diag <= 0.0)
+                    or np.any(diag <= 1e-8 * np.maximum(diag_gram, 1e-30))
+                ):
+                    win_raw = values[start : t + 1]
+                    win_c = win_raw - win_raw.mean(axis=0, keepdims=True)
+                    cov_unscaled = win_c.T @ win_c
+                    diag = np.diag(cov_unscaled).copy()
+                    # Guard constant columns whose float64 mean has a 1-ULP residual
+                    diag[np.ptp(win_raw, axis=0) == 0.0] = 0.0
+
+            positive_mask = np.isfinite(diag) & (diag > 0.0)
+            valid_legs = int(np.sum(positive_mask))
+            if valid_legs == n:
+                inv_std = 1.0 / np.sqrt(diag)
+                # sum_{i,j} R_{ij} = inv_std^T @ cov_unscaled @ inv_std = n + 2*sum_{i<j} R_{ij}
+                total_corr = float(inv_std @ (cov_unscaled @ inv_std))
+                if np.isfinite(total_corr):
+                    measured_arr[t] = expected_pairs
+                    avg_arr[t] = (total_corr - float(n)) / denom_pairs
+            else:
+                measured_arr[t] = valid_legs * (valid_legs - 1) // 2
+
+        measured_pairs = pd.Series(measured_arr, index=clean_returns.index)
+        raw_avg_series = pd.Series(avg_arr, index=clean_returns.index)
+    else:
+        # Exact pairwise pandas fallback when any window contains NaNs or
+        # duplicate column labels.
+        pair_corrs = []
+        for t1, t2 in combinations(tickers, 2):
+            s1 = clean_returns[t1]
+            s2 = clean_returns[t2]
+            pair_corr = s1.rolling(window=window_days, min_periods=min_periods).corr(s2)
+            pair_corrs.append(pair_corr)
+
+        pairs_df = pd.concat(pair_corrs, axis=1).replace([np.inf, -np.inf], np.nan)
+        expected_pairs = len(pair_corrs)
+        measured_pairs = pairs_df.notna().sum(axis=1)
+        raw_avg_series = pairs_df.mean(axis=1)
 
     # The newest measurable date is the one the caller will read as CURRENT, so
     # a short one refuses the whole series rather than being dropped: dropping it
@@ -111,7 +199,7 @@ def compute_rolling_avg_correlation(
         )
 
     fully_measured = measured_pairs.eq(expected_pairs)
-    avg_corr_series = pairs_df.mean(axis=1).where(fully_measured).dropna()
+    avg_corr_series = raw_avg_series.where(fully_measured).dropna()
 
     if avg_corr_series.empty:
         raise ValueError(
@@ -203,8 +291,9 @@ def analyze_correlation_stability(
     # a diversification monitor must never call normal: a low-correlation
     # reading means the historical diversification benefit may not be
     # available in the current regime at all.
-    upper_break = bool(current_avg_corr >= threshold_90th)
-    lower_break = bool(current_avg_corr <= threshold_10th)
+    is_flat_series = bool(np.ptp(corr_values) <= 1e-12)
+    upper_break = (not is_flat_series) and bool(current_avg_corr >= threshold_90th)
+    lower_break = (not is_flat_series) and bool(current_avg_corr <= threshold_10th)
     is_regime_break = upper_break or lower_break
 
     # The distribution being ranked against is a series of OVERLAPPING rolling
@@ -230,7 +319,7 @@ def analyze_correlation_stability(
             f"Average pairwise correlation ({current_avg_corr:.3f}) meets or exceeds 90th percentile "
             f"({threshold_90th:.3f}). Diversification breakdown detected."
         )
-    elif current_avg_corr >= threshold_75th:
+    elif (not is_flat_series) and current_avg_corr >= threshold_75th:
         alert_level = "ELEVATED"
         alert_direction = "upper_tail_elevation"
         message = (

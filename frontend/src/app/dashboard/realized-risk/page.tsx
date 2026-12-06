@@ -7,6 +7,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import {
   SectionProvenance,
@@ -73,7 +74,31 @@ type PositionRiskRow = Partial<
   history_warning: string | null;
 };
 
+function RealizedChartTooltip({
+  active,
+  label,
+  payload,
+  seriesLabel,
+}: {
+  active?: boolean;
+  label?: string | number;
+  payload?: ReadonlyArray<{ value?: number; color?: string }>;
+  seriesLabel: string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const val = payload[0]?.value;
+  return (
+    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2 text-xs shadow-lg text-slate-900 dark:text-slate-100">
+      <div className="font-mono font-semibold text-slate-700 dark:text-slate-300 mb-1">{label}</div>
+      <div className="font-mono tabular-nums">
+        {seriesLabel}: <span className="font-bold">{val != null ? `${val}%` : 'N/A'}</span>
+      </div>
+    </div>
+  );
+}
+
 export default function RealizedRiskPage() {
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   const [loading, setLoading] = useState(false);
   const [showCoverageDetail, setShowCoverageDetail] = useState(false);
 
@@ -386,7 +411,7 @@ export default function RealizedRiskPage() {
       <div className="bg-gradient-to-r from-red-600 to-orange-600 rounded-lg p-6 text-white shadow-lg">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-3xl font-bold mb-2">Realized Risk</h1>
+            <div className="flex items-center gap-2 mb-2"><h1 className="text-3xl font-bold">Realized Risk</h1><MetricHelp metricKey="risk_score" /></div>
             <p className="text-red-100">
               Historical risk metrics and portfolio performance analysis
             </p>
@@ -560,12 +585,14 @@ export default function RealizedRiskPage() {
             value={fullHistory?.sharpe_ratio != null ? formatRatio(fullHistory.sharpe_ratio) : 'N/A'}
             icon={Target}
             loading={analyticsLoading}
+            helpKey="sharpe_ratio"
           />
           <MetricCard
             title="Sortino Ratio"
             value={fullHistory?.sortino_ratio != null ? formatRatio(fullHistory.sortino_ratio) : 'N/A'}
             icon={BarChart3}
             loading={analyticsLoading}
+            helpKey="sortino_ratio"
           />
         </div>
       </div>
@@ -587,18 +614,21 @@ export default function RealizedRiskPage() {
           value={hasData && realizedRisk?.portfolio?.max_drawdown != null ? formatPercentage(realizedRisk.portfolio.max_drawdown) : 'N/A'}
           icon={TrendingDown}
           loading={analyticsLoading}
+          helpKey="max_drawdown"
         />
         <MetricCard
           title="Value at Risk (95% Daily)"
           value={hasData && realizedRisk?.portfolio?.var_95 != null ? formatPercentage(realizedRisk.portfolio.var_95) : 'N/A'}
           icon={AlertTriangle}
           loading={analyticsLoading}
+          helpKey="var_95"
         />
         <MetricCard
           title="Conditional VaR (95% Daily)"
           value={hasData && realizedRisk?.portfolio?.cvar_95 != null ? formatPercentage(realizedRisk.portfolio.cvar_95) : 'N/A'}
           icon={Shield}
           loading={analyticsLoading}
+          helpKey="cvar_95"
         />
         <MetricCard
           title="Hit Ratio (% Positive Days)"
@@ -606,6 +636,37 @@ export default function RealizedRiskPage() {
           icon={Activity}
           loading={analyticsLoading}
         />
+        </div>
+      </div>
+
+      {/* Decision Clarity: Risk Posture Callout & Next Steps */}
+      <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+        <div className="text-blue-950 dark:text-blue-100 space-y-0.5">
+          <div className="font-bold text-blue-800 dark:text-blue-300">Realized Risk Posture &amp; Next Step</div>
+          <p>
+            Identify which holdings drive daily swings and tail drawdowns, then rebalance position sizes to your target volatility.
+            {!isProMode && ' Switch to Pro Mode for expanded risk-adjusted diagnostics.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href="/dashboard/risk-contribution"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
+          >
+            <span>See Who Drives Risk</span>
+          </Link>
+          <Link
+            href="/dashboard/volatility-sizing"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+          >
+            <span>Rebalance by Volatility</span>
+          </Link>
+          <Link
+            href="/dashboard/action-center"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+          >
+            <span>Open Action Center</span>
+          </Link>
         </div>
       </div>
 
@@ -628,8 +689,8 @@ export default function RealizedRiskPage() {
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                   <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 11 }} unit="%" domain={['auto', 'auto']} />
-                  <Tooltip formatter={(value: any) => [`${value}%`, 'Rolling Volatility']} />
-                  <Line type="monotone" dataKey="volatility" stroke="#3b82f6" strokeWidth={2} dot={false} />
+                  <Tooltip content={<RealizedChartTooltip seriesLabel="Rolling Volatility" />} />
+                  <Line type="monotone" dataKey="volatility" stroke="#3b82f6" strokeWidth={2} dot={false} isAnimationActive={false} />
                 </LineChart>
               </ResponsiveContainer>
             ) : (
@@ -657,8 +718,8 @@ export default function RealizedRiskPage() {
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                   <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                   <YAxis tick={{ fontSize: 11 }} unit="%" domain={['auto', 0]} />
-                  <Tooltip formatter={(value: any) => [`${value}%`, 'Drawdown']} />
-                  <Area type="monotone" dataKey="drawdown" stroke="#ef4444" fill="#ef4444" fillOpacity={0.2} strokeWidth={1.5} />
+                  <Tooltip content={<RealizedChartTooltip seriesLabel="Drawdown" />} />
+                  <Area type="monotone" dataKey="drawdown" stroke="#ef4444" fill="#ef4444" fillOpacity={0.2} strokeWidth={1.5} isAnimationActive={false} />
                 </AreaChart>
               </ResponsiveContainer>
             ) : (

@@ -118,17 +118,25 @@ export interface PortfolioStore {
     clearPositions: () => void;
 }
 
+export type ExperienceMode = 'simple' | 'pro';
+export type AnalyticsWindow = '3M' | '6M' | '1Y' | '3Y' | 'HELD';
+
 export interface UIStore {
     darkMode: boolean;
     sidebarOpen: boolean;
     liveDataMode: boolean;
     lastUpdated: string | null;
+    experienceMode: ExperienceMode;
+    analyticsWindow: AnalyticsWindow;
 
     // Actions
     toggleDarkMode: () => void;
     toggleSidebar: () => void;
     toggleLiveDataMode: () => void;
     updateLastUpdated: () => void;
+    setExperienceMode: (mode: ExperienceMode) => void;
+    toggleExperienceMode: () => void;
+    setAnalyticsWindow: (window: AnalyticsWindow) => void;
 }
 
 export interface AnalyticsStore {
@@ -396,6 +404,8 @@ export const useUIStore = create<UIStore>()(
             sidebarOpen: true,
             liveDataMode: true,
             lastUpdated: null,
+            experienceMode: 'simple',
+            analyticsWindow: '1Y',
 
             toggleDarkMode: () => {
                 set((state) => {
@@ -419,6 +429,20 @@ export const useUIStore = create<UIStore>()(
             updateLastUpdated: () => {
                 set({ lastUpdated: new Date().toISOString() });
             },
+
+            setExperienceMode: (mode: ExperienceMode) => {
+                set({ experienceMode: mode });
+            },
+
+            toggleExperienceMode: () => {
+                set((state) => ({
+                    experienceMode: state.experienceMode === 'simple' ? 'pro' : 'simple',
+                }));
+            },
+
+            setAnalyticsWindow: (analyticsWindow: AnalyticsWindow) => {
+                set({ analyticsWindow });
+            },
         }),
         {
             name: 'ui-store',
@@ -426,6 +450,8 @@ export const useUIStore = create<UIStore>()(
                 darkMode: state.darkMode,
                 sidebarOpen: state.sidebarOpen,
                 liveDataMode: state.liveDataMode,
+                experienceMode: state.experienceMode,
+                analyticsWindow: state.analyticsWindow,
             }),
         }
     )

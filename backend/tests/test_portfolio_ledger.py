@@ -320,7 +320,9 @@ async def test_split_and_bonus_adjust_open_lots_preserving_cost_basis(ledger_db:
     assert lots_after_split[0]["unit_cost"] == pytest.approx(500.0)
     assert lots_after_split[0]["unit_cost_net"] == pytest.approx(505.0)
 
-    # 1:1 bonus via quantity=20 -> 40 shares @ unit_cost=250, unit_cost_net=252.5
+    # 1:1 bonus via quantity=20 on 2023-09-01 (Indian IT Act Sec 55(2)(aa)(iiia) & Sec 2(42A)):
+    # Original lot stays 20 @ unit_cost=500, unit_cost_net=505 (acquired 2023-01-10);
+    # Bonus shares form a separate zero-cost lot of 20 @ 0.0 acquired 2023-09-01.
     await record_transaction(
         ledger_db,
         {
@@ -332,15 +334,24 @@ async def test_split_and_bonus_adjust_open_lots_preserving_cost_basis(ledger_db:
         },
     )
     lots_after_bonus = await get_tax_lots(ledger_db, ticker="HDFCBANK.NS")
-    assert lots_after_bonus[0]["remaining_quantity"] == pytest.approx(40.0)
-    assert lots_after_bonus[0]["unit_cost"] == pytest.approx(250.0)
-    assert lots_after_bonus[0]["unit_cost_net"] == pytest.approx(252.5)
-    # Cost basis invariant
-    assert (
-        lots_after_bonus[0]["remaining_quantity"] * lots_after_bonus[0]["unit_cost_net"]
-    ) == pytest.approx(10100.0)
+    assert len(lots_after_bonus) == 2
+    assert lots_after_bonus[0]["remaining_quantity"] == pytest.approx(20.0)
+    assert lots_after_bonus[0]["unit_cost"] == pytest.approx(500.0)
+    assert lots_after_bonus[0]["unit_cost_net"] == pytest.approx(505.0)
+    assert lots_after_bonus[0]["acquired_date"].startswith("2023-01-10")
+    assert lots_after_bonus[1]["remaining_quantity"] == pytest.approx(20.0)
+    assert lots_after_bonus[1]["unit_cost"] == pytest.approx(0.0)
+    assert lots_after_bonus[1]["unit_cost_net"] == pytest.approx(0.0)
+    assert lots_after_bonus[1]["acquired_date"].startswith("2023-09-01")
+    # Aggregate cost basis invariant across both lots
+    total_cost_net = sum(
+        lot["remaining_quantity"] * lot["unit_cost_net"] for lot in lots_after_bonus
+    )
+    assert total_cost_net == pytest.approx(10100.0)
 
-    # Sell 30 @ 300 -> gross = 30*(300-250)=1500, net = 1500 - 30*2.5 = 1425, 10 left
+    # Sell 30 @ 300 on 2024-02-01 (FIFO):
+    # - 20 from original lot (2023-01-10 -> 2024-02-01, LTCG): gross = -4000, fees = 100, net = -4100
+    # - 10 from zero-cost bonus lot (2023-09-01 -> 2024-02-01, STCG): gross = +3000, fees = 0, net = +3000
     await record_transaction(
         ledger_db,
         {
@@ -353,13 +364,25 @@ async def test_split_and_bonus_adjust_open_lots_preserving_cost_basis(ledger_db:
         },
     )
     lots_after_sell = await get_tax_lots(ledger_db, ticker="HDFCBANK.NS")
+    assert len(lots_after_sell) == 1
     assert lots_after_sell[0]["remaining_quantity"] == pytest.approx(10.0)
+    assert lots_after_sell[0]["unit_cost"] == pytest.approx(0.0)
+    assert lots_after_sell[0]["acquired_date"].startswith("2023-09-01")
     assert lots_after_sell[0]["status"] == "PARTIAL"
 
     gains = await get_realized_gains(ledger_db, ticker="HDFCBANK.NS")
-    assert gains["summary"]["total_realized_pnl_gross"] == pytest.approx(1500.0)
-    assert gains["summary"]["total_realized_pnl_net"] == pytest.approx(1425.0)
-    assert gains["disposals"][0]["term_class"] == "LTCG"  # 2023-01-10 -> 2024-02-01 (>365d)
+    assert len(gains["disposals"]) == 2
+    d_orig, d_bonus = gains["disposals"]
+    assert d_orig["term_class"] == "LTCG"  # 2023-01-10 -> 2024-02-01 (>12m)
+    assert d_orig["cost_basis_unit"] == pytest.approx(500.0)
+    assert d_orig["realized_pnl_net"] == pytest.approx(-4100.0)
+    assert d_bonus["term_class"] == "STCG"  # 2023-09-01 -> 2024-02-01 (<=12m)
+    assert d_bonus["cost_basis_unit"] == pytest.approx(0.0)
+    assert d_bonus["realized_pnl_net"] == pytest.approx(3000.0)
+    assert gains["summary"]["total_realized_pnl_gross"] == pytest.approx(-1000.0)
+    assert gains["summary"]["total_realized_pnl_net"] == pytest.approx(-1100.0)
+    assert gains["summary"]["ltcg_net"] == pytest.approx(-4100.0)
+    assert gains["summary"]["stcg_net"] == pytest.approx(3000.0)
 
 
 # ---------------------------------------------------------------------------

@@ -83,10 +83,12 @@ def _ensure_date_column(data: pd.DataFrame) -> pd.DataFrame:
 
 
 def _clean_dataframe(data: pd.DataFrame) -> pd.DataFrame:
-    """Parse dates and coerce numerics while preserving the price time axis."""
+    """Parse dates, sort chronologically, and coerce numerics while preserving the price time axis."""
     data = _ensure_date_column(data)
     data["Date"] = pd.to_datetime(data["Date"], errors="coerce")
     data = data.dropna(subset=["Date"])
+    if "Date" in data.columns and not data["Date"].is_monotonic_increasing:
+        data = data.sort_values("Date", kind="mergesort").reset_index(drop=True)
 
     price_cols = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in data.columns]
     data[price_cols] = data[price_cols].apply(pd.to_numeric, errors="coerce")
@@ -114,6 +116,38 @@ def assert_not_stale(data: pd.DataFrame, end_date: str) -> None:
             f"Latest row is {latest.date()}, {stale_days} days before requested "
             f"{requested.date()} - refusing to compute indicators on stale data"
         )
+
+
+def _wilder_smooth(series: pd.Series, period: int = 14) -> np.ndarray:
+    """Wilder's recursive smoothing with an explicit N-bar SMA seed and min_periods=N.
+
+    Bars before the N-th finite observation remain NaN. The N-th finite
+    observation is seeded with the arithmetic mean of the first N finite
+    values, and subsequent finite observations follow:
+        S_t = (S_{t-1} * (period - 1) + x_t) / period
+    NaN inputs emit NaN without poisoning the running state.
+    """
+    arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+    n = len(arr)
+    out = np.full(n, np.nan, dtype=float)
+    if n < period or period < 1:
+        return out
+
+    seed_buf: list[float] = []
+    running: Optional[float] = None
+    for i in range(n):
+        val = arr[i]
+        if not np.isfinite(val):
+            continue
+        if running is None:
+            seed_buf.append(float(val))
+            if len(seed_buf) == period:
+                running = float(sum(seed_buf) / period)
+                out[i] = running
+        else:
+            running = (running * (period - 1) + float(val)) / period
+            out[i] = running
+    return out
 
 
 def _compute_sync(df: pd.DataFrame, indicators: List[str]) -> pd.DataFrame:
@@ -159,7 +193,7 @@ def _compute_sync(df: pd.DataFrame, indicators: List[str]) -> pd.DataFrame:
             vwma_vals = np.where(den > 0.0, num / den, np.nan)
             computed[ind] = np.asarray(vwma_vals, dtype=float)
         elif ind == "atr":
-            # NaN-safe 14-period Wilder ATR without nan_to_num(tr) zero-injection
+            # NaN-safe 14-period Wilder ATR with explicit 14-bar SMA seed and min_periods=14
             high = pd.to_numeric(df["High"], errors="coerce")
             low = pd.to_numeric(df["Low"], errors="coerce")
             close = pd.to_numeric(df["Close"], errors="coerce")
@@ -171,8 +205,25 @@ def _compute_sync(df: pd.DataFrame, indicators: List[str]) -> pd.DataFrame:
             # First bar has no prev_close: use high - low if finite
             if len(tr) > 0 and pd.isna(tr.iloc[0]) and pd.notna(hl.iloc[0]):
                 tr.iloc[0] = hl.iloc[0]
-            atr_series = tr.ewm(alpha=1.0 / 14.0, adjust=False, ignore_na=True, min_periods=1).mean()
-            computed[ind] = atr_series.to_numpy(dtype=float)
+            computed[ind] = _wilder_smooth(tr, period=14)
+        elif ind == "rsi":
+            # NaN-safe 14-period Wilder RSI with explicit 14-bar SMA seed and min_periods=14
+            close = pd.to_numeric(df["Close"], errors="coerce")
+            delta = close.diff()
+            gain = delta.clip(lower=0.0)
+            loss = (-delta).clip(lower=0.0)
+            avg_gain = _wilder_smooth(gain, period=14)
+            avg_loss = _wilder_smooth(loss, period=14)
+            rsi_vals = np.full(len(df), np.nan, dtype=float)
+            valid = np.isfinite(avg_gain) & np.isfinite(avg_loss)
+            both_zero = valid & (avg_gain == 0.0) & (avg_loss == 0.0)
+            loss_zero = valid & (avg_loss == 0.0) & (avg_gain > 0.0)
+            normal = valid & (avg_loss > 0.0)
+            rsi_vals[both_zero] = 50.0
+            rsi_vals[loss_zero] = 100.0
+            rs = np.divide(avg_gain[normal], avg_loss[normal])
+            rsi_vals[normal] = 100.0 - (100.0 / (1.0 + rs))
+            computed[ind] = rsi_vals
         else:
             _ = stock_df[ind]  # attribute access triggers lazy calculation
             computed[ind] = pd.to_numeric(stock_df[ind], errors="coerce").to_numpy()
@@ -233,7 +284,7 @@ class IndicatorsService:
         # after NSE holidays) so long-window indicators like close_200_sma
         # have enough history even when lookback_days itself is short.
         end = datetime.strptime(end_date, "%Y-%m-%d") if end_date else datetime.now()
-        start = end - timedelta(days=int(lookback_days) + 330)
+        start = end - timedelta(days=int(lookback_days) + 380)
         return start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
 
     async def compute_window(

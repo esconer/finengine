@@ -128,6 +128,8 @@ _MODE_EMPTY = "empty_target"
 # rounding
 # ---------------------------------------------------------------------------
 def _decimal(value: Any) -> Optional[Decimal]:
+    if isinstance(value, Decimal):
+        return value if value.is_finite() else None
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -135,7 +137,7 @@ def _decimal(value: Any) -> Optional[Decimal]:
     if not math.isfinite(number):
         return None
     try:
-        return Decimal(number)
+        return Decimal(str(number))
     except (InvalidOperation, ValueError):  # pragma: no cover - defensive
         return None
 
@@ -200,7 +202,7 @@ def _clean_weights(weights: Optional[Mapping[str, Any]]) -> Dict[str, float]:
 
 def gross_exposure(weights: Optional[Mapping[str, Any]]) -> float:
     """Gross exposure of a long-only target: sum of absolute leg sizes."""
-    return float(sum(abs(value) for value in _clean_weights(weights).values()))
+    return float(math.fsum(abs(value) for value in _clean_weights(weights).values()))
 
 
 def normalization_block(

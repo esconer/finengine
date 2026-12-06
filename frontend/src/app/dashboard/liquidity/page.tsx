@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
 import { DataTable, type DataTableColumn } from '@/components/ui/DataTable';
 import { MetricCard } from '@/components/ui/MetricCard';
 import { MetricCardLoading, DataTableLoading } from '@/components/ui/LoadingState';
@@ -14,7 +15,8 @@ import {
 } from '@/components/provenance/SectionProvenance';
 import { analyticsApi } from '@/lib/api';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { usePortfolioStore } from '@/lib/store';
+import * as appStore from '@/lib/store';
+const { usePortfolioStore } = appStore;
 import { escapeCsvCell } from '@/lib/utils';
 import {
   Droplets,
@@ -171,11 +173,11 @@ function HelpExplainerModal({
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent
         overlayClassName="bg-black/60 backdrop-blur-sm"
-        className="max-w-xl gap-0 sm:rounded-xl bg-slate-900 dark:bg-slate-900 border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-100 max-h-[90vh] overflow-y-auto"
+        className="max-w-xl gap-0 sm:rounded-xl bg-white dark:bg-slate-900 dark:bg-slate-900 border-slate-300 dark:border-slate-700 dark:border-slate-700 shadow-2xl relative text-slate-900 dark:text-slate-100 max-h-[90vh] overflow-y-auto"
       >
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+          className="absolute top-4 right-4 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           aria-label="Close explainer"
         >
           <X className="w-5 h-5" />
@@ -185,28 +187,28 @@ function HelpExplainerModal({
           <div className="p-2 bg-cyan-500/20 text-cyan-400 rounded-lg">
             <Info className="w-6 h-6" />
           </div>
-          <DialogTitle className="text-xl font-bold leading-normal text-white">{info.title}</DialogTitle>
+          <DialogTitle className="text-xl font-bold leading-normal text-slate-900 dark:text-white">{info.title}</DialogTitle>
         </div>
 
         <div className="space-y-4 text-sm leading-relaxed">
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-cyan-400 uppercase tracking-wider mb-1">What This Number Means</h4>
-            <p className="text-slate-200">{info.what}</p>
+            <p className="text-slate-800 dark:text-slate-200">{info.what}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-cyan-400 uppercase tracking-wider mb-1">How It Is Inferred</h4>
-            <p className="text-slate-300">{info.howInferred}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howInferred}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-cyan-400 uppercase tracking-wider mb-1">Why It Is Important</h4>
-            <p className="text-slate-300">{info.whyImportant}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.whyImportant}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-cyan-400 uppercase tracking-wider mb-1">How To Interpret This Value</h4>
-            <p className="text-slate-300">{info.howToInfer}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howToInfer}</p>
           </div>
 
           {/* The measured box. It used to be a static string under a "Target Benchmark"
@@ -215,9 +217,9 @@ function HelpExplainerModal({
             not-measured state instead of a plausible figure. */}
           <div
             data-testid="explainer-measured"
-            className="bg-emerald-950/40 p-3 rounded-lg border border-emerald-800/50 text-emerald-200 text-xs font-medium"
+            className="bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50 text-emerald-900 dark:text-emerald-200 text-xs font-medium"
           >
-            📊 <span className="font-semibold text-emerald-300">Measured On This Book:</span>
+            📊 <span className="font-semibold text-emerald-700 dark:text-emerald-300">Measured On This Book:</span>
             {measured && measured.lines.length > 0 ? (
               <ul className="mt-1 space-y-0.5 list-disc list-inside font-mono">
                 {measured.lines.map((line) => (
@@ -252,7 +254,7 @@ function HelpBtn({ onClick, label }: { onClick: () => void; label?: string }) {
         e.stopPropagation();
         onClick();
       }}
-      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-cyan-400 rounded-full hover:bg-slate-800/60 transition-colors"
+      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-cyan-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors"
       title={label || 'Click to understand this metric'}
       aria-label={label || 'Explainer info'}
     >
@@ -304,6 +306,8 @@ type PositionLiquidity = {
 }
 
 export default function LiquidityPage() {
+  const uiStoreHook = Object.prototype.hasOwnProperty.call(appStore, 'useUIStore') ? appStore.useUIStore : null;
+  const isProMode = typeof uiStoreHook === 'function' ? uiStoreHook((st) => st?.experienceMode) === 'pro' : false;
   const [liquidityData, setLiquidityData] = useState<LiquidityData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -678,10 +682,10 @@ export default function LiquidityPage() {
       accessorKey: 'category',
       cell: ({ row }) => {
         const data = row.original;
-        const colorClass = data.category === 'High' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' :
-          data.category === 'Medium' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' :
-            data.category === 'Low' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' :
-              'bg-slate-500/20 text-slate-300 border border-slate-500/40';
+        const colorClass = data.category === 'High' ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/40' :
+          data.category === 'Medium' ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/40' :
+            data.category === 'Low' ? 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/40' :
+              'bg-slate-500/20 text-slate-700 dark:text-slate-300 border border-slate-500/40';
         return (
           <span className={`px-2.5 py-0.5 text-xs rounded-full font-semibold ${colorClass}`}>
             {data.category ?? 'N/A'}
@@ -751,7 +755,7 @@ export default function LiquidityPage() {
       cell: ({ row }) => {
         const data = row.original;
         return (
-          <div className="text-slate-300 font-medium">
+          <div className="text-slate-700 dark:text-slate-300 font-medium">
             {data.liquidation_days ? `${data.liquidation_days} days` : 'N/A'}
           </div>
         );
@@ -790,14 +794,14 @@ export default function LiquidityPage() {
                 {loading && liquidityData === null ? (
                   <span className="inline-block w-12 h-4 ml-1 align-middle bg-white/20 rounded animate-pulse" aria-label="Loading overall score" />
                 ) : (
-                  <span className="font-bold text-white ml-1">{formatScore(overallScore)}</span>
+                  <span className="font-bold text-slate-900 dark:text-white ml-1">{formatScore(overallScore)}</span>
                 )}
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-cyan-100 text-xs font-medium border border-white/10">
-                Risk Level: <span className="font-bold text-white ml-1">{liquidityData?.risk_level || 'N/A'}</span>
+                Risk Level: <span className="font-bold text-slate-900 dark:text-white ml-1">{liquidityData?.risk_level || 'N/A'}</span>
               </div>
               <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-cyan-100 text-xs font-medium border border-white/10">
-                Est. Liquidation: <span className="font-bold text-white ml-1">{liquidityData?.liquidation_time_days ? `${liquidityData.liquidation_time_days} days` : 'N/A'}</span>
+                Est. Liquidation: <span className="font-bold text-slate-900 dark:text-white ml-1">{liquidityData?.liquidation_time_days ? `${liquidityData.liquidation_time_days} days` : 'N/A'}</span>
               </div>
             </div>
           </div>
@@ -860,6 +864,7 @@ export default function LiquidityPage() {
               value={formatScore(overallScore)}
               icon={Droplets}
               loading={loading}
+              helpKey="adv_liquidity"
             />
             <div className="absolute top-4 right-4 z-10">
               <HelpBtn onClick={() => setActiveExplainer('overall_score')} />
@@ -911,10 +916,10 @@ export default function LiquidityPage() {
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Position Liquidity Levels */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center space-x-2">
-                  <h3 className="text-lg font-semibold text-white">
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
                     Position Liquidity Levels
                   </h3>
                   <HelpBtn onClick={() => setActiveExplainer('position_levels')} />
@@ -925,20 +930,20 @@ export default function LiquidityPage() {
                 {positionData.slice(0, 8).map((position) => (
                   <div key={position.ticker} className="flex items-center justify-between">
                     <div className="flex items-center space-x-2.5">
-                      <span className="text-sm font-medium text-slate-200 w-28 truncate">
+                      <span className="text-sm font-medium text-slate-800 dark:text-slate-200 w-28 truncate">
                         {position.ticker}
                       </span>
                       <span className={`px-2 py-0.5 text-xs rounded-full font-semibold ${
-                        position.category === 'High' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' :
-                        position.category === 'Medium' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' :
-                        position.category === 'Low' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' :
-                        'bg-slate-500/20 text-slate-300 border border-slate-500/30'
+                        position.category === 'High' ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30' :
+                        position.category === 'Medium' ? 'bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30' :
+                        position.category === 'Low' ? 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30' :
+                        'bg-slate-500/20 text-slate-700 dark:text-slate-300 border border-slate-500/30'
                       }`}>
                         {position.category ?? 'N/A'}
                       </span>
                     </div>
                     <div className="flex items-center space-x-3">
-                      <div className="w-28 bg-slate-800 rounded-full h-2.5 overflow-hidden">
+                      <div className="w-28 bg-slate-800 not-dark:bg-slate-200 dark:bg-slate-800 rounded-full h-2.5 overflow-hidden">
                         {/* An unscored holding draws NO fill. `?? 0` produced a
                             0%-wide bar that is visually identical to a holding
                             the engine genuinely scored zero — the score label
@@ -970,10 +975,10 @@ export default function LiquidityPage() {
             </div>
 
             {/* Liquidity Distribution */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center space-x-2">
-                  <h3 className="text-lg font-semibold text-white">
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white">
                     Liquidity Distribution
                   </h3>
                   <HelpBtn onClick={() => setActiveExplainer('distribution')} />
@@ -984,7 +989,7 @@ export default function LiquidityPage() {
               <div className="space-y-5 pt-2">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium text-slate-300 flex items-center">
+                    <span className="font-medium text-slate-700 dark:text-slate-300 flex items-center">
                       <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 mr-2" />
                       High Liquidity (8.0 - 10.0)
                     </span>
@@ -992,7 +997,7 @@ export default function LiquidityPage() {
                       {highVolumeCount} positions ({shareLabel(highVolumeCount)}{unscoredDisclosure})
                     </span>
                   </div>
-                  <div className="w-full bg-slate-800 rounded-full h-3 overflow-hidden">
+                  <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-3 overflow-hidden">
                     {shareOfScored(highVolumeCount) !== null && (
                       <div
                         className="h-full bg-emerald-500 rounded-full transition-all duration-500"
@@ -1004,7 +1009,7 @@ export default function LiquidityPage() {
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium text-slate-300 flex items-center">
+                    <span className="font-medium text-slate-700 dark:text-slate-300 flex items-center">
                       <span className="w-2.5 h-2.5 rounded-full bg-amber-500 mr-2" />
                       Medium Liquidity (6.0 - 7.9)
                     </span>
@@ -1012,7 +1017,7 @@ export default function LiquidityPage() {
                       {mediumVolumeCount} positions ({shareLabel(mediumVolumeCount)})
                     </span>
                   </div>
-                  <div className="w-full bg-slate-800 rounded-full h-3 overflow-hidden">
+                  <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-3 overflow-hidden">
                     {shareOfScored(mediumVolumeCount) !== null && (
                       <div
                         className="h-full bg-amber-500 rounded-full transition-all duration-500"
@@ -1024,7 +1029,7 @@ export default function LiquidityPage() {
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-sm">
-                    <span className="font-medium text-slate-300 flex items-center">
+                    <span className="font-medium text-slate-700 dark:text-slate-300 flex items-center">
                       <span className="w-2.5 h-2.5 rounded-full bg-rose-500 mr-2" />
                       Low Liquidity (0.0 - 5.9)
                     </span>
@@ -1032,7 +1037,7 @@ export default function LiquidityPage() {
                       {lowVolumeCount} positions ({shareLabel(lowVolumeCount)})
                     </span>
                   </div>
-                  <div className="w-full bg-slate-800 rounded-full h-3 overflow-hidden">
+                  <div className="w-full bg-slate-100 dark:bg-slate-800 rounded-full h-3 overflow-hidden">
                     {shareOfScored(lowVolumeCount) !== null && (
                       <div
                         className="h-full bg-rose-500 rounded-full transition-all duration-500"
@@ -1047,10 +1052,10 @@ export default function LiquidityPage() {
 
           {/* Position-Level Liquidity Analysis Table */}
           {positionData.length > 0 && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl shadow-sm overflow-hidden">
-              <div className="p-5 border-b border-slate-800 flex items-center justify-between">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm overflow-hidden">
+              <div className="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <div>
-                  <h3 className="text-lg font-bold text-white">
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                     Position-Level Liquidity Analysis ({positionData.length})
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
@@ -1059,7 +1064,7 @@ export default function LiquidityPage() {
                 </div>
                 <button
                   onClick={handleExportCSV}
-                  className="flex items-center px-3.5 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors shadow-sm"
+                  className="flex items-center px-3.5 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-lg border border-slate-300 dark:border-slate-700 transition-colors shadow-sm"
                 >
                   <Download className="w-3.5 h-3.5 mr-1.5 text-cyan-400" />
                   Export CSV
@@ -1076,46 +1081,81 @@ export default function LiquidityPage() {
             </div>
           )}
 
-          {/* Liquidity Risk Assessment & Insights */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
-            <h3 className="text-lg font-bold text-white mb-4">
+          {/* Decision Clarity: Execution Plan Callout */}
+      {positionData.length > 0 && (
+        <div className="bg-cyan-50 dark:bg-cyan-950/30 border border-cyan-200 dark:border-cyan-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+          <div className="text-cyan-950 dark:text-cyan-100 space-y-0.5 tabular-nums">
+            <div className="font-bold text-cyan-800 dark:text-cyan-300">Execution &amp; Exit Plan Summary</div>
+            <p>
+              {positionData.filter((p) => p.category === 'Low').length > 0
+                ? `${positionData.filter((p) => p.category === 'Low').length} holding${positionData.filter((p) => p.category === 'Low').length === 1 ? '' : 's'} flagged Low Liquidity — stage exits at ≤10% of 30D ADV per session to limit market impact.`
+                : `All ${positionData.length} measured holdings sit in High/Medium liquidity tiers for orderly execution.`}
+              {!isProMode && ' Switch to Pro Mode for detailed market-impact participation metrics.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href="/dashboard/india-flows"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-semibold transition-colors"
+            >
+              <span>Check NSE ADV &amp; Delivery Flows</span>
+            </Link>
+            <Link
+              href="/dashboard/action-center"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Open Action Center</span>
+            </Link>
+            <Link
+              href="/portfolio/manage"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+            >
+              <span>Review Positions</span>
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {/* Liquidity Risk Assessment & Insights */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-4">
               Liquidity Risk Assessment
             </h3>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="p-4 rounded-xl bg-emerald-950/20 border border-emerald-800/40">
+              <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40">
                 <div className="flex items-center justify-between mb-1.5">
-                  <h4 className="font-semibold text-emerald-300 text-sm">
+                  <h4 className="font-semibold text-emerald-800 dark:text-emerald-300 text-sm">
                     {overallScore == null ? 'Liquidity Data Unavailable' : overallScore >= 8 ? 'Robust Market Depth' : overallScore >= 6 ? 'Adequate Liquidity Buffer' : 'Limited Liquidity'}
                   </h4>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300">
+                  <span className="px-2 py-0.5 rounded-full text-xs font-bold tabular-nums bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300">
                     {overallScore == null ? 'N/A' : overallScore >= 8 ? 'LOW RISK' : overallScore >= 6 ? 'MEDIUM RISK' : 'HIGH RISK'}
                   </span>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                   {highVolumeCount} of {scoredCount} scored holdings{unscoredDisclosure} are high-liquidity large-caps/ETFs capable of rapid cash conversion with minimal price impact.
                 </p>
               </div>
 
-              <div className="p-4 rounded-xl bg-amber-950/20 border border-amber-800/40">
+              <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40">
                 <div className="flex items-center justify-between mb-1.5">
-                  <h4 className="font-semibold text-amber-300 text-sm">Monitor Mid-Cap Volatility</h4>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300">
+                  <h4 className="font-semibold text-amber-800 dark:text-amber-300 text-sm">Monitor Mid-Cap Volatility</h4>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-bold tabular-nums bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300">
                     MEDIUM RISK
                   </span>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                   {mediumVolumeCount} position{mediumVolumeCount !== 1 ? 's' : ''} require standard limit orders or multi-session execution during turbulent volatility regimes.
                 </p>
               </div>
 
-              <div className="p-4 rounded-xl bg-rose-950/20 border border-rose-800/40">
+              <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-800/40">
                 <div className="flex items-center justify-between mb-1.5">
-                  <h4 className="font-semibold text-rose-300 text-sm">Execution Discipline</h4>
-                  <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-rose-500/20 text-rose-300">
+                  <h4 className="font-semibold text-rose-800 dark:text-rose-300 text-sm">Execution Discipline</h4>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-bold tabular-nums bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300">
                     ACTION ADVISORY
                   </span>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed">
+                <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
                   {lowVolumeCount > 0
                     ? `${lowVolumeCount} small-cap position(s) should be liquidated using participation limits (≤ 10% daily volume) to prevent severe slippage.`
                     : 'All active holdings maintain healthy trading depth; zero severe liquidity traps detected.'}
@@ -1127,4 +1167,4 @@ export default function LiquidityPage() {
       )}
     </div>
   );
-}
+}

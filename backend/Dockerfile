@@ -12,7 +12,7 @@ RUN apt-get update \
     && curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
     && rm -rf /var/lib/apt/lists/*
 ENV PATH="/root/.cargo/bin:${PATH}"
-RUN pip install uv==0.12.17
+RUN pip install uv==0.13.13
 
 # Only dependency metadata enters the dependency layer. No .env, database,
 # logs, tests, coverage output, or generated caches are in this allowlist.
@@ -24,7 +24,7 @@ RUN pip install uv==0.12.17
 # a stale lock into a failed deploy is a worse outcome than installing it. Drift
 # is caught upstream in CI, once, not again on every image build.
 COPY pyproject.toml uv.lock README.md ./
-COPY crates/finengine-core/pyproject.toml crates/finengine-core/Cargo.toml ./crates/finengine-core/
+COPY crates/finengine-core/pyproject.toml crates/finengine-core/Cargo.toml crates/finengine-core/Cargo.lock ./crates/finengine-core/
 COPY crates/finengine-core/src/*.rs ./crates/finengine-core/src/
 RUN uv sync --frozen --no-dev --no-install-project
 

@@ -6,7 +6,9 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { MetricCard } from '@/components/ui/MetricCard';
+import { MetricHelp } from '@/components/ui/MetricHelp';
 import {
   Dialog,
   DialogContent,
@@ -228,11 +230,11 @@ function HelpExplainerModal({
         // The wrapper defaults to `bg-white dark:bg-gray-800`; this panel has
         // always been slate, and `twMerge` does not resolve `dark:` variants,
         // so both have to be named explicitly.
-        className="max-w-xl max-h-[90vh] w-full overflow-y-auto gap-0 relative rounded-xl shadow-2xl bg-slate-900 dark:bg-slate-900 text-slate-100"
+        className="max-w-xl max-h-[90vh] w-full overflow-y-auto gap-0 relative rounded-xl shadow-2xl bg-white dark:bg-slate-900 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
       >
         <DialogClose asChild>
           <button
-            className="absolute top-4 right-4 text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition-colors"
+            className="absolute top-4 right-4 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             aria-label="Close explainer"
           >
             <X className="w-5 h-5" />
@@ -243,28 +245,28 @@ function HelpExplainerModal({
           <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-lg">
             <Info className="w-6 h-6" />
           </div>
-          <DialogTitle className="text-xl font-bold text-white">{info.title}</DialogTitle>
+          <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white">{info.title}</DialogTitle>
         </div>
 
         <div className="space-y-4 text-sm leading-relaxed">
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-1">What This Means</h4>
-            <p className="text-slate-200">{info.what}</p>
+            <p className="text-slate-800 dark:text-slate-200">{info.what}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-1">How It Is Inferred</h4>
-            <p className="text-slate-300">{info.howInferred}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howInferred}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-1">Why It Is Important</h4>
-            <p className="text-slate-300">{info.whyImportant}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.whyImportant}</p>
           </div>
 
-          <div className="bg-slate-800/80 p-3.5 rounded-lg border border-slate-700/60">
+          <div className="bg-slate-100 dark:bg-slate-800/80 p-3.5 rounded-lg border border-slate-200 dark:border-slate-700/60">
             <h4 className="text-xs font-semibold text-emerald-400 uppercase tracking-wider mb-1">How To Interpret</h4>
-            <p className="text-slate-300">{info.howToInfer}</p>
+            <p className="text-slate-700 dark:text-slate-300">{info.howToInfer}</p>
           </div>
 
           {/*
@@ -274,9 +276,9 @@ function HelpExplainerModal({
           */}
           <div
             data-testid="explainer-measured"
-            className="bg-emerald-950/40 p-3 rounded-lg border border-emerald-800/50 text-emerald-200 text-xs font-medium"
+            className="bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50 text-emerald-900 dark:text-emerald-200 text-xs font-medium"
           >
-            📊 <span className="font-semibold text-emerald-300">Measured On This Book:</span>
+            📊 <span className="font-semibold text-emerald-700 dark:text-emerald-300">Measured On This Book:</span>
             {measured && measured.lines.length > 0 ? (
               <ul className="mt-1 space-y-0.5 list-disc list-inside font-mono">
                 {measured.lines.map((line) => (
@@ -318,7 +320,7 @@ function HelpBtn({
         e.stopPropagation();
         onClick(e);
       }}
-      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-emerald-400 rounded-full hover:bg-slate-800/60 transition-colors"
+      className="inline-flex items-center justify-center w-4 h-4 ml-1.5 text-slate-400 hover:text-emerald-400 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800/60 transition-colors"
       title={label || 'Click to understand this metric'}
       aria-label={label || 'Explainer info'}
     >
@@ -357,6 +359,7 @@ interface TearSheetData {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export default function TearSheetPage() {
+  const isProMode = typeof useUIStore === 'function' ? useUIStore((s) => s?.experienceMode) === 'pro' : (useUIStore as { getState?: () => { experienceMode?: string } })?.getState?.()?.experienceMode === 'pro';
   const [data, setData] = useState<TearSheetData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -646,13 +649,13 @@ export default function TearSheetPage() {
             {data && (
               <div className="flex flex-wrap items-center mt-4 gap-3">
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-emerald-100 text-xs font-medium border border-white/10">
-                  Window: <span className="font-bold text-white ml-1">{data.window.start} → {data.window.end}</span>
+                  Window: <span className="font-bold text-slate-900 dark:text-white ml-1">{data.window.start} → {data.window.end}</span>
                 </div>
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-emerald-100 text-xs font-medium border border-white/10">
-                  Holdings: <span className="font-bold text-white ml-1">{Object.keys(data.holdings).length} active</span>
+                  Holdings: <span className="font-bold text-slate-900 dark:text-white ml-1">{Object.keys(data.holdings).length} active</span>
                 </div>
                 <div className="bg-black/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-emerald-100 text-xs font-medium border border-white/10">
-                  Benchmark: <span className="font-bold text-white ml-1">NIFTY 50 (^NSEI)</span>
+                  Benchmark: <span className="font-bold text-slate-900 dark:text-white ml-1">NIFTY 50 (^NSEI)</span>
                 </div>
                 {data.history_coverage?.truncated && (
                   <div
@@ -660,7 +663,7 @@ export default function TearSheetPage() {
                     className="bg-amber-500/20 backdrop-blur-md px-3 py-1.5 rounded-lg text-amber-100 text-xs font-medium border border-amber-300/20"
                     title={bookStartClaim}
                   >
-                    Holding history: <span className="font-bold text-white ml-1">{data.history_coverage.covered_days}d {bookStartLabel ?? `since ${data.history_coverage.effective_start}`}</span>
+                    Holding history: <span className="font-bold text-slate-900 dark:text-white ml-1">{data.history_coverage.covered_days}d {bookStartLabel ?? `since ${data.history_coverage.effective_start}`}</span>
                   </div>
                 )}
               </div>
@@ -702,17 +705,17 @@ export default function TearSheetPage() {
 
       {/* Error State */}
       {error && (
-        <div className="bg-rose-950/30 border border-rose-800/50 rounded-xl p-4 text-rose-200 text-sm flex items-center justify-between">
+        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 rounded-xl p-4 text-rose-800 dark:text-rose-200 text-sm flex items-center justify-between">
           <div className="flex items-center space-x-3">
             <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
             <div>
-              <h4 className="font-semibold text-rose-300">Could not build performance tear-sheet</h4>
+              <h4 className="font-semibold text-rose-800 dark:text-rose-300">Could not build performance tear-sheet</h4>
               <p className="text-xs text-rose-400 mt-0.5">{error}</p>
             </div>
           </div>
           <button
             onClick={fetchTearSheet}
-            className="px-3 py-1.5 bg-rose-900/60 hover:bg-rose-800 rounded-lg text-xs font-semibold text-rose-100 transition-colors"
+            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 dark:bg-rose-900/60 dark:hover:bg-rose-800 rounded-lg text-xs font-semibold text-white dark:text-rose-100 transition-colors"
           >
             Try Again
           </button>
@@ -721,9 +724,9 @@ export default function TearSheetPage() {
 
       {/* Loading State */}
       {loading && !data && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center space-y-3">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3">
           <RefreshCw className="w-8 h-8 text-emerald-400 animate-spin mx-auto" />
-          <h3 className="text-base font-semibold text-white">Computing QuantStats Performance Suite...</h3>
+          <h3 className="text-base font-semibold text-slate-900 dark:text-white">Computing QuantStats Performance Suite...</h3>
           <p className="text-xs text-slate-400">
             Evaluating historical returns, benchmark covariance, and underwater drawdown series.
           </p>
@@ -735,12 +738,12 @@ export default function TearSheetPage() {
         <>
           {/* Headline metrics: full-history asset characteristics */}
           {data.full_history?.metrics && hlDays !== null && (
-            <p data-testid="headline-caption" className="text-xs text-emerald-300/80 font-mono -mt-2">
+            <p data-testid="headline-caption" className="text-xs text-emerald-700 dark:text-emerald-300/80 font-mono -mt-2">
               Full-history · {hlDays} trading days
             </p>
           )}
           {!data.full_history?.metrics && hlDays !== null && (
-            <p data-testid="headline-caption" className="text-xs text-amber-300/80 font-mono -mt-2">
+            <p data-testid="headline-caption" className="text-xs text-amber-700 dark:text-amber-300/80 font-mono -mt-2">
               Holding window · {hlDays} trading days
             </p>
           )}
@@ -775,6 +778,7 @@ export default function TearSheetPage() {
                 value={fmtRatio(hl.sharpe)}
                 icon={Scale}
                 loading={loading}
+                helpKey="sharpe_ratio"
               />
               <div className="absolute top-4 right-4 z-10">
                 <HelpBtn onClick={openExplainer('sharpe_ratio')} />
@@ -787,6 +791,7 @@ export default function TearSheetPage() {
                 value={fmt(hl.max_drawdown, 2, '%')}
                 icon={AlertTriangle}
                 loading={loading}
+                helpKey="max_drawdown"
               />
               <div className="absolute top-4 right-4 z-10">
                 <HelpBtn onClick={openExplainer('max_drawdown')} />
@@ -796,30 +801,30 @@ export default function TearSheetPage() {
 
           {/* Current book: holding-truthed realized P&L since the intersection */}
           {bookStart && (
-            <div data-testid="holding-section" className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div data-testid="holding-section" className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-bold text-white">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                   Current book since {bookStart}{startQualifier(bookWindow.source)}
                 </h3>
-                <span className="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-mono">
+                <span className="text-xs px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 font-mono">
                   BOOK-TRUE
                 </span>
               </div>
               {bookProvenanceNote && (
-                <p data-testid="holding-provenance" className="text-xs text-amber-200/80 font-mono -mt-2 mb-3">
+                <p data-testid="holding-provenance" className="text-xs text-amber-700 dark:text-amber-200/80 font-mono -mt-2 mb-3">
                   {bookProvenanceNote}
                 </p>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+                <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                   <span className="text-xs font-semibold text-slate-400">Holding Total Return</span>
-                  <p className="text-lg font-bold font-mono text-white">
+                  <p className="text-lg font-bold font-mono text-slate-900 dark:text-white">
                     {fmt(data.metrics.total_return, 2, '%')}
                   </p>
                 </div>
-                <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+                <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                   <span className="text-xs font-semibold text-slate-400">Holding Max Drawdown</span>
-                  <p className="text-lg font-bold font-mono text-white">
+                  <p className="text-lg font-bold font-mono text-slate-900 dark:text-white">
                     {fmt(data.metrics.max_drawdown, 2, '%')}
                   </p>
                 </div>
@@ -831,17 +836,17 @@ export default function TearSheetPage() {
               over full exchange history. Holding-window metrics above stay
               holding-truthed and gate to N/A on young books. */}
           {data.full_history?.metrics && (
-            <div className="bg-emerald-950/20 border border-emerald-800/40 rounded-xl p-6 shadow-sm">
+            <div className="bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-bold text-white">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                   Instrument Risk — Full Exchange History
                   {typeof data.full_history.metrics.days === 'number' && (
-                    <span className="ml-2 text-xs font-medium text-emerald-300/80">
+                    <span className="ml-2 text-xs font-medium text-emerald-700 dark:text-emerald-300/80">
                       ({data.full_history.metrics.days} trading days)
                     </span>
                   )}
                 </h3>
-                <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">
+                <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-500/30 font-mono">
                   ASSET CHARACTERISTICS
                 </span>
               </div>
@@ -856,9 +861,9 @@ export default function TearSheetPage() {
                 ].map(({ label, key, pct }) => {
                   const v = data.full_history!.metrics[key];
                   return (
-                    <div key={key} className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+                    <div key={key} className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                       <span className="text-xs font-semibold text-slate-400">{label}</span>
-                      <p className="text-lg font-bold font-mono text-emerald-300">
+                      <p className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
                         {v == null || Number.isNaN(v) ? 'N/A' : pct ? `${(v * 100).toFixed(2)}%` : v.toFixed(2)}
                       </p>
                     </div>
@@ -867,7 +872,7 @@ export default function TearSheetPage() {
               </div>
               {(data.full_history.relative_vs_nifty?.beta_vs_nifty != null ||
                 data.full_history.relative_vs_nifty?.alpha_annualized != null) && (
-                <div className="mt-3 text-xs text-emerald-200/80 font-mono">
+                <div className="mt-3 text-xs text-emerald-800 dark:text-emerald-200/80 font-mono tabular-nums">
                   β vs NIFTY {fmtRatio(data.full_history.relative_vs_nifty.beta_vs_nifty)}
                   {'  ·  '}α (ann.) {fmt(data.full_history.relative_vs_nifty.alpha_annualized, 2, '%')}
                   {typeof data.full_history.relative_vs_nifty.overlap_days === 'number' &&
@@ -878,13 +883,13 @@ export default function TearSheetPage() {
           )}
 
           {/* Relative vs NIFTY 50 */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center space-x-2">
-                <h3 className="text-lg font-bold text-white">Against NIFTY 50 Benchmark</h3>
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">Against NIFTY 50 Benchmark</h3>
                 <HelpBtn onClick={openExplainer('alpha_annualized')} />
               </div>
-              <span className="text-xs px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-mono">
+              <span className="text-xs px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 font-mono">
                 Benchmark: ^NSEI
               </span>
             </div>
@@ -893,23 +898,23 @@ export default function TearSheetPage() {
               <p className="text-sm text-slate-400">Benchmark history unavailable for this window.</p>
             ) : (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 pt-1">
-                <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50 relative group">
+                <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 relative group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Beta</span>
                     <HelpBtn onClick={openExplainer('beta_vs_nifty')} />
                   </div>
-                  <p className="text-xl font-bold font-mono text-white">
+                  <p className="text-xl font-bold font-mono text-slate-900 dark:text-white">
                     {fmtRatio(hlRel.beta_vs_nifty)}
                   </p>
                   <span className="text-[10px] text-slate-400 mt-0.5 block">Market Sensitivity</span>
                 </div>
 
-                <div className="p-3.5 rounded-lg bg-emerald-950/20 border border-emerald-800/40 relative group">
+                <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 relative group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-xs font-semibold text-emerald-400 uppercase tracking-wider">Alpha (Ann.)</span>
                     <HelpBtn onClick={openExplainer('alpha_annualized')} />
                   </div>
-                  <p className="text-xl font-bold font-mono text-emerald-300">
+                  <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
                     {hlRel.alpha_annualized == null
                       ? 'N/A'
                       : `${hlRel.alpha_annualized > 0 ? '+' : ''}${fmt(hlRel.alpha_annualized, 2, '%')}`}
@@ -917,45 +922,45 @@ export default function TearSheetPage() {
                   <span className="text-[10px] text-emerald-400/80 mt-0.5 block">Active Outperformance</span>
                 </div>
 
-                <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50 relative group">
+                <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 relative group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Portfolio Sharpe</span>
                     <HelpBtn onClick={openExplainer('sharpe_ratio')} />
                   </div>
-                  <p className="text-xl font-bold font-mono text-teal-300">
+                  <p className="text-xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300">
                     {fmtRatio(hl.sharpe)}
                   </p>
                   <span className="text-[10px] text-slate-400 mt-0.5 block">Risk Efficiency</span>
                 </div>
 
-                <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50 relative group">
+                <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 relative group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Nifty Sharpe</span>
                     <HelpBtn onClick={openExplainer('sharpe_ratio')} />
                   </div>
-                  <p className="text-xl font-bold font-mono text-slate-300">
+                  <p className="text-xl font-bold font-mono text-slate-700 dark:text-slate-300">
                     {fmtRatio(data.relative_vs_nifty.benchmark_sharpe)}
                   </p>
                   <span className="text-[10px] text-slate-400 mt-0.5 block">Index Risk Efficiency</span>
                 </div>
 
-                <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50 relative group">
+                <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 relative group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Portfolio Vol</span>
                     <HelpBtn onClick={openExplainer('portfolio_volatility')} />
                   </div>
-                  <p className="text-xl font-bold font-mono text-amber-300">
+                  <p className="text-xl font-bold font-mono tabular-nums text-amber-700 dark:text-amber-300">
                     {fmt(hl.volatility, 2, '%')}
                   </p>
                   <span className="text-[10px] text-slate-400 mt-0.5 block">1-Yr Realized Risk</span>
                 </div>
 
-                <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50 relative group">
+                <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 relative group">
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Nifty Vol</span>
                     <HelpBtn onClick={openExplainer('benchmark_volatility')} />
                   </div>
-                  <p className="text-xl font-bold font-mono text-slate-300">
+                  <p className="text-xl font-bold font-mono text-slate-700 dark:text-slate-300">
                     {fmt(data.relative_vs_nifty.benchmark_volatility, 2, '%')}
                   </p>
                   <span className="text-[10px] text-slate-400 mt-0.5 block">Index Realized Risk</span>
@@ -964,12 +969,51 @@ export default function TearSheetPage() {
             )}
           </div>
 
+          {/* Decision Clarity: Performance Verdict Strip */}
+          {data?.metrics && (
+            <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+              <div className="text-emerald-950 dark:text-emerald-100 space-y-0.5 tabular-nums">
+                <div className="font-bold text-emerald-800 dark:text-emerald-300">Performance Verdict &amp; Next Step</div>
+                <p>
+                  {typeof data.metrics.alpha === 'number' && Number.isFinite(data.metrics.alpha)
+                    ? `${data.metrics.alpha >= 0 ? 'Outperformed' : 'Underperformed'} NIFTY 50 by ${data.metrics.alpha >= 0 ? '+' : ''}${(data.metrics.alpha * 100).toFixed(2)}% annualized`
+                    : `Measured CAGR ${typeof data.metrics.cagr === 'number' && Number.isFinite(data.metrics.cagr) ? `${(data.metrics.cagr * 100).toFixed(2)}%` : 'N/A'}`}
+                  {typeof data.metrics.max_drawdown === 'number' && Number.isFinite(data.metrics.max_drawdown)
+                    ? ` · Worst drawdown ${(data.metrics.max_drawdown * 100).toFixed(2)}%`
+                    : ''}
+                  .
+                  {!isProMode && ' Switch to Pro Mode for expanded higher-moment QuantStats ratios.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Link
+                  href="/dashboard/factor-exposure"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition-colors"
+                >
+                  <span>Inspect Alpha Drivers</span>
+                </Link>
+                <Link
+                  href="/dashboard/optimize"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                >
+                  <span>Optimize Risk-Adjusted Return</span>
+                </Link>
+                <Link
+                  href="/dashboard/action-center"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+                >
+                  <span>Open Action Center</span>
+                </Link>
+              </div>
+            </div>
+          )}
+
           {/* Extended QuantStats Advanced Risk-Adjusted Suite */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center space-x-2">
-                <h3 className="text-lg font-bold text-white">Risk-Adjusted Return & Distribution Suite</h3>
-                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                <h3 className="text-lg font-bold text-slate-900 dark:text-white">Risk-Adjusted Return & Distribution Suite</h3>
+                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
                   ADVANCED ANALYTICS
                 </span>
               </div>
@@ -977,57 +1021,57 @@ export default function TearSheetPage() {
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-              <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+              <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-semibold text-slate-400">Sortino Ratio</span>
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">Sortino Ratio<MetricHelp metricKey="sortino_ratio" /></span>
                   <HelpBtn onClick={openExplainer('sortino_ratio')} />
                 </div>
                 <p className="text-lg font-bold font-mono text-emerald-400">{fmtRatio(data.metrics.sortino)}</p>
                 <span className="text-[10px] text-slate-500">Downside Adjusted</span>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+              <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-semibold text-slate-400">Calmar Ratio</span>
                   <HelpBtn onClick={openExplainer('calmar_ratio')} />
                 </div>
-                <p className="text-lg font-bold font-mono text-teal-300">{fmtRatio(data.metrics.calmar)}</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-teal-700 dark:text-teal-300">{fmtRatio(data.metrics.calmar)}</p>
                 <span className="text-[10px] text-slate-500">CAGR / Max DD</span>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+              <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-semibold text-slate-400">Omega Ratio</span>
                   <HelpBtn onClick={openExplainer('omega_ratio')} />
                 </div>
-                <p className="text-lg font-bold font-mono text-cyan-300">{fmtRatio(data.metrics.omega)}</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-cyan-700 dark:text-cyan-300">{fmtRatio(data.metrics.omega)}</p>
                 <span className="text-[10px] text-slate-500">Gain / Loss Mass</span>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+              <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-semibold text-slate-400">Tail Ratio</span>
                   <HelpBtn onClick={openExplainer('tail_ratio')} />
                 </div>
-                <p className="text-lg font-bold font-mono text-blue-300">{fmtRatio(data.metrics.tail_ratio)}</p>
+                <p className="text-lg font-bold font-mono tabular-nums text-blue-700 dark:text-blue-300">{fmtRatio(data.metrics.tail_ratio)}</p>
                 <span className="text-[10px] text-slate-500">95th vs 5th Pct</span>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+              <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-semibold text-slate-400">Skewness</span>
                   <HelpBtn onClick={openExplainer('skewness')} />
                 </div>
-                <p className="text-lg font-bold font-mono text-slate-200">{fmtRatio(data.metrics.skew)}</p>
+                <p className="text-lg font-bold font-mono text-slate-800 dark:text-slate-200">{fmtRatio(data.metrics.skew)}</p>
                 <span className="text-[10px] text-slate-500">Return Asymmetry</span>
               </div>
 
-              <div className="p-3.5 rounded-lg bg-slate-800/40 border border-slate-700/50">
+              <div className="p-3.5 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-semibold text-slate-400">Kurtosis</span>
                   <HelpBtn onClick={openExplainer('kurtosis')} />
                 </div>
-                <p className="text-lg font-bold font-mono text-slate-200">{fmtRatio(data.metrics.kurtosis)}</p>
+                <p className="text-lg font-bold font-mono text-slate-800 dark:text-slate-200">{fmtRatio(data.metrics.kurtosis)}</p>
                 <span className="text-[10px] text-slate-500">Fat-Tail Peak</span>
               </div>
             </div>
@@ -1035,16 +1079,16 @@ export default function TearSheetPage() {
 
           {/* Monthly Returns Heatmap */}
           {years.length > 0 && (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm overflow-x-auto">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm overflow-x-auto">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center space-x-2">
-                  <h3 className="text-lg font-bold text-white">Monthly Returns Heatmap (%)</h3>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">Monthly Returns Heatmap (%)</h3>
                   <HelpBtn onClick={openExplainer('monthly_returns')} />
                 </div>
                 <div className="flex items-center space-x-2">
                   {bookStart && (
                     <span
-                      className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-mono"
+                      className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 font-mono"
                       title={bookStartClaim}
                     >
                       Book-true · since {bookStart}{startQualifier(bookWindow.source)}
@@ -1056,7 +1100,7 @@ export default function TearSheetPage() {
 
               <table className="min-w-full tabular-nums border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800">
+                  <tr className="border-b border-slate-200 dark:border-slate-800">
                     <th className="text-left text-xs font-bold text-slate-400 pb-3 pr-4">Year</th>
                     {MONTHS.map((m) => (
                       <th key={m} className="text-center text-xs font-semibold text-slate-400 pb-3 px-1.5 min-w-[54px]">
@@ -1066,24 +1110,24 @@ export default function TearSheetPage() {
                     <th className="text-right text-xs font-bold text-emerald-400 pb-3 pl-4">{data.history_coverage?.truncated ? 'Holding Total' : 'Year Total'}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/50">
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800/50">
                   {years.map((year) => {
                     const yearTotal = getYearlyTotalReturn(year);
                     return (
-                      <tr key={year} className="hover:bg-slate-800/30 transition-colors">
-                        <td className="text-sm font-bold text-slate-200 py-2.5 pr-4 font-mono">{year}</td>
+                      <tr key={year} className="hover:bg-slate-100 dark:hover:bg-slate-800/30 transition-colors">
+                        <td className="text-sm font-bold text-slate-800 dark:text-slate-200 py-2.5 pr-4 font-mono">{year}</td>
                         {MONTHS.map((_, mi) => {
                           const mKey = String(mi + 1);
                           const val = data.monthly_returns[year]?.[mKey];
                           return (
                             <td key={mi} className="px-1 py-1">
                               {val === undefined ? (
-                                <div className="h-9 rounded-lg bg-slate-800/30 border border-slate-800/50 flex items-center justify-center text-xs text-slate-600">
+                                <div className="h-9 rounded-lg bg-slate-50 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-800/50 flex items-center justify-center text-xs text-slate-600">
                                   -
                                 </div>
                               ) : (
                                 <div
-                                  className="h-9 rounded-lg flex items-center justify-center text-xs font-bold font-mono text-white shadow-sm border border-white/10 transition-transform hover:scale-105"
+                                  className="h-9 rounded-lg flex items-center justify-center text-xs font-bold font-mono text-slate-900 dark:text-white shadow-sm border border-white/10 transition-transform hover:scale-105"
                                   style={{ backgroundColor: heatColor(val) }}
                                   title={`${MONTHS[mi]} ${year}: ${(val * 100).toFixed(2)}%`}
                                 >
@@ -1096,8 +1140,8 @@ export default function TearSheetPage() {
                         <td className="py-2.5 pl-4 text-right">
                           <span className={`font-mono text-xs font-bold px-2 py-1 rounded-md ${
                             (yearTotal ?? 0) >= 0
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                              ? 'bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
+                              : 'bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30'
                           }`}>
                             {yearTotal !== null ? `${yearTotal >= 0 ? '+' : ''}${(yearTotal * 100).toFixed(1)}%` : '-'}
                           </span>
@@ -1114,30 +1158,30 @@ export default function TearSheetPage() {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             {/* Underwater Drawdown Chart */}
             {drawdownPoints.length > 0 && (
-              <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+              <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
                 <div className="flex items-center justify-between mb-4">
                   <div className="flex items-center space-x-2">
-                    <h3 className="text-lg font-bold text-white">Underwater Drawdown Curve</h3>
+                    <h3 className="text-lg font-bold text-slate-900 dark:text-white">Underwater Drawdown Curve</h3>
                     <HelpBtn onClick={openExplainer('underwater_curve')} />
                   </div>
                   <div className="flex items-center">
                     {bookStart && (
                       <span
-                        className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-mono mr-2"
+                        className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 font-mono mr-2"
                         title={bookStartClaim}
                       >
                         Book-true · since {bookStart}{startQualifier(bookWindow.source)}
                       </span>
                     )}
-                    <span className="text-xs px-2.5 py-1 rounded-full bg-rose-950/40 text-rose-300 border border-rose-800/50 font-mono font-bold">
+                    <span className="text-xs px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800/50 font-mono tabular-nums font-bold">
                       Peak Drop: {fmt(worstDrawdown, 2, '%')}
                     </span>
                   </div>
                 </div>
                 
-                <div className="p-3 bg-slate-800/30 rounded-lg border border-slate-700/40 mb-3 flex items-center justify-between text-xs text-slate-400">
-                  <span>Start: <span className="font-mono text-slate-200 ml-1">{drawdownPoints[0]?.date}</span></span>
-                  <span>End: <span className="font-mono text-slate-200 ml-1">{drawdownPoints[drawdownPoints.length - 1]?.date}</span></span>
+                <div className="p-3 bg-slate-50 dark:bg-slate-800/30 rounded-lg border border-slate-200 dark:border-slate-700/40 mb-3 flex items-center justify-between text-xs text-slate-400">
+                  <span>Start: <span className="font-mono text-slate-800 dark:text-slate-200 ml-1">{drawdownPoints[0]?.date}</span></span>
+                  <span>End: <span className="font-mono text-slate-800 dark:text-slate-200 ml-1">{drawdownPoints[drawdownPoints.length - 1]?.date}</span></span>
                 </div>
 
                 <div className="relative pt-2">
@@ -1172,10 +1216,10 @@ export default function TearSheetPage() {
             )}
 
             {/* Portfolio Holdings Breakdown */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
                 <div className="flex items-center space-x-2">
-                  <h3 className="text-lg font-bold text-white">Weights Used ({Object.keys(data.holdings).length})</h3>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">Weights Used ({Object.keys(data.holdings).length})</h3>
                   <HelpBtn onClick={openExplainer('weights_used')} />
                 </div>
                 <PieChart className="w-5 h-5 text-slate-400" />
@@ -1185,16 +1229,16 @@ export default function TearSheetPage() {
                 {Object.entries(data.holdings)
                   .sort(([, a], [, b]) => b - a)
                   .map(([ticker, weight]) => (
-                    <div key={ticker} className="flex items-center justify-between p-2 rounded-lg bg-slate-800/40 border border-slate-700/40 text-xs">
-                      <span className="font-semibold text-slate-200 w-28 truncate">{ticker}</span>
+                    <div key={ticker} className="flex items-center justify-between p-2 rounded-lg bg-slate-100/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/40 text-xs">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200 w-28 truncate">{ticker}</span>
                       <div className="flex items-center space-x-2">
-                        <div className="w-20 bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                        <div className="w-20 bg-slate-100 dark:bg-slate-800 rounded-full h-1.5 overflow-hidden">
                           <div
                             className="h-full bg-emerald-500 rounded-full"
                             style={{ width: `${Math.min(100, weight * 500)}%` }}
                           />
                         </div>
-                        <span className="font-mono font-bold text-teal-300 w-12 text-right">
+                        <span className="font-mono tabular-nums font-bold text-teal-700 dark:text-teal-300 w-12 text-right">
                           {(weight * 100).toFixed(1)}%
                         </span>
                       </div>
@@ -1205,8 +1249,8 @@ export default function TearSheetPage() {
           </div>
 
           {/* Methodology Card */}
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 shadow-sm">
-            <h3 className="text-base font-bold text-white mb-2">QuantStats Analytics Methodology</h3>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 shadow-sm">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white mb-2">QuantStats Analytics Methodology</h3>
             <p className="text-xs text-slate-400 leading-relaxed">
               Performance metrics computed using the QuantStats institutional portfolio analytics engine over cached OHLCV adjusted closing prices. Benchmark series retrieved from National Stock Exchange NIFTY 50 (^NSEI) index. Returns compounded geometrically on daily frequency with a 2.0% risk-free rate hurdle.
             </p>

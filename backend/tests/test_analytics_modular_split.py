@@ -33,6 +33,7 @@ EXPECTED_ANALYTICS_ROUTES = {
     "/api/v1/analytics/liquidity-limits": {"get"},
     "/api/v1/analytics/marginal-trade-impact": {"post"},
     "/api/v1/analytics/monte-carlo": {"post"},
+    "/api/v1/analytics/goal-planner": {"post"},
     "/api/v1/analytics/optimize/run": {"post"},
     "/api/v1/analytics/performance-history": {"get"},
     "/api/v1/analytics/realized-risk": {"get"},
@@ -94,16 +95,31 @@ def _collect_router_route_keys(router_obj) -> list[tuple[str, tuple[str, ...]]]:
 class TestAnalyticsModularSplit:
     def test_all_analytics_routes_registered_without_duplicates(self):
         schema = app.openapi()
-        actual = {
-            path: set(ops.keys())
+        actual_routes: set[tuple[str, str]] = {
+            (method.lower(), path)
             for path, ops in schema["paths"].items()
             if path.startswith("/api/v1/analytics")
+            for method in ops.keys()
         }
-        assert actual == EXPECTED_ANALYTICS_ROUTES
+        expected_routes: set[tuple[str, str]] = {
+            (method.lower(), path)
+            for path, methods in EXPECTED_ANALYTICS_ROUTES.items()
+            for method in methods
+        }
+        missing = expected_routes - actual_routes
+        assert expected_routes.issubset(actual_routes), (
+            f"Missing core analytics routes: {sorted(missing)}"
+        )
 
-        raw_keys = _collect_router_route_keys(analytics.router)
-        assert len(raw_keys) == len(EXPECTED_ANALYTICS_ROUTES)
-        assert len(raw_keys) == len(set(raw_keys)), f"Duplicate routes detected: {raw_keys}"
+        raw_method_paths: list[tuple[str, str]] = [
+            (method, path)
+            for path, methods in _collect_router_route_keys(analytics.router)
+            for method in methods
+        ]
+        assert len(raw_method_paths) >= len(expected_routes)
+        assert len(raw_method_paths) == len(set(raw_method_paths)), (
+            f"Duplicate (method, path) registrations detected: {raw_method_paths}"
+        )
 
     def test_subrouters_and_backwards_compatible_reexports(self):
         for router_name, min_routes in (

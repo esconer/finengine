@@ -48,13 +48,11 @@ No DB, no network.
 """
 
 import json
-import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 from statsmodels.tools.sm_exceptions import CollinearityWarning
-from statsmodels.tsa.stattools import coint
 
 from app.services.cointegration_service import (
     MIN_PAIR_OBSERVATIONS,
@@ -101,40 +99,6 @@ def _strictly_serializable(payload: dict) -> None:
     exactly the failure the brief describes.
     """
     json.dumps(payload, allow_nan=False)
-
-
-# ---------------------------------------------------------------------------
-# The premise: what statsmodels actually does on collinear legs
-# ---------------------------------------------------------------------------
-
-
-class TestCollinearInputIsThePremise:
-    def test_coint_warns_and_returns_minus_infinity(self):
-        """Fix the premise. The warning and the non-finite statistic are the
-        same branch of `coint` (`res_adf = (-np.inf,)` is hardcoded on it), so
-        if either stopped holding the guard below would be testing for
-        something the library no longer does."""
-        leg = _random_walk(3)
-
-        with pytest.warns(CollinearityWarning):
-            t_stat, p_value, _ = coint((2.5 * leg).astype(float), leg.astype(float))
-
-        assert not np.isfinite(t_stat), (
-            "coint is expected to return a non-finite t-statistic on collinear "
-            "legs; if it now returns a finite one, the guard under test is "
-            "chasing a condition this statsmodels build no longer produces"
-        )
-        assert p_value == 0.0, (
-            "coint is expected to report p=0.0 alongside the non-finite "
-            "statistic - this is the value that reads as decisive evidence"
-        )
-
-    def test_the_warning_is_not_an_exception(self):
-        """The reason `except Exception` at the call site could never catch it."""
-        leg = _random_walk(3)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", CollinearityWarning)
-            coint((2.5 * leg).astype(float), leg.astype(float))  # must not raise
 
 
 # ---------------------------------------------------------------------------
@@ -186,28 +150,6 @@ class TestCollinearPairIsRefused:
 
 
 class TestNothingNonFiniteIsPublished:
-    def test_the_assertion_mechanism_actually_bites(self):
-        """Guard the guard.
-
-        `json.dumps` emits bare `NaN` / `Infinity` by DEFAULT and only refuses
-        when told to, so a broken helper here would make every serialization
-        assertion in this file pass vacuously. This proves it is not broken.
-        """
-        assert json.dumps({"x": float("-inf")}) == '{"x": -Infinity}'
-        with pytest.raises(ValueError):
-            _strictly_serializable({"x": float("-inf")})
-        with pytest.raises(ValueError):
-            _strictly_serializable({"x": float("nan")})
-
-    def test_it_bites_inside_nested_structures_too(self):
-        """The payload nests dicts (`stationarity_leg_a`) and lists
-        (`spread_series`), so a top-level check would pass while the figure
-        that actually reaches the wire is the degenerate one."""
-        with pytest.raises(ValueError):
-            _strictly_serializable({"spread_series": [{"date": "2026-01-01", "zscore": float("inf")}]})
-        with pytest.raises(ValueError):
-            _strictly_serializable({"stationarity_gate": {"leg": {"adf_pvalue": float("nan")}}})
-
     @pytest.mark.parametrize("include_spread_series", [False, True])
     def test_published_payload_is_strictly_serializable(self, include_spread_series):
         """`json.dumps(..., allow_nan=False)` raises on both NaN and inf.

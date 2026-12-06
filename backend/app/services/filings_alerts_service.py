@@ -127,6 +127,13 @@ def _strip_exchange_suffix(ticker: str) -> str:
     return ticker
 
 
+def _norm_sym(ticker: str) -> str:
+    cleaned = _strip_exchange_suffix((ticker or "").strip().upper())
+    if cleaned.endswith("-EQ") and len(cleaned) > 3:
+        cleaned = cleaned[:-3]
+    return cleaned
+
+
 def _lookup_ticker_metrics(
     rule_ticker: str,
     normalized_metrics: Dict[str, Dict[str, Any]],
@@ -206,7 +213,9 @@ def _check_rule_condition(rule_type: str, value: float, threshold: float) -> boo
     if rule_type == "price_below":
         return value < threshold
     if rule_type == "drawdown_pct":
-        effective = abs(value) if value < 0 and threshold >= 0 else value
+        if threshold < 0:
+            return value <= threshold
+        effective = abs(value) if value < 0 else value
         return effective >= threshold
     if rule_type == "promoter_pledge_gt":
         return value > threshold
@@ -751,7 +760,7 @@ class FilingsAlertsService:
                                 or row.get("nse_symbol")
                                 or ""
                             ).upper()
-                            if row_sym and norm_ticker not in row_sym and row_sym not in norm_ticker:
+                            if row_sym and _norm_sym(row_sym) != _norm_sym(norm_ticker):
                                 continue
                             row.setdefault("ticker", norm_ticker)
                         records.append(row)

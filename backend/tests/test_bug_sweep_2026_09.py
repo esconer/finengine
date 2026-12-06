@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.database import PortfolioPosition, StockTimeseries
 from app.services.analytics_engine import AnalyticsEngine
-from app.services.data_service import canonical_ticker
 
 # The no-book concentration shape's key list and its derivation live in exactly
 # one place. Imported rather than restated - see the block comment above
@@ -34,19 +33,6 @@ from tests.test_concentration_empty_hhi_absent import (
     WITHHELD_ON_AN_EMPTY_BOOK,
     ZERO_VALUED_ON_AN_EMPTY_BOOK,
 )
-
-
-# ---------------------------------------------------------------------------
-# canonical_ticker
-# ---------------------------------------------------------------------------
-
-def test_canonical_ticker_normalization():
-    assert canonical_ticker("RELIANCE") == "RELIANCE.NS"
-    assert canonical_ticker("RELIANCE.NS") == "RELIANCE.NS"
-    assert canonical_ticker("500112.BO") == "500112.BO"
-    assert canonical_ticker("infy.ns") == "INFY.NS"
-    assert canonical_ticker("^NSEI") == "^NSEI"
-    assert canonical_ticker("USDINR=X") == "USDINR=X"
 
 
 # ---------------------------------------------------------------------------
@@ -91,15 +77,9 @@ async def test_bulk_add_rejects_malformed_ticker(async_client: AsyncClient, test
             {"ticker": "BAD TICKER!", "weight": 0.5, "quantity": 10.0, "buy_price": 100.0}
         ]
     })
-    assert resp.status_code in [400, 422]
+    assert resp.status_code == 422
     detail = resp.json()["detail"]
-    if resp.status_code == 400:
-        # route-level _TICKER_PATTERN check
-        assert "invalid ticker format" in detail
-    else:
-        # schema-level pattern (PortfolioPositionBase now owns the NSE/BSE
-        # regex, audit 06 B14) — FastAPI returns a pydantic error list
-        assert "pattern" in str(detail).lower()
+    assert "pattern" in str(detail).lower()
 
 
 # ---------------------------------------------------------------------------

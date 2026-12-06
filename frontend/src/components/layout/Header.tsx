@@ -1,18 +1,19 @@
 /**
  * Header component for the FinEngine dashboard
- * Features user controls, notifications, and responsive mobile navigation
+ * Features user controls, User Guide trigger, notifications, and responsive mobile navigation
  */
 
 'use client';
 
 import React, { useState } from 'react';
-import { 
-  Moon, 
-  Sun, 
-  Menu, 
+import {
+  Moon,
+  Sun,
+  Menu,
   RefreshCw,
   Activity,
-  FileDown
+  FileDown,
+  HelpCircle,
 } from 'lucide-react';
 import { useUIStore, usePortfolioStore } from '@/lib/store';
 // Type-only, so it is erased at compile time and costs no runtime edge.
@@ -21,6 +22,7 @@ import type { RiskMetricsSnapshot } from '@/lib/export';
 import api from '@/lib/api';
 import { useNotifications } from '@/hooks/useRealTime';
 import { formatRelativeTime } from '@/components/ui/LoadingState';
+import { openFeatureGuide } from './FeatureGuideDrawer';
 import { cn } from '@/lib/utils';
 
 /**
@@ -70,6 +72,10 @@ export function Header({ title, subtitle, onMenuClick, className }: HeaderProps)
   const toggleDarkMode = useUIStore((s) => s.toggleDarkMode);
   const liveDataMode = useUIStore((s) => s.liveDataMode);
   const toggleLiveDataMode = useUIStore((s) => s.toggleLiveDataMode);
+  const experienceMode = useUIStore((s) => s.experienceMode);
+  const setExperienceMode = useUIStore((s) => s.setExperienceMode);
+  const analyticsWindow = useUIStore((s) => s.analyticsWindow);
+  const setAnalyticsWindow = useUIStore((s) => s.setAnalyticsWindow);
   const lastUpdated = useUIStore((s) => s.lastUpdated);
   const portfolioState = usePortfolioStore((state) => state);
   const { positions, positionCount, fetchPortfolio, isLoading } = portfolioState;
@@ -96,21 +102,13 @@ export function Header({ title, subtitle, onMenuClick, className }: HeaderProps)
         (sum, p) => sum + (p.market_value_base ?? p.market_value ?? 0),
         0
       );
-      // Fetched here, not read from the store: the three analytics routes are
-      // the only source for the figures the review quotes, and the store
-      // carries holdings only. A route that fails leaves its block absent and
-      // the document drops that section's sentences.
       const riskMetrics = await loadRiskMetrics();
-      // Dynamic import keeps jspdf/xlsx/file-saver/recharts out of the initial
-      // chunk: the dashboard layout renders this button on every section page,
-      // so a static import made all of them download the export stack before
-      // first paint.
       const { ExportService } = await import('@/lib/export');
       await ExportService.exportInstitutionalReviewPDF({
         positions,
         totalValue: totalVal,
         currency: 'INR',
-        riskMetrics
+        riskMetrics,
       });
       addNotification('success', 'PDF Exported', 'Institutional review downloaded.');
     } catch (error) {
@@ -122,31 +120,34 @@ export function Header({ title, subtitle, onMenuClick, className }: HeaderProps)
   };
 
   return (
-    <header className={cn(
-      'bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-700 px-4 lg:px-6 py-4',
-      className
-    )}>
-      <div className="flex items-center justify-between">
+    <header
+      className={cn(
+        'bg-white dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 px-4 lg:px-6 py-3.5',
+        className
+      )}
+    >
+      <div className="flex items-center justify-between gap-3">
         {/* Left side - Mobile menu + Title */}
-        <div className="flex items-center space-x-4">
+        <div className="flex items-center space-x-3 min-w-0">
           {onMenuClick && (
             <button
+              type="button"
               onClick={onMenuClick}
-              className="lg:hidden p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+              className="lg:hidden p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               aria-label="Open menu"
             >
-              <Menu className="w-5 h-5 text-gray-600 dark:text-gray-400" />
+              <Menu className="w-5 h-5 text-slate-600 dark:text-slate-400" />
             </button>
           )}
-          
-          <div>
+
+          <div className="min-w-0">
             {title && (
-              <h1 className="text-xl font-semibold text-gray-900 dark:text-white">
+              <p className="text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-white truncate">
                 {title}
-              </h1>
+              </p>
             )}
             {subtitle && (
-              <p className="text-sm text-gray-600 dark:text-gray-400">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate">
                 {subtitle}
               </p>
             )}
@@ -154,72 +155,154 @@ export function Header({ title, subtitle, onMenuClick, className }: HeaderProps)
         </div>
 
         {/* Right side - Controls and user actions */}
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
           {/* Portfolio info */}
-          <div className="hidden sm:flex items-center space-x-4 text-sm text-gray-600 dark:text-gray-400">
-            <div className="flex items-center space-x-1">
-              <Activity className="w-4 h-4" />
+          <div className="hidden 2xl:flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 pr-1">
+            <div className="flex items-center gap-1 tabular-nums">
+              <Activity className="w-3.5 h-3.5" />
               <span>{portfolioCount} positions</span>
             </div>
-            <div className="flex items-center space-x-1">
+            <div className="flex items-center gap-1">
               <span>Last updated: {formatRelativeTime(lastUpdated)}</span>
             </div>
           </div>
 
+          {/* Interactive User Guide trigger */}
+          <button
+            type="button"
+            onClick={() => openFeatureGuide('this-page')}
+            data-testid="header-guide-btn"
+            aria-label="Open FinEngine User Guide"
+            title="Open FinEngine User Guide (Shift+?)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/60 transition-colors"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Guide</span>
+          </button>
+
+          {/* Simple | Pro Mode Toggle */}
+          <div
+            role="group"
+            aria-label="Interface complexity mode"
+            data-testid="experience-mode-toggle"
+            className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-0.5 text-xs font-medium"
+          >
+            <button
+              type="button"
+              onClick={() => setExperienceMode('simple')}
+              aria-pressed={experienceMode === 'simple'}
+              className={cn(
+                'px-2.5 py-1 rounded-md transition-all',
+                experienceMode === 'simple'
+                  ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              )}
+              title="Simple mode: 7 focused workspaces with plain-English helpers"
+            >
+              Simple
+            </button>
+            <button
+              type="button"
+              onClick={() => setExperienceMode('pro')}
+              aria-pressed={experienceMode === 'pro'}
+              className={cn(
+                'px-2.5 py-1 rounded-md transition-all',
+                experienceMode === 'pro'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              )}
+              title="Pro mode: Unlock full Quant Lab (GARCH, Factors, Pairs, Regime, Derivatives)"
+            >
+              Pro
+            </button>
+          </div>
+
+          {/* Synced Analytics Window Pill */}
+          <div
+            role="group"
+            aria-label="Analytics time window"
+            data-testid="analytics-window-selector"
+            className="hidden xl:inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-0.5 text-[11px] font-mono"
+          >
+            {(['3M', '6M', '1Y', '3Y', 'HELD'] as const).map((win) => (
+              <button
+                key={win}
+                type="button"
+                onClick={() => setAnalyticsWindow(win)}
+                aria-pressed={analyticsWindow === win}
+                className={cn(
+                  'px-2 py-1 rounded transition-colors',
+                  analyticsWindow === win
+                    ? 'bg-blue-600 text-white font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                )}
+              >
+                {win}
+              </button>
+            ))}
+          </div>
+
           {/* Live data toggle */}
           <button
+            type="button"
             onClick={toggleLiveDataMode}
             aria-label="Toggle live data"
             aria-pressed={liveDataMode}
             className={cn(
-              'flex items-center space-x-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors',
+              'flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors border',
               liveDataMode
-                ? 'bg-green-100 dark:bg-green-900/20 text-green-700 dark:text-green-300'
-                : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300'
+                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60'
+                : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
             )}
           >
-            <RefreshCw className={cn(
-              'w-4 h-4',
-              liveDataMode && 'animate-spin'
-            )} />
+            <RefreshCw
+              className={cn('w-3.5 h-3.5', liveDataMode && 'animate-spin')}
+            />
             <span className="hidden sm:inline">Live</span>
           </button>
 
           {/* Export PDF Tear-Sheet */}
           <button
+            type="button"
             onClick={handleExportPdf}
             disabled={portfolioCount === 0 || isExportingPdf}
-            className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition disabled:opacity-50"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition disabled:opacity-50"
             title="Download Institutional PDF Review"
           >
-            <FileDown className={cn('w-3.5 h-3.5 text-indigo-500', isExportingPdf && 'animate-spin')} />
+            <FileDown
+              className={cn('w-3.5 h-3.5 text-indigo-500', isExportingPdf && 'animate-spin')}
+            />
             <span className="hidden md:inline">Export PDF</span>
           </button>
 
           {/* Refresh button */}
           <button
+            type="button"
             onClick={handleRefresh}
             disabled={isLoading}
-            className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors disabled:opacity-50"
+            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
             aria-label="Refresh data"
           >
-            <RefreshCw className={cn(
-              'w-5 h-5 text-gray-600 dark:text-gray-400',
-              isLoading && 'animate-spin'
-            )} />
+            <RefreshCw
+              className={cn(
+                'w-4 h-4 text-slate-600 dark:text-slate-400',
+                isLoading && 'animate-spin'
+              )}
+            />
           </button>
 
           {/* Dark mode toggle */}
           <button
+            type="button"
             onClick={toggleDarkMode}
             aria-label="Toggle dark mode"
             aria-pressed={darkMode}
-            className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             {darkMode ? (
-              <Sun className="w-5 h-5 text-gray-600 dark:text-gray-400" />
+              <Sun className="w-4 h-4 text-slate-600 dark:text-slate-400" />
             ) : (
-              <Moon className="w-5 h-5 text-gray-600 dark:text-gray-400" />
+              <Moon className="w-4 h-4 text-slate-600 dark:text-slate-400" />
             )}
           </button>
         </div>

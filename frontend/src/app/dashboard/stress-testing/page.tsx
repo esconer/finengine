@@ -14,7 +14,7 @@ import {
 } from '@/components/provenance/SectionProvenance';
 import { analyticsApi, type CorrelatedMcStressResponse } from '@/lib/api';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import { usePortfolioStore } from '@/lib/store';
+import { usePortfolioStore, useUIStore } from '@/lib/store';
 import { exportToCsv } from '@/lib/exportUtils';
 import {
   TestTube,
@@ -550,6 +550,7 @@ function HelpBtn({ itemKey, onOpen }: { itemKey: string; onOpen: (key: string) =
 }
 
 export default function StressTestingPage() {
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   /**
    * The four built-in scenarios, named only.
    *
@@ -1225,6 +1226,7 @@ export default function StressTestingPage() {
             value={formatPercentage(worstCase, 1)}
             icon={AlertTriangle}
             loading={loading && stressTestResults.length === 0}
+            helpKey="stress_impact"
           />
           <div className="absolute top-4 right-4">
             <HelpBtn itemKey="worst_case" onOpen={setActiveExplainer} />
@@ -1456,6 +1458,37 @@ export default function StressTestingPage() {
             </div>
           }
         />
+      </div>
+
+      {/* Decision Clarity: Stress Mitigation Next-Step Strip */}
+      <div className="bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-800/50 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+        <div className="text-orange-950 dark:text-orange-100 space-y-0.5 tabular-nums">
+          <div className="font-bold text-orange-800 dark:text-orange-300">Stress Mitigation Next Steps</div>
+          <p>
+            Trim high-impact holdings via volatility sizing, evaluate protective index puts, or review consolidated recommendations in the Action Center.
+            {!isProMode && ' Switch to Pro Mode for expanded Correlated Monte Carlo & Custom Shock calibration.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            href="/dashboard/volatility-sizing"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-semibold transition-colors"
+          >
+            <span>Reduce High-Impact Position</span>
+          </Link>
+          <Link
+            href="/dashboard/derivatives"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+          >
+            <span>Explore Protective Puts</span>
+          </Link>
+          <Link
+            href="/dashboard/action-center"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold transition-colors"
+          >
+            <span>Open Action Center</span>
+          </Link>
+        </div>
       </div>
 
       {/* Rust Correlated Monte Carlo Stress Section */}
