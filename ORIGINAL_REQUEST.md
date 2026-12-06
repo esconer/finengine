@@ -6,7 +6,7 @@
 
 Daisy Risk Engine is an institutional-grade, Bloomberg-style personal portfolio risk and quantitative analytics terminal for Indian equities (NSE), built with FastAPI/Python 3.12 (uv) and Next.js 16/React 19 (Bun). This task executes the full remaining advanced quantitative analytics, Indian market microstructure, test coverage hardening (reaching 80%+ coverage gate), and production polish roadmap.
 
-Working directory: c:/sukanta/coding/finengine
+
 Integrity mode: development
 
 ## Requirements
