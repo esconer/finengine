@@ -1429,14 +1429,17 @@ async def _estimate_portfolio_stats(
 
     if mu is not None and cov is not None and len(assets) > 0:
         w_vec = np.array([float(weights_map.get(tk, 0.0)) for tk in assets], dtype=float)
-        if float(np.sum(w_vec)) > 1e-9:
+        covered_weight = float(np.sum(w_vec))
+        if covered_weight > 1e-9:
             moments = _moments(mu, cov, w_vec, risk_free_rate)
             ret = _finite(moments.get("expected_annual_return"))
             vol = _finite(moments.get("expected_annual_volatility"))
             sharpe = _finite(moments.get("expected_sharpe"))
-            cash_weight = max(0.0, 1.0 - sum(positive_w.values()))
-            if cash_weight > 1e-9 and ret is not None and vol is not None and vol > 0.0:
-                sharpe = (ret + cash_weight * risk_free_rate - risk_free_rate) / vol
+            # Use covariance-covered weight so uncovered holdings (missing history)
+            # do not distort expected_sharpe by subtracting full rf against partial mu.
+            unallocated_weight = max(0.0, 1.0 - covered_weight)
+            if unallocated_weight > 1e-9 and ret is not None and vol is not None and vol > 0.0:
+                sharpe = (ret + unallocated_weight * risk_free_rate - risk_free_rate) / vol
             if vol is not None:
                 ann_vol_pct = round(vol * 100.0, 2)
             if sharpe is not None:
@@ -2029,21 +2032,28 @@ async def build_action_plan(
         for tk in pos_by_ticker
     }
 
-    def _consume_harvest_shares(ticker: str, orig_qty: int) -> int:
+    def _preview_harvest_shares(ticker: str, orig_qty: int) -> Tuple[int, int]:
         if orig_qty <= 0:
-            return 0
+            return 0, 0
         reb = rebalance_by_ticker.get(ticker)
         if reb is not None and reb.get("action") in {"SELL", "WAIT_FOR_LTCG"}:
-            return 0
+            return 0, 0
         trim_left = remaining_trim_by_ticker.get(ticker, 0)
         consumed = min(orig_qty, trim_left)
-        if consumed > 0:
-            remaining_trim_by_ticker[ticker] = trim_left - consumed
         net_qty = orig_qty - consumed
         if ticker in remaining_held_by_ticker:
             net_qty = min(net_qty, remaining_held_by_ticker[ticker])
-            remaining_held_by_ticker[ticker] -= net_qty
-        return max(0, net_qty)
+        return max(0, net_qty), consumed
+
+    def _commit_harvest_shares(ticker: str, net_qty: int, trim_consumed: int) -> None:
+        if trim_consumed > 0:
+            remaining_trim_by_ticker[ticker] = max(
+                0, remaining_trim_by_ticker.get(ticker, 0) - trim_consumed
+            )
+        if ticker in remaining_held_by_ticker and net_qty > 0:
+            remaining_held_by_ticker[ticker] = max(
+                0, remaining_held_by_ticker[ticker] - net_qty
+            )
 
     harvest_count = 0
     if harvest_data is not None:
@@ -2053,7 +2063,7 @@ async def build_action_plan(
                 continue
             tk = h_item["ticker"]
             orig_qty_h = int(math.floor(float(h_item.get("quantity_to_harvest") or 0.0)))
-            qty_h = _consume_harvest_shares(tk, orig_qty_h)
+            qty_h, trim_consumed_h = _preview_harvest_shares(tk, orig_qty_h)
             if qty_h <= 0:
                 continue
             trade_val = float(h_item.get("trade_value_inr") or 0.0)
@@ -2075,6 +2085,7 @@ async def build_action_plan(
                 net_ben = round(tax_saved - rt_cost, 2)
                 if net_ben <= 0.0:
                     continue
+            _commit_harvest_shares(tk, qty_h, trim_consumed_h)
             curr_w_pct = round(current_weights.get(tk, 0.0) * 100.0, 2)
             tgt_w_pct = round(target_weights.get(tk, 0.0) * 100.0, 2)
             priority = "high" if is_final_fy_quarter else "medium"
@@ -2133,7 +2144,7 @@ async def build_action_plan(
                 continue
             tk = loss_item["ticker"]
             orig_qty_l = int(math.floor(float(loss_item.get("quantity") or 0.0)))
-            qty_l = _consume_harvest_shares(tk, orig_qty_l)
+            qty_l, trim_consumed_l = _preview_harvest_shares(tk, orig_qty_l)
             price_l = _finite_pos(loss_item.get("current_price_inr"))
             if qty_l <= 0 or price_l is None:
                 continue
@@ -2150,6 +2161,7 @@ async def build_action_plan(
             rt_cost = round(buy_c + sell_c, 2)
             if tax_saved <= rt_cost:
                 continue
+            _commit_harvest_shares(tk, qty_l, trim_consumed_l)
             net_ben = round(tax_saved - rt_cost, 2)
             priority = "high" if is_final_fy_quarter else "medium"
             harvest_count += 1

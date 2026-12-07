@@ -1164,3 +1164,172 @@ def test_action_plan_reconciles_harvest_with_wait_sell_and_trim(decision_test_en
     trim_shares = trim_tickets[0]["recommended_shares"]
     assert trim_harvest[0]["recommended_shares"] == 250 - trim_shares
     assert trim_harvest[0]["recommended_shares"] <= 400 - trim_shares
+
+
+def test_estimate_portfolio_stats_partial_covariance_does_not_distort_sharpe():
+    """Uncovered holdings (missing covariance history) must not depress expected_sharpe."""
+    from app.services.analytics_engine import AnalyticsEngine
+    from app.services.decision_engine_service import _estimate_portfolio_stats
+
+    mu = np.array([0.14, 0.14], dtype=float)
+    cov = np.array([[0.04, 0.0], [0.0, 0.04]], dtype=float)
+    assets = ["A", "B"]
+    sectors = {"A": "Tech", "B": "Finance", "C": "Energy"}
+    engine = AnalyticsEngine()
+
+    stats_full = asyncio.run(
+        _estimate_portfolio_stats(
+            weights_map={"A": 0.5, "B": 0.5},
+            sectors_map=sectors,
+            mu=mu,
+            cov=cov,
+            assets=assets,
+            analytics_engine=engine,
+            risk_free_rate=0.065,
+        )
+    )
+    stats_partial = asyncio.run(
+        _estimate_portfolio_stats(
+            weights_map={"A": 0.4, "B": 0.4, "C": 0.2},
+            sectors_map=sectors,
+            mu=mu,
+            cov=cov,
+            assets=assets,
+            analytics_engine=engine,
+            risk_free_rate=0.065,
+        )
+    )
+
+    assert stats_full["expected_sharpe"] == pytest.approx(0.53, abs=0.01)
+    assert stats_partial["expected_sharpe"] == stats_full["expected_sharpe"]
+
+
+def test_action_plan_rejected_harvest_lot_does_not_burn_quota_for_subsequent_lot(
+    decision_test_env, monkeypatch
+):
+    """Skipped LTCG/STCL lots failing post-scaling guards must not burn share quota."""
+    client, session_factory, mock_ds = decision_test_env
+    mock_ds.frames["HARV.NS"] = _make_ohlcv_df(1000.0, seed=71)
+    mock_ds.frames["TRIMH.NS"] = _make_ohlcv_df(1000.0, seed=72)
+    mock_ds.frames["HOLD.NS"] = _make_ohlcv_df(1000.0, seed=73)
+
+    async def _seed():
+        async with session_factory() as db:
+            db.add_all(
+                [
+                    PortfolioPosition(
+                        weight=0.30,
+                        ticker="HARV.NS",
+                        quantity=90,
+                        buy_price=1400.0,
+                        last_price=1000.0,
+                        market_value=90_000.0,
+                        sector="IT",
+                    ),
+                    PortfolioPosition(
+                        weight=0.40,
+                        ticker="TRIMH.NS",
+                        quantity=120,
+                        buy_price=500.0,
+                        last_price=1000.0,
+                        market_value=120_000.0,
+                        sector="Energy",
+                    ),
+                    PortfolioPosition(
+                        weight=0.30,
+                        ticker="HOLD.NS",
+                        quantity=90,
+                        buy_price=900.0,
+                        last_price=1000.0,
+                        market_value=90_000.0,
+                        sector="Finance",
+                    ),
+                ]
+            )
+            await db.commit()
+
+    asyncio.run(_seed())
+
+    def _fake_opt(*_args, **_kwargs):
+        return {
+            "weights": {
+                "HARV.NS": 0.30,
+                "TRIMH.NS": 0.20,
+                "HOLD.NS": 0.50,
+            }
+        }
+
+    async def _fake_harvest(*_args, **_kwargs):
+        return {
+            "ltcg_exemption_used_inr": 0.0,
+            "ltcg_125k_harvest_plan": [
+                # Lot 1: after TRIM consumes part of orig_qty, scaled tax_saved <= rt_cost -> rejected!
+                {
+                    "ticker": "TRIMH.NS",
+                    "quantity_to_harvest": 70,
+                    "current_price_inr": 1000.0,
+                    "trade_value_inr": 60_000.0,
+                    "harvested_gain_inr": 1_200.0,
+                    "estimated_tax_saved_inr": 150.0,
+                    "round_trip_statutory_cost_inr": 140.0,
+                    "net_benefit_inr": 10.0,
+                },
+                # Lot 2: genuinely profitable lot of the same ticker must still receive full remaining quota.
+                {
+                    "ticker": "TRIMH.NS",
+                    "quantity_to_harvest": 120,
+                    "current_price_inr": 1000.0,
+                    "trade_value_inr": 100_000.0,
+                    "harvested_gain_inr": 50_000.0,
+                    "estimated_tax_saved_inr": 6_250.0,
+                    "round_trip_statutory_cost_inr": 250.0,
+                    "net_benefit_inr": 6_000.0,
+                },
+            ],
+            "tax_loss_harvest_candidates": [
+                # Lot 1: passes abs_loss >= 2500, fails tax_saved <= rt_cost -> rejected!
+                {
+                    "ticker": "HARV.NS",
+                    "loss_class": "STCL",
+                    "quantity": 90,
+                    "current_price_inr": 1000.0,
+                    "unrealized_loss_inr": -3_000.0,
+                    "estimated_tax_saved_inr": 50.0,
+                },
+                # Lot 2: profitable STCL lot of the same ticker must still get all 100 shares!
+                {
+                    "ticker": "HARV.NS",
+                    "loss_class": "STCL",
+                    "quantity": 90,
+                    "current_price_inr": 1000.0,
+                    "unrealized_loss_inr": -40_000.0,
+                    "estimated_tax_saved_inr": 8_000.0,
+                },
+            ],
+        }
+
+    from app.services import decision_engine_service as de_mod
+
+    monkeypatch.setattr(de_mod, "optimize_portfolio", _fake_opt)
+    monkeypatch.setattr(de_mod, "analyze_tax_harvest", _fake_harvest)
+
+    resp = client.post(
+        "/api/v1/decisions/action-plan",
+        json={
+            "target_method": "max_sharpe",
+            "max_single_weight": 0.50,
+            "tax_aware": True,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    tickets = resp.json()["tickets"]
+
+    stcl_tickets = [t for t in tickets if t["ticker"] == "HARV.NS" and t["action"] == "HARVEST_STCL"]
+    assert len(stcl_tickets) == 1
+    assert stcl_tickets[0]["recommended_shares"] == 90
+
+    trim_tickets = [t for t in tickets if t["ticker"] == "TRIMH.NS" and t["action"] == "TRIM"]
+    ltcg_tickets = [t for t in tickets if t["ticker"] == "TRIMH.NS" and t["action"] == "HARVEST_LTCG"]
+    assert len(trim_tickets) == 1
+    assert len(ltcg_tickets) == 1
+    assert ltcg_tickets[0]["recommended_shares"] == 120 - trim_tickets[0]["recommended_shares"]
