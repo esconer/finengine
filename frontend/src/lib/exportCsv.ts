@@ -16,15 +16,24 @@ export interface CsvExportableData {
   };
 }
 
+const PLAIN_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
 /**
  * Escape a single CSV cell with OWASP CSV/Formula Injection protection.
- * Neutralizes cells starting with =, +, -, @, CR, LF, TAB, or leading whitespace
- * followed by =, +, -, @ by prefixing `'`, then wraps in RFC-4180 double quotes
- * with doubled interior quotes.
+ * Preserves plain finite numeric values (numbers or plain signed numeric strings)
+ * without a leading `'`, while neutralizing formula-trigger strings starting with
+ * =, +, -, @, CR, LF, TAB, or leading whitespace followed by =, +, -, @ by
+ * prefixing `'`, then wraps in RFC-4180 double quotes with doubled interior quotes.
  */
 export function escapeCsvCell(value: unknown): string {
-  let s = value === null || value === undefined ? '' : String(value);
-  if (/^(?:[=+\-@\t\r\n]|\s+[=+\-@])/.test(s)) {
+  if (value === null || value === undefined) {
+    return '""';
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return `"${String(value)}"`;
+  }
+  let s = String(value);
+  if (!PLAIN_NUMERIC_RE.test(s) && /^(?:[=+\-@\t\r\n]|\s+[=+\-@])/.test(s)) {
     s = `'${s}`;
   }
   return `"${s.replace(/"/g, '""')}"`;

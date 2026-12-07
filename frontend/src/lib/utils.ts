@@ -84,18 +84,9 @@ export function formatPercentage(
 }
 
 /**
- * Escape a single CSV cell (shared by all CSV builders).
- * Neutralizes Excel/LibreOffice formula injection (OWASP CSV Injection):
- * cells starting with =, +, -, @, CR or TAB get a leading `'`.
- * Always quotes and doubles embedded `"` so commas/newlines survive.
+ * Re-export the single hardened CSV cell escaper from `./exportCsv`.
  */
-export function escapeCsvCell(value: unknown): string {
-  let s = value === null || value === undefined ? '' : String(value);
-  if (/^[=+\-@\r\t]/.test(s)) {
-    s = `'${s}`;
-  }
-  return `"${s.replace(/"/g, '""')}"`;
-}
+export { escapeCsvCell } from './exportCsv';
 
 /**
  * Format a Date as YYYY-MM-DD from LOCAL calendar components

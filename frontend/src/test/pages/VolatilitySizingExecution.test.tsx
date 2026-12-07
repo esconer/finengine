@@ -539,10 +539,10 @@ describe('volatility sizing — CSV export', () => {
       // Executable leg keeps its whole-share count.
       expect(aRow).toContain('"100"');
       // Sub-lot leg exports N/A for the share count, plus its status.
-      // (A leading "-" is apostrophe-prefixed by the shared CSV-injection guard.)
+      // Plain finite numeric deltas stay numeric (not apostrophe-prefixed).
       expect(bRow).toContain('"N/A"');
       expect(bRow).toContain('"Below minimum lot"');
-      expect(bRow).toContain('"\'-1500.00"');
+      expect(bRow).toContain('"-1500.00"');
       expect(bRow).not.toContain('"0"');
     } finally {
       clickSpy.mockRestore();
