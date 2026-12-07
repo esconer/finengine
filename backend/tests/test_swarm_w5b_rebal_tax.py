@@ -22,6 +22,11 @@ from app.api.ledger import router as ledger_router
 from app.api.portfolio import router as portfolio_router
 from app.db.database import Base, get_db_session
 from app.models.database import PortfolioPosition
+from app.services.family_portfolio_service import (
+    FamilyPortfolio,
+    FamilyPosition,
+    ensure_family_portfolio_tables,
+)
 from app.services.ledger_service import analyze_tax_harvest, record_transaction
 
 
@@ -363,25 +368,28 @@ async def test_tax_harvest_125k_ltcg_sizing_and_cost_benefit_gate(db_session: As
     # With fy_realized_ltcg_inr = 25,000, remaining exemption = 100,000 -> exact harvest = 100 shares.
     # Stock B (TINYGAIN.NS): 10 shares bought @ 10000, now @ 10010 -> gain 10/sh (100 total).
     # 12.5% tax saved = Rs 12.50, while round-trip statutory cost on Rs 100,100 is ~Rs 222 -> REJECTED by gate!
+    await ensure_family_portfolio_tables(db_session)
+    db_session.add(FamilyPortfolio(id=7, name="Test Family Portfolio 7", member_type="Self"))
+    await db_session.flush()
     db_session.add_all(
         [
-            PortfolioPosition(
+            FamilyPosition(
+                portfolio_id=7,
                 ticker="HDFCBANK.NS",
-                weight=0.5,
                 quantity=200.0,
                 buy_price=1000.0,
                 last_price=2000.0,
                 market_value=400000.0,
-                region="IN",
+                currency="INR",
             ),
-            PortfolioPosition(
+            FamilyPosition(
+                portfolio_id=7,
                 ticker="TINYGAIN.NS",
-                weight=0.5,
                 quantity=10.0,
                 buy_price=10000.0,
                 last_price=10010.0,
                 market_value=100100.0,
-                region="IN",
+                currency="INR",
             ),
         ]
     )
@@ -538,3 +546,74 @@ async def test_tax_harvest_stcl_ltcl_and_api_endpoint(
         params={"brokerage_pct": 9.0},
     )
     assert bad_resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_tax_harvest_portfolio_id_1_prefers_family_portfolio_over_default(
+    db_session: AsyncSession,
+):
+    """When both PortfolioPosition(INFY.NS) and FamilyPortfolio(id=1, TCS.NS) exist,
+    analyze_tax_harvest(db, portfolio_id=1) must scope to FamilyPortfolio(1) (TCS.NS), not INFY.NS.
+    """
+    as_of = date(2026, 6, 15)
+    buy_old = as_of - timedelta(days=500)
+
+    await ensure_family_portfolio_tables(db_session)
+    db_session.add(
+        PortfolioPosition(
+            ticker="INFY.NS",
+            weight=1.0,
+            quantity=100.0,
+            buy_price=1000.0,
+            last_price=1600.0,
+            market_value=160000.0,
+            region="IN",
+        )
+    )
+    db_session.add(FamilyPortfolio(id=1, name="Household Primary", member_type="Self"))
+    await db_session.flush()
+    db_session.add(
+        FamilyPosition(
+            portfolio_id=1,
+            ticker="TCS.NS",
+            quantity=50.0,
+            buy_price=3000.0,
+            last_price=4200.0,
+            market_value=210000.0,
+            currency="INR",
+        )
+    )
+    await db_session.commit()
+
+    await record_transaction(
+        db_session,
+        {
+            "ticker": "INFY.NS",
+            "txn_type": "BUY",
+            "trade_date": buy_old.isoformat(),
+            "quantity": 100.0,
+            "price": 1000.0,
+            "currency": "INR",
+        },
+    )
+    await record_transaction(
+        db_session,
+        {
+            "ticker": "TCS.NS",
+            "txn_type": "BUY",
+            "trade_date": buy_old.isoformat(),
+            "quantity": 50.0,
+            "price": 3000.0,
+            "currency": "INR",
+        },
+    )
+
+    report = await analyze_tax_harvest(
+        db_session,
+        portfolio_id=1,
+        as_of_date=as_of,
+        fy_realized_ltcg_inr=0.0,
+        brokerage_pct=0.0,
+    )
+    harvest_tickers = [item["ticker"] for item in report["ltcg_125k_harvest_plan"]]
+    assert harvest_tickers == ["TCS.NS"]

@@ -1756,13 +1756,8 @@ async def analyze_tax_harvest(
 
     price_by_ticker: Dict[str, float] = {}
     held_qty_by_ticker: Optional[Dict[str, float]] = None
-    if portfolio_id in (None, 0, 1):
-        pos_res = await db.execute(select(PortfolioPosition))
-        for pos in pos_res.scalars().all():
-            lp = float(pos.last_price or 0.0)
-            if math.isfinite(lp) and lp > 0.0:
-                price_by_ticker[canonical_ticker(pos.ticker)] = lp
-    else:
+    use_default_positions = portfolio_id in (None, 0)
+    if not use_default_positions:
         from app.services.family_portfolio_service import (
             FamilyPortfolio,
             FamilyPosition,
@@ -1776,20 +1771,30 @@ async def analyze_tax_harvest(
             )
         ).scalar_one_or_none()
         if pf_row is None:
-            raise LedgerValidationError(f"Unknown family portfolio_id: {portfolio_id}")
+            if portfolio_id == 1:
+                use_default_positions = True
+            else:
+                raise LedgerValidationError(f"Unknown family portfolio_id: {portfolio_id}")
+        else:
+            pos_res = await db.execute(
+                select(FamilyPosition).where(FamilyPosition.portfolio_id == portfolio_id)
+            )
+            held_qty_by_ticker = {}
+            for pos in pos_res.scalars().all():
+                tk = canonical_ticker(pos.ticker)
+                qty_pos = float(pos.quantity or 0.0)
+                lp = float(pos.last_price or 0.0)
+                if math.isfinite(qty_pos) and qty_pos > _QTY_EPS:
+                    held_qty_by_ticker[tk] = held_qty_by_ticker.get(tk, 0.0) + qty_pos
+                if math.isfinite(lp) and lp > 0.0:
+                    price_by_ticker[tk] = lp
 
-        pos_res = await db.execute(
-            select(FamilyPosition).where(FamilyPosition.portfolio_id == portfolio_id)
-        )
-        held_qty_by_ticker = {}
+    if use_default_positions:
+        pos_res = await db.execute(select(PortfolioPosition))
         for pos in pos_res.scalars().all():
-            tk = canonical_ticker(pos.ticker)
-            qty_pos = float(pos.quantity or 0.0)
             lp = float(pos.last_price or 0.0)
-            if math.isfinite(qty_pos) and qty_pos > _QTY_EPS:
-                held_qty_by_ticker[tk] = held_qty_by_ticker.get(tk, 0.0) + qty_pos
             if math.isfinite(lp) and lp > 0.0:
-                price_by_ticker[tk] = lp
+                price_by_ticker[canonical_ticker(pos.ticker)] = lp
 
     lot_res = await db.execute(
         select(TaxLot)
