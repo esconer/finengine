@@ -11,9 +11,9 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main, master, develop ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, master ]
 
 # Superseded commits on a branch are dead work. Every push to a PR re-runs the
 # whole matrix (backend, frontend, security, integration, production images);
