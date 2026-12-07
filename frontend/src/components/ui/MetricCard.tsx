@@ -24,6 +24,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   title,
   value,
   change,
+  changeType,
   icon: Icon,
   loading = false,
   className = '',
@@ -111,6 +112,16 @@ export const MetricCard: React.FC<MetricCardProps> = ({
     );
   }
 
+  const resolvedChangeType: 'positive' | 'negative' | 'neutral' =
+    changeType ??
+    (change !== undefined && Number.isFinite(change)
+      ? change > 0
+        ? 'positive'
+        : change < 0
+        ? 'negative'
+        : 'neutral'
+      : 'neutral');
+
   return (
     <div
       data-testid="metric-card"
@@ -133,8 +144,8 @@ export const MetricCard: React.FC<MetricCardProps> = ({
           <div className="flex items-center">
             <span
               className={`text-sm px-2 py-1 rounded-full font-medium tabular-nums ${getChangeBgColor(
-                change > 0 ? 'positive' : change < 0 ? 'negative' : 'neutral'
-              )} ${getChangeColor(change > 0 ? 'positive' : change < 0 ? 'negative' : 'neutral')}`}
+                resolvedChangeType
+              )} ${getChangeColor(resolvedChangeType)}`}
             >
               {formatChange(change)}
             </span>

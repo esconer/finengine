@@ -396,8 +396,11 @@ describe('MetricCard', () => {
             expect(screen.queryByText('NaN%')).not.toBeInTheDocument()
         })
 
-        it('derives change color from sign, not changeType prop', () => {
-            render(<MetricCard title="Liar" value={1} change={-2} changeType="positive" />)
+        it('allows explicit changeType to override sign polarity and falls back to sign when omitted', () => {
+            const { rerender } = render(<MetricCard title="Risk" value={1} change={-2} changeType="positive" />)
+            expect(screen.getByText('-2.00%')).toHaveClass('text-green-600', 'dark:text-green-400')
+
+            rerender(<MetricCard title="Return" value={1} change={-2} />)
             expect(screen.getByText('-2.00%')).toHaveClass('text-red-600', 'dark:text-red-400')
         })
     })
