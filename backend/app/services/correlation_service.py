@@ -169,9 +169,9 @@ def compute_rolling_avg_correlation(
         # Exact pairwise pandas fallback when any window contains NaNs or
         # duplicate column labels.
         pair_corrs = []
-        for t1, t2 in combinations(tickers, 2):
-            s1 = clean_returns[t1]
-            s2 = clean_returns[t2]
+        for i, j in combinations(range(len(tickers)), 2):
+            s1 = clean_returns.iloc[:, i]
+            s2 = clean_returns.iloc[:, j]
             pair_corr = s1.rolling(window=window_days, min_periods=min_periods).corr(s2)
             pair_corrs.append(pair_corr)
 

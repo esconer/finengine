@@ -491,11 +491,14 @@ def bonferroni_threshold(family_alpha: float, comparisons: int) -> Optional[floa
     """
     if not _is_real(family_alpha):
         return None
+    alpha = float(family_alpha)
+    if not (0.0 < alpha <= 1.0):
+        return None
     if isinstance(comparisons, bool) or not isinstance(comparisons, (int, np.integer)):
         return None
     if int(comparisons) <= 0:
         return None
-    return float(family_alpha) / int(comparisons)
+    return alpha / int(comparisons)
 
 
 def benjamini_hochberg_threshold(
@@ -513,11 +516,14 @@ def benjamini_hochberg_threshold(
     m = len(usable)
     if m == 0 or not _is_real(q):
         return None
+    q_val = float(q)
+    if not (0.0 < q_val <= 1.0):
+        return None
     ordered = sorted(usable)
     best: Optional[Tuple[int, float]] = None
     for index, p_value in enumerate(ordered, start=1):
-        if p_value <= index * float(q) / m:
-            best = (index, index * float(q) / m)
+        if p_value <= index * q_val / m:
+            best = (index, index * q_val / m)
     if best is None:
         return None
     return best[1]
@@ -1054,9 +1060,11 @@ def compute_ou_parameters(spread: np.ndarray) -> Tuple[Optional[float], Optional
 
     if -1.0 < gamma < 0:
         theta = float(-np.log(1.0 + gamma))
-        if theta > 1e-8:
+        rounded_theta = round(theta, 6)
+        if np.isfinite(theta) and rounded_theta > 0.0:
             half_life = float(np.log(2.0) / theta)
-            return round(theta, 6), round(half_life, 2)
+            if np.isfinite(half_life):
+                return rounded_theta, round(half_life, 2)
         return None, None
     elif -2.0 < gamma <= -1.0:
         # Oscillatory overshoot: the discrete AR(1) flips sign each step, so no
@@ -1275,7 +1283,7 @@ def assess_leg_stationarity(
             f"was not tested on the window the cointegration test used.",
         )
 
-    observations = int(values.size)
+    observations = int(finite.size)
     if observations < MIN_STATIONARITY_OBSERVATIONS:
         return _undetermined_leg(
             ticker,
@@ -1285,7 +1293,7 @@ def assess_leg_stationarity(
             f"stationarity verdict exists.",
         )
 
-    log_prices = np.log(values)
+    log_prices = np.log(finite)
     try:
         adf = ADF(
             log_prices,

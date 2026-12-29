@@ -30,7 +30,7 @@ class TestLoadPortfolioAllocationLadder:
         db.execute.return_value = mock_result
 
         weights = await _load_portfolio_allocation(db)
-        assert weights == {"AAA": 0.3, "BBB": 0.7}
+        assert weights == pytest.approx({"AAA": 0.3, "BBB": 0.7})
 
     @pytest.mark.asyncio
     async def test_quantity_price_fallback_when_market_value_zero(self):

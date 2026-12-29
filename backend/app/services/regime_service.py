@@ -291,8 +291,10 @@ def classify(
 
         if price_col is None:
             return None
+        returns_path = False
         close = df[price_col].astype(float)
-        ret_1d = close.pct_change().dropna()
+        close = close.where(np.isfinite(close) & (close > 0.0)).dropna()
+        ret_1d = close.pct_change().replace([np.inf, -np.inf], np.nan).dropna()
 
         # Real-time diagnostic overlays
         ewma_vol = float((ret_1d.ewm(span=10).std() * np.sqrt(TRADING_DAYS_PER_YEAR)).iloc[-1]) if len(ret_1d) > 10 else None
@@ -316,11 +318,13 @@ def classify(
         if is_returns or _looks_like_returns(raw):
             # Return-Series path: reconstruct a price level for the
             # ret21/vol21 geometry instead of pct_change-ing returns.
+            returns_path = True
             ret_1d = raw
             close = (1.0 + raw).cumprod()
         else:
-            close = raw
-            ret_1d = close.pct_change().dropna()
+            returns_path = False
+            close = raw.where(np.isfinite(raw) & (raw > 0.0)).dropna()
+            ret_1d = close.pct_change().replace([np.inf, -np.inf], np.nan).dropna()
         ewma_vol = float((ret_1d.ewm(span=10).std() * np.sqrt(TRADING_DAYS_PER_YEAR)).iloc[-1]) if len(ret_1d) > 10 else None
         parkinson_vol = None
 
@@ -346,9 +350,20 @@ def classify(
     vol21 = (ret_1d.rolling(REGIME_FEATURE_WINDOW_DAYS).std() * np.sqrt(TRADING_DAYS_PER_YEAR)).dropna()
 
     common = ret21.index.intersection(vol21.index)
-    feats = pd.concat([ret21.loc[common].rename("ret21"), vol21.loc[common].rename("vol21")], axis=1).dropna()
+    feats = pd.concat([ret21.loc[common].rename("ret21"), vol21.loc[common].rename("vol21")], axis=1)
+    if not returns_path:
+        feats = feats.replace([np.inf, -np.inf], np.nan)
+    feats = feats.dropna()
+    common = feats.index
 
     if len(feats) < MIN_OBSERVATIONS:
+        return None
+
+    # Guard constant/zero-variance return series so flat prices are not
+    # mislabeled as bull (99.9999%) by an unidentifiable HMM fit.
+    finite_rets = ret_1d.loc[common].to_numpy(dtype=float)
+    finite_rets = finite_rets[np.isfinite(finite_rets)]
+    if finite_rets.size == 0 or float(np.std(finite_rets)) <= 1e-12:
         return None
 
     scaler = StandardScaler()
