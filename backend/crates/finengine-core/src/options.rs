@@ -7,6 +7,9 @@ use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 /// 1 / sqrt(2 * pi)
 const INV_SQRT_2PI: f64 = 0.39894228040143267793994605993438;
+/// Minimum `sigma * sqrt(T)` before switching to the deterministic forward limit
+/// (matches Python `derivatives_service._SIGMA_SQRT_T_MIN`).
+const SIGMA_SQRT_T_MIN: f64 = 1.0e-15;
 
 /// Cody's rational Chebyshev approximation for complementary error function `erfc(x)`.
 /// Accurate to full IEEE-754 double precision (< 1.5e-16 relative error).
@@ -200,8 +203,16 @@ pub(crate) fn bs_price_greeks_impl(
         return Err("discount factors overflowed to non-finite values".to_string());
     }
 
-    // Zero volatility deterministic limit
-    if sigma == 0.0 {
+    // Zero / near-zero volatility deterministic limit
+    let sqrt_t = t_years.sqrt();
+    let vol_sqrt_t = sigma * sqrt_t;
+    let denom_gamma = spot * vol_sqrt_t;
+    if sigma == 0.0
+        || !vol_sqrt_t.is_finite()
+        || vol_sqrt_t <= SIGMA_SQRT_T_MIN
+        || !denom_gamma.is_finite()
+        || denom_gamma <= 0.0
+    {
         let s_disc = spot * df_q;
         let k_disc = strike * df_r;
         if is_call {
@@ -227,14 +238,12 @@ pub(crate) fn bs_price_greeks_impl(
         }
     }
 
-    let sqrt_t = t_years.sqrt();
-    let vol_sqrt_t = sigma * sqrt_t;
     let d1 = ((spot / strike).ln() + (rate - div_yield + 0.5 * sigma * sigma) * t_years)
         / vol_sqrt_t;
     let d2 = d1 - vol_sqrt_t;
 
     let pdf_d1 = norm_pdf(d1);
-    let gamma = (df_q * pdf_d1) / (spot * vol_sqrt_t);
+    let gamma = (df_q * pdf_d1) / denom_gamma;
     let vega = spot * df_q * pdf_d1 * sqrt_t;
 
     let (price, delta, theta, rho) = if is_call {
@@ -670,5 +679,32 @@ mod tests {
         assert_eq!(bes.len(), 2);
         assert!((bes[0] - 90.0).abs() < 1.0e-9);
         assert!((bes[1] - 110.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn test_bs_near_zero_volatility_ce4_ce5() {
+        // CE4: S=1, K=1, T=1, sigma=3.118e-153, r=0, q=3.118e-153 -> delta=0.5, gamma=0.0
+        let (_p4, d4, g4, v4, th4, rh4) =
+            bs_price_greeks_impl(1.0, 1.0, 1.0, 0.0, 3.118e-153, 3.118e-153, true).unwrap();
+        assert!((d4 - 0.5).abs() < 1.0e-12, "CE4 delta expected 0.5, got {d4}");
+        assert_eq!(g4, 0.0, "CE4 gamma expected 0.0, got {g4}");
+        assert_eq!(v4, 0.0);
+        assert_eq!(th4, 0.0);
+        assert_eq!(rh4, 0.0);
+
+        // CE5: S=1, K=1, T=1, sigma=3.118e-153, r=0, q=0 -> gamma=0.0
+        let (_p5, d5, g5, v5, th5, rh5) =
+            bs_price_greeks_impl(1.0, 1.0, 1.0, 0.0, 0.0, 3.118e-153, true).unwrap();
+        assert!((d5 - 0.5).abs() < 1.0e-12, "CE5 delta expected 0.5, got {d5}");
+        assert_eq!(g5, 0.0, "CE5 gamma expected 0.0, got {g5}");
+        assert_eq!(v5, 0.0);
+        assert_eq!(th5, 0.0);
+        assert_eq!(rh5, 0.0);
+
+        // Put parity at the boundary
+        let (_pp, dp, gp, _, _, _) =
+            bs_price_greeks_impl(1.0, 1.0, 1.0, 0.0, 0.0, 1.0e-15, false).unwrap();
+        assert!((dp + 0.5).abs() < 1.0e-12, "put delta expected -0.5, got {dp}");
+        assert_eq!(gp, 0.0);
     }
 }

@@ -36,6 +36,12 @@ pub(crate) fn backtest_walkforward_pnl_impl(
     if !cost_bps.is_finite() || cost_bps < 0.0 {
         return Err(format!("cost_bps must be finite and >= 0, got {}", cost_bps));
     }
+    if cost_bps >= 10_000.0 {
+        return Err(format!(
+            "cost_bps must be < 10000 (non-positive/non-finite simulated wealth), got {}",
+            cost_bps
+        ));
+    }
 
     let expected_ret_len = n_rows
         .checked_mul(n_cols)
@@ -153,26 +159,39 @@ pub(crate) fn backtest_walkforward_pnl_impl(
             let raw_row = &returns_flat[t * n_cols..(t + 1) * n_cols];
 
             // Handle PIT inactive (non-finite) cells cleanly: if any currently
-            // held asset is inactive on this bar, zero it and renormalize.
+            // held asset (long or short) is inactive on this bar, zero it and
+            // renormalize remaining active holdings without flipping signs or
+            // collapsing a valid short-only / market-neutral book.
             let mut needs_renorm = false;
             for j in 0..n_cols {
-                if current_weights[j] > 0.0 && !raw_row[j].is_finite() {
+                if current_weights[j] != 0.0 && !raw_row[j].is_finite() {
                     needs_renorm = true;
                     break;
                 }
             }
             if needs_renorm {
+                let mut orig_gross = 0.0_f64;
                 let mut rem_sum = 0.0_f64;
+                let mut rem_gross = 0.0_f64;
                 for j in 0..n_cols {
+                    let w = current_weights[j];
+                    orig_gross += w.abs();
                     if raw_row[j].is_finite() {
-                        rem_sum += current_weights[j];
+                        rem_sum += w;
+                        rem_gross += w.abs();
                     } else {
                         current_weights[j] = 0.0;
                     }
                 }
-                if rem_sum > 0.0 {
+                if rem_sum.abs() > WEALTH_EPS {
+                    let scale = 1.0 / rem_sum.abs();
                     for w in &mut current_weights {
-                        *w /= rem_sum;
+                        *w *= scale;
+                    }
+                } else if rem_gross > WEALTH_EPS {
+                    let scale = orig_gross / rem_gross;
+                    for w in &mut current_weights {
+                        *w *= scale;
                     }
                 } else {
                     for w in &mut current_weights {
@@ -457,6 +476,90 @@ mod tests {
             assert!(
                 err.contains("non-positive/non-finite simulated wealth"),
                 "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_walkforward_pnl_short_nan_renorm_ce1() {
+        // CE1: short leg on NaN bar must be zeroed and active long leg renormalized to [0.0, 1.0]
+        let returns = vec![f64::NAN, 0.10, 0.05, 0.02];
+        let weights = vec![-0.5, 1.5];
+        let (rets, eq, _tos, _drag) =
+            backtest_walkforward_pnl_impl(&returns, 2, 2, &weights, 1, &[0], 0.0, None).unwrap();
+        assert!(
+            (rets[0] - 0.10).abs() < 1e-12,
+            "CE1 day 0 return expected 0.10, got {}",
+            rets[0]
+        );
+        assert!(
+            (rets[1] - 0.02).abs() < 1e-12,
+            "CE1 day 1 return expected 0.02, got {}",
+            rets[1]
+        );
+        assert!(
+            (eq[1] - 1.10 * 1.02).abs() < 1e-12,
+            "CE1 eq[1] expected {}, got {}",
+            1.10 * 1.02,
+            eq[1]
+        );
+    }
+
+    #[test]
+    fn test_walkforward_pnl_long_nan_preserves_short_ce2() {
+        // CE2: long leg on NaN bar alongside short leg must NOT zero entire portfolio
+        // or flip short leg to long; remaining [-0.5, 0.0] scales to [-1.0, 0.0].
+        let returns = vec![0.10, f64::NAN, 0.05, 0.02];
+        let weights = vec![-0.5, 1.5];
+        let (rets, eq, _tos, _drag) =
+            backtest_walkforward_pnl_impl(&returns, 2, 2, &weights, 1, &[0], 0.0, None).unwrap();
+        assert!(
+            (rets[0] + 0.10).abs() < 1e-12,
+            "CE2 day 0 return expected -0.10, got {}",
+            rets[0]
+        );
+        assert!(
+            (eq[0] - 0.90).abs() < 1e-12,
+            "CE2 eq[0] expected 0.90, got {}",
+            eq[0]
+        );
+        // After day 0 drift: w[0] = -1.0 * 1.10 / 0.90; day 1 ret = w[0] * 0.05; eq[1] = 0.845
+        assert!(
+            (eq[1] - 0.845).abs() < 1e-12,
+            "CE2 eq[1] expected 0.845, got {}",
+            eq[1]
+        );
+    }
+
+    #[test]
+    fn test_walkforward_pnl_neutral_remaining_nan_preserves_gross() {
+        // Market-neutral remaining legs [-0.5, 0.5] after leg 2 NaN preserve gross exposure 1.5
+        let returns = vec![0.10, 0.02, f64::NAN];
+        let weights = vec![-0.5, 0.5, 0.5];
+        let (rets, eq, _tos, _drag) =
+            backtest_walkforward_pnl_impl(&returns, 1, 3, &weights, 1, &[0], 0.0, None).unwrap();
+        // Scaled weights: [-0.75, 0.75, 0.0] -> ret = -0.075 + 0.015 = -0.06
+        assert!((rets[0] + 0.06).abs() < 1e-12, "got {}", rets[0]);
+        assert!((eq[0] - 0.94).abs() < 1e-12, "got {}", eq[0]);
+    }
+
+    #[test]
+    fn test_walkforward_pnl_cost_bps_upper_bound_zero_turnover_ce3() {
+        // CE3: cost_bps >= 10000.0 must be rejected upfront even when turnover == 0.0
+        for bad_cost in [10_000.0, 15_000.0, f64::INFINITY, f64::NAN, -1.0] {
+            assert!(
+                backtest_walkforward_pnl_impl(
+                    &[0.01],
+                    1,
+                    1,
+                    &[1.0],
+                    1,
+                    &[0],
+                    bad_cost,
+                    Some(&[1.0]),
+                )
+                .is_err(),
+                "CE3 expected Err for cost_bps={bad_cost} with zero turnover"
             );
         }
     }
