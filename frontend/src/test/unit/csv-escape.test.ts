@@ -17,6 +17,28 @@ describe('escapeCsvCell (CSV injection + quoting — 04-B6/04-B5)', () => {
     expect(escapeCsvCell(-12.34)).toBe('"-12.34"');
   });
 
+  it('preserves valid signed and unsigned scientific notation without a leading quote', () => {
+    expect(escapeCsvCell('-5e-324')).toBe('"-5e-324"');
+    expect(escapeCsvCell('-1e-7')).toBe('"-1e-7"');
+    expect(escapeCsvCell('-1e+21')).toBe('"-1e+21"');
+    expect(escapeCsvCell('+1.5E-4')).toBe('"+1.5E-4"');
+    expect(escapeCsvCell('1e-7')).toBe('"1e-7"');
+  });
+
+  it('still escapes malformed scientific notation strings', () => {
+    expect(escapeCsvCell('-1e')).toBe(`"'-1e"`);
+    expect(escapeCsvCell('-1e+')).toBe(`"'-1e+"`);
+    expect(escapeCsvCell('-1e+2+3')).toBe(`"'-1e+2+3"`);
+  });
+
+  it('prefixes full-width Unicode formula-trigger characters with a single quote', () => {
+    expect(escapeCsvCell('＝SUM(A1)')).toBe(`"'＝SUM(A1)"`);
+    expect(escapeCsvCell('＋1')).toBe(`"'＋1"`);
+    expect(escapeCsvCell('－1')).toBe(`"'－1"`);
+    expect(escapeCsvCell('＠cmd')).toBe(`"'＠cmd"`);
+    expect(escapeCsvCell(' ＝SUM(A1)')).toBe(`"' ＝SUM(A1)"`);
+  });
+
   it('always quotes and doubles embedded quotes', () => {
     expect(escapeCsvCell('say "hi"')).toBe('"say ""hi"""');
   });
