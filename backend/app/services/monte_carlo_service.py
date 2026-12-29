@@ -238,7 +238,7 @@ def _simulate_bootstrap(
             chunks.append(arr)
             total += arr.size
         seq = np.concatenate(chunks)[:steps]
-        paths[i, 1:] = initial_value * np.cumprod(1.0 + seq)
+        paths[i, 1:] = initial_value * np.cumprod(np.maximum(1.0 + seq, 0.0))
     return paths
 
 
@@ -749,8 +749,13 @@ def simulate_real_post_tax_goal(
         raise ValueError("ltcg_annual_exemption_inr must be non-negative")
     if requested_sims < 1:
         raise ValueError("n_simulations must be positive")
-    if inflation_pct is not None and not np.isfinite(float(inflation_pct)):
-        raise ValueError("inflation_pct must be finite")
+    if inflation_pct is not None:
+        try:
+            infl_val = float(inflation_pct)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("inflation_pct must be finite and greater than -100.0") from exc
+        if not np.isfinite(infl_val) or infl_val <= -100.0:
+            raise ValueError("inflation_pct must be finite and greater than -100.0")
 
     n_sims = min(requested_sims, 10_000)
     warnings: list[str] = []
@@ -760,6 +765,8 @@ def simulate_real_post_tax_goal(
         risk_free_rate_pct,
         risk_free_source,
     ) = _resolve_macro_assumptions(inflation_pct, lake, warnings)
+    if not np.isfinite(resolved_inflation_pct) or resolved_inflation_pct <= -100.0:
+        raise ValueError("inflation_pct must be finite and greater than -100.0")
 
     total_months = horizon * 12
     dt = 1.0 / 12.0

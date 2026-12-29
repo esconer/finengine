@@ -398,6 +398,11 @@ class VolatilityService:
             # know. Withhold, and let the caller publish its own reason.
             return None
 
+        if not np.isfinite(decay) or decay <= 0.0 or decay >= 1.0:
+            raise ValueError(
+                f"decay must be finite and strictly between 0 and 1, got {decay!r}"
+            )
+
         # Vectorized exponential weights: (1 - lambda) * lambda^(N-1-t)
         weights = (1.0 - decay) * (decay ** np.arange(n)[::-1])
         weights_sum = weights.sum()
@@ -582,6 +587,10 @@ class VolatilityService:
                 persistence = float(beta_sum)
             else:
                 persistence = float(alpha_sum + beta_sum)
+            if not np.isfinite(persistence) or persistence >= 1.0:
+                raise ValueError(
+                    f"{model_label} fit is non-stationary (persistence={persistence:.6f} >= 1.0)"
+                )
 
             params: Dict[str, Any] = {
                 "omega": omega,
@@ -684,7 +693,9 @@ class VolatilityService:
         if not windows:
             # None or [] both mean "use defaults" — windows[0] / window_results[0]
             # below would IndexError on an empty list.
-            windows = DEFAULT_CONE_WINDOWS
+            windows = list(DEFAULT_CONE_WINDOWS)
+        else:
+            windows = sorted(windows)
 
         if not isinstance(returns, pd.Series):
             returns = pd.Series(returns)

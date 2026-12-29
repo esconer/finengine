@@ -1367,6 +1367,8 @@ def _black_litterman_posterior(
     ``Omega_kk = ((1 - c_k) / c_k) * (P tau Sigma P^T)_kk`` (clamped at
     ``1e-10`` when ``c_k == 1.0`` for numerical stability).
     """
+    if not np.isfinite(tau) or tau < 0.0:
+        raise ValueError(f"tau must be finite and non-negative, got {tau!r}")
     tau_sigma = tau * cov_ann
     base_diag = np.diag(P @ tau_sigma @ P.T)
     if confidences is None:
