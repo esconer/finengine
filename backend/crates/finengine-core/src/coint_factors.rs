@@ -38,9 +38,11 @@ pub(crate) fn ols_cointegration_spread_impl(
         return Ok(None);
     }
 
-    // Exact dispersion guard on x
+    // Exact dispersion guard on x + scale tracking for scale-invariant OLS/ADF
     let mut min_x = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
+    let mut x_scale = 0.0_f64;
+    let mut y_scale = 0.0_f64;
     let mut sum_x = 0.0_f64;
     let mut sum_y = 0.0_f64;
     for (&yi, &xi) in y.iter().zip(x.iter()) {
@@ -50,10 +52,12 @@ pub(crate) fn ols_cointegration_spread_impl(
         if xi > max_x {
             max_x = xi;
         }
+        x_scale = x_scale.max(xi.abs());
+        y_scale = y_scale.max(yi.abs());
         sum_x += xi;
         sum_y += yi;
     }
-    if !(max_x > min_x) {
+    if !(max_x > min_x) || x_scale <= 0.0 || y_scale <= 0.0 || !x_scale.is_finite() || !y_scale.is_finite() {
         return Ok(None);
     }
 
@@ -64,12 +68,17 @@ pub(crate) fn ols_cointegration_spread_impl(
         return Ok(None);
     }
 
+    let inv_x_scale = 1.0 / x_scale;
+    let inv_y_scale = 1.0 / y_scale;
+    let mean_xs = mean_x * inv_x_scale;
+    let mean_ys = mean_y * inv_y_scale;
+
     let mut s_xx = 0.0_f64;
     let mut s_xy = 0.0_f64;
     let mut s_yy = 0.0_f64;
     for (&yi, &xi) in y.iter().zip(x.iter()) {
-        let dx = xi - mean_x;
-        let dy = yi - mean_y;
+        let dx = xi * inv_x_scale - mean_xs;
+        let dy = yi * inv_y_scale - mean_ys;
         s_xx += dx * dx;
         s_xy += dx * dy;
         s_yy += dy * dy;
@@ -78,46 +87,51 @@ pub(crate) fn ols_cointegration_spread_impl(
         return Ok(None);
     }
 
-    let beta = s_xy / s_xx;
+    let beta_scaled = s_xy / s_xx;
+    let beta = beta_scaled * (y_scale * inv_x_scale);
     let alpha = mean_y - beta * mean_x;
     if !beta.is_finite() || !alpha.is_finite() {
         return Ok(None);
     }
 
     let mut residuals = Vec::with_capacity(n);
-    let mut ss_res = 0.0_f64;
+    let mut res_scaled = Vec::with_capacity(n);
+    let mut ss_res_s = 0.0_f64;
+    let alpha_s = mean_ys - beta_scaled * mean_xs;
     for (&yi, &xi) in y.iter().zip(x.iter()) {
+        let es = yi * inv_y_scale - (alpha_s + beta_scaled * (xi * inv_x_scale));
         let e = yi - (alpha + beta * xi);
-        if !e.is_finite() {
+        if !es.is_finite() || !e.is_finite() {
             return Ok(None);
         }
-        ss_res += e * e;
+        ss_res_s += es * es;
+        res_scaled.push(es);
         residuals.push(e);
     }
 
-    // Collinear / zero-variance spread guard (absolute & relative to y variance)
-    if !ss_res.is_finite() || ss_res <= SPREAD_EPS {
+    // Collinear / zero-variance spread guard (scale-invariant via y_scale normalization)
+    if !ss_res_s.is_finite() || ss_res_s <= SPREAD_EPS {
         return Ok(None);
     }
-    if s_yy > 0.0 && ss_res <= SPREAD_EPS * s_yy {
+    if s_yy > 0.0 && ss_res_s <= SPREAD_EPS * s_yy {
         return Ok(None);
     }
 
     let r_squared = if s_yy > VAR_EPS {
-        (1.0 - ss_res / s_yy).clamp(0.0, 1.0)
+        (1.0 - ss_res_s / s_yy).clamp(0.0, 1.0)
     } else {
         0.0
     };
 
-    // Dickey-Fuller AR(1) regression on residuals (no intercept, since OLS residuals are zero-mean):
+    // Dickey-Fuller AR(1) regression on normalized residuals (no intercept, since OLS residuals are zero-mean):
     //   delta_e_t = gamma * e_{t-1} + u_t,  t = 1..n  (m = n - 1 observations, dof = n - 2)
     let m = n - 1;
     let dof = (m - 1) as f64; // >= 3 since n >= 5
     let mut sum_lag2 = 0.0_f64;
     let mut sum_lag_diff = 0.0_f64;
     for t in 1..n {
-        let lag = residuals[t - 1];
-        let diff = residuals[t] - lag;
+        let lag = res_scaled[t - 1];
+        let diff = res_scaled[t] - lag;
         sum_lag2 += lag * lag;
         sum_lag_diff += lag * diff;
     }
@@ -132,8 +146,8 @@ pub(crate) fn ols_cointegration_spread_impl(
 
     let mut rss = 0.0_f64;
     for t in 1..n {
-        let lag = residuals[t - 1];
-        let diff = residuals[t] - lag;
+        let lag = res_scaled[t - 1];
+        let diff = res_scaled[t] - lag;
         let u = diff - gamma * lag;
         rss += u * u;
     }
@@ -208,6 +222,8 @@ pub(crate) fn rolling_factor_regression_impl(
             let mut sum_y = 0.0_f64;
             let mut min_x = f64::INFINITY;
             let mut max_x = f64::NEG_INFINITY;
+            let mut x_scale = 0.0_f64;
+            let mut y_scale = 0.0_f64;
 
             for (&yi, &xi) in y_win.iter().zip(x_win.iter()) {
                 if !yi.is_finite() || !xi.is_finite() {
@@ -219,22 +235,31 @@ pub(crate) fn rolling_factor_regression_impl(
                 if xi > max_x {
                     max_x = xi;
                 }
+                x_scale = x_scale.max(xi.abs());
+                y_scale = y_scale.max(yi.abs());
                 sum_x += xi;
                 sum_y += yi;
             }
-            if !(max_x > min_x) {
+            if !(max_x > min_x) || x_scale <= 0.0 || !x_scale.is_finite() || !y_scale.is_finite() {
                 return (f64::NAN, f64::NAN, f64::NAN);
+            }
+            if y_scale == 0.0 {
+                return (0.0, 0.0, 0.0);
             }
 
             let mean_x = sum_x / w_f;
             let mean_y = sum_y / w_f;
+            let inv_x_scale = 1.0 / x_scale;
+            let inv_y_scale = 1.0 / y_scale;
+            let mean_xs = mean_x * inv_x_scale;
+            let mean_ys = mean_y * inv_y_scale;
             let mut s_xx = 0.0_f64;
             let mut s_xy = 0.0_f64;
             let mut s_yy = 0.0_f64;
 
             for (&yi, &xi) in y_win.iter().zip(x_win.iter()) {
-                let dx = xi - mean_x;
-                let dy = yi - mean_y;
+                let dx = xi * inv_x_scale - mean_xs;
+                let dy = yi * inv_y_scale - mean_ys;
                 s_xx += dx * dx;
                 s_xy += dx * dy;
                 s_yy += dy * dy;
@@ -244,19 +269,21 @@ pub(crate) fn rolling_factor_regression_impl(
                 return (f64::NAN, f64::NAN, f64::NAN);
             }
 
-            let beta = s_xy / s_xx;
+            let beta_scaled = s_xy / s_xx;
+            let beta = beta_scaled * (y_scale * inv_x_scale);
             let alpha = mean_y - beta * mean_x;
             if !beta.is_finite() || !alpha.is_finite() {
                 return (f64::NAN, f64::NAN, f64::NAN);
             }
 
-            let mut ss_res = 0.0_f64;
+            let alpha_s = mean_ys - beta_scaled * mean_xs;
+            let mut ss_res_s = 0.0_f64;
             for (&yi, &xi) in y_win.iter().zip(x_win.iter()) {
-                let e = yi - (alpha + beta * xi);
-                ss_res += e * e;
+                let es = yi * inv_y_scale - (alpha_s + beta_scaled * (xi * inv_x_scale));
+                ss_res_s += es * es;
             }
             let r_squared = if s_yy > VAR_EPS {
-                (1.0 - ss_res / s_yy).clamp(0.0, 1.0)
+                (1.0 - ss_res_s / s_yy).clamp(0.0, 1.0)
             } else {
                 0.0
             };
@@ -836,5 +863,68 @@ mod tests {
         assert!(batch_ou_adf_screen_impl(&flat, n, 4, -1.0, -2.5, 0).is_err());
         assert!(batch_ou_adf_screen_impl(&flat, n, 4, 25.0, f64::NAN, 0).is_err());
         assert!(batch_ou_adf_screen_impl(&flat, n, 4, 25.0, -2.5, 2).is_err());
+    }
+
+    #[test]
+    fn test_ols_and_rolling_factor_scale_invariance_1e_neg11() {
+        let n = 60;
+        let x_base: Vec<f64> = (0..n).map(|i| 100.0 + (i as f64) * 0.5).collect();
+        let spread: Vec<f64> = (0..n)
+            .map(|i| {
+                let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                sign * (0.4 + 0.1 * ((i % 5) as f64))
+            })
+            .collect();
+        let y_base: Vec<f64> = x_base
+            .iter()
+            .zip(spread.iter())
+            .map(|(&xi, &ei)| 1.5 + 2.0 * xi + ei)
+            .collect();
+
+        let (a0, b0, r0, r2_0, t0) = ols_cointegration_spread_impl(&y_base, &x_base)
+            .unwrap()
+            .expect("base OLS should succeed");
+
+        let scale = 1.0e-11_f64;
+        let x_s: Vec<f64> = x_base.iter().map(|&v| v * scale).collect();
+        let y_s: Vec<f64> = y_base.iter().map(|&v| v * scale).collect();
+        let (as_, bs, rs, r2_s, ts) = ols_cointegration_spread_impl(&y_s, &x_s)
+            .unwrap()
+            .expect("scaled OLS should not be dropped");
+        assert!((bs - b0).abs() < 1.0e-10, "beta mismatch: {} vs {}", bs, b0);
+        assert!(
+            (as_ / scale - a0).abs() < 1.0e-6,
+            "alpha mismatch: {} vs {}",
+            as_ / scale,
+            a0
+        );
+        assert!((r2_s - r2_0).abs() < 1.0e-10, "r2 mismatch: {} vs {}", r2_s, r2_0);
+        assert!((ts - t0).abs() < 1.0e-9, "adf_t mismatch: {} vs {}", ts, t0);
+        assert!((rs[0] / scale - r0[0]).abs() < 1.0e-9);
+
+        // Rolling factor regression at 1e-11 scale
+        let rf_x: Vec<f64> = [0.01, -0.02, 0.03, -0.01, 0.02, 0.04, -0.03, 0.01]
+            .iter()
+            .map(|&v| v * scale)
+            .collect();
+        let rf_y: Vec<f64> = rf_x.iter().map(|&xi| 0.002 * scale + 1.25 * xi).collect();
+        let (alphas, betas, r2s) = rolling_factor_regression_impl(&rf_y, &rf_x, 4).unwrap();
+        for i in 3..rf_x.len() {
+            assert!(
+                betas[i].is_finite() && (betas[i] - 1.25).abs() < 1.0e-10,
+                "rolling beta[{i}]={}",
+                betas[i]
+            );
+            assert!(
+                alphas[i].is_finite() && (alphas[i] / scale - 0.002).abs() < 1.0e-10,
+                "rolling alpha[{i}]={}",
+                alphas[i]
+            );
+            assert!(
+                r2s[i].is_finite() && (r2s[i] - 1.0).abs() < 1.0e-10,
+                "rolling r2[{i}]={}",
+                r2s[i]
+            );
+        }
     }
 }

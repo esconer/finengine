@@ -27,8 +27,9 @@ pub(crate) fn compute_drawdown_series_impl(returns: &[f64]) -> DrawdownSeriesRes
     let n = returns.len();
     let mut series = Vec::with_capacity(n);
 
-    let mut equity = 1.0_f64;
-    let mut running_peak = 1.0_f64;
+    let mut log_eq = 0.0_f64;
+    let mut log_peak = 0.0_f64;
+    let mut bankrupt = false;
     let mut running_peak_idx: usize = 0;
 
     let mut max_dd = 0.0_f64;
@@ -44,22 +45,30 @@ pub(crate) fn compute_drawdown_series_impl(returns: &[f64]) -> DrawdownSeriesRes
         } else {
             0.0
         };
-        let next_equity = equity * (1.0 + r);
-        if next_equity.is_finite() {
-            equity = next_equity;
+        let step = 1.0 + r;
+        if bankrupt || step <= 0.0 {
+            bankrupt = true;
+            cur_duration += 1;
+            if cur_duration > max_duration {
+                max_duration = cur_duration;
+            }
+            if -1.0 < max_dd {
+                max_dd = -1.0;
+                best_peak_idx = running_peak_idx;
+                best_trough_idx = i;
+            }
+            series.push(-1.0);
+            continue;
         }
 
-        if equity >= running_peak {
-            running_peak = equity;
+        log_eq += r.ln_1p();
+        if log_eq >= log_peak {
+            log_peak = log_eq;
             running_peak_idx = i;
             cur_duration = 0;
             series.push(0.0);
         } else {
-            let dd = if running_peak > 0.0 && running_peak.is_finite() {
-                ((equity / running_peak) - 1.0).clamp(-1.0, 0.0)
-            } else {
-                0.0
-            };
+            let dd = (log_eq - log_peak).exp_m1().clamp(-1.0, 0.0);
             cur_duration += 1;
             if cur_duration > max_duration {
                 max_duration = cur_duration;
@@ -195,7 +204,8 @@ pub(crate) fn compute_rolling_sharpe_vol_impl(
             continue;
         }
 
-        if var <= 1.0e-30 * (mean * mean + 1.0) {
+        let all_equal = slice.iter().all(|&v| v == slice[0]);
+        if all_equal || var <= 0.0 || var <= 1.0e-30 * mean * mean {
             roll_vol[i] = 0.0;
             roll_sharpe[i] = f64::NAN;
             continue;
@@ -205,7 +215,7 @@ pub(crate) fn compute_rolling_sharpe_vol_impl(
         let ann_vol = std_daily * sqrt_ann;
         roll_vol[i] = if ann_vol.is_finite() { ann_vol } else { f64::NAN };
 
-        if std_daily > 1.0e-15 && ann_vol.is_finite() {
+        if std_daily > 0.0 && ann_vol.is_finite() {
             let sr = ((mean - rf_daily) / std_daily) * sqrt_ann;
             roll_sharpe[i] = if sr.is_finite() { sr } else { f64::NAN };
         } else {
@@ -338,7 +348,7 @@ pub(crate) fn compute_tear_sheet_metrics_impl(
     let mut wins: usize = 0;
     let mut gross_profit = 0.0_f64;
     let mut gross_loss = 0.0_f64;
-    let mut total_growth = 1.0_f64;
+    let mut sum_log_growth = 0.0_f64;
     let mut wiped_out = false;
 
     for &r in &clean {
@@ -349,21 +359,20 @@ pub(crate) fn compute_tear_sheet_metrics_impl(
         } else if r < 0.0 {
             gross_loss += -r;
         }
-        let step = 1.0 + r.max(-1.0);
-        if step <= 0.0 {
+        let r_clamped = r.max(-1.0);
+        if 1.0 + r_clamped <= 0.0 {
             wiped_out = true;
-            total_growth = 0.0;
         } else if !wiped_out {
-            total_growth *= step;
+            sum_log_growth += r_clamped.ln_1p();
         }
     }
 
     let mean_daily = sum_r / n_f;
     let years = n_f / annualization;
-    let cagr = if wiped_out || total_growth <= 0.0 {
+    let cagr = if wiped_out {
         -1.0
-    } else if years > 0.0 && total_growth.is_finite() {
-        let v = total_growth.powf(1.0 / years) - 1.0;
+    } else if years > 0.0 && sum_log_growth.is_finite() {
+        let v = (sum_log_growth / years).exp_m1();
         if v.is_finite() { v } else { f64::NAN }
     } else {
         f64::NAN
@@ -371,16 +380,24 @@ pub(crate) fn compute_tear_sheet_metrics_impl(
 
     // Sample volatility (ddof = 1) & Sharpe
     let annualized_vol = if n >= 2 {
-        let ss: f64 = clean
-            .iter()
-            .map(|&r| {
-                let d = r - mean_daily;
-                d * d
-            })
-            .sum();
-        let var = (ss / (n_f - 1.0)).max(0.0);
-        let v = var.sqrt() * sqrt_ann;
-        if v.is_finite() { v } else { f64::NAN }
+        if clean.iter().all(|&r| r == clean[0]) {
+            0.0
+        } else {
+            let ss: f64 = clean
+                .iter()
+                .map(|&r| {
+                    let d = r - mean_daily;
+                    d * d
+                })
+                .sum();
+            let var = (ss / (n_f - 1.0)).max(0.0);
+            if var <= 1.0e-30 * mean_daily * mean_daily {
+                0.0
+            } else {
+                let v = var.sqrt() * sqrt_ann;
+                if v.is_finite() { v } else { f64::NAN }
+            }
+        }
     } else {
         f64::NAN
     };
@@ -747,6 +764,63 @@ mod tests {
             "expected {}, got {}",
             expected_vol_4,
             vol[4]
+        );
+    }
+
+    #[test]
+    fn test_drawdown_series_overflow_and_bankruptcy() {
+        let (series, max_dd, peak_i, trough_i, max_dur) =
+            compute_drawdown_series_impl(&[1.0e308, 1.0e10, -0.5]);
+        assert_eq!(series.len(), 3);
+        assert!(series.iter().all(|&d| d.is_finite()));
+        assert!((series[0] - 0.0).abs() < 1.0e-12);
+        assert!((series[1] - 0.0).abs() < 1.0e-12);
+        assert!((series[2] + 0.5).abs() < 1.0e-12, "got {}", series[2]);
+        assert!((max_dd + 0.5).abs() < 1.0e-12);
+        assert_eq!((peak_i, trough_i, max_dur), (1, 2, 1));
+
+        // Bankruptcy preserved
+        let (sb, mdb, _, _, _) = compute_drawdown_series_impl(&[-0.2, -1.0, 0.5]);
+        assert!((sb[0] + 0.2).abs() < 1.0e-12);
+        assert!((sb[1] + 1.0).abs() < 1.0e-12);
+        assert!((sb[2] + 1.0).abs() < 1.0e-12);
+        assert!((mdb + 1.0).abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn test_rolling_sharpe_vol_tiny_scale_1e_neg16() {
+        let rets = vec![1.0e-16, -1.0e-16, 1.0e-16, -1.0e-16];
+        let (vol, sr) = compute_rolling_sharpe_vol_impl(&rets, 3, 0.0, 252.0);
+        assert!(vol[2].is_finite() && vol[2] > 0.0, "got vol[2]={}", vol[2]);
+        assert!(vol[3].is_finite() && vol[3] > 0.0, "got vol[3]={}", vol[3]);
+        assert!(sr[2].is_finite(), "got sr[2]={}", sr[2]);
+        assert!(sr[3].is_finite(), "got sr[3]={}", sr[3]);
+    }
+
+    #[test]
+    fn test_tear_sheet_constant_vol_and_cagr_overflow() {
+        let constant = vec![0.01; 20];
+        let m_const = compute_tear_sheet_metrics_impl(&constant, None, 0.0, 252.0);
+        assert_eq!(
+            m_const["annualized_vol"], 0.0,
+            "expected exact 0.0 vol for constant returns, got {}",
+            m_const["annualized_vol"]
+        );
+        assert!(m_const["sharpe"].is_nan());
+
+        let long_gain = vec![0.10; 10_000];
+        let m_gain = compute_tear_sheet_metrics_impl(&long_gain, None, 0.0, 252.0);
+        let expected_cagr = 1.1_f64.powf(252.0) - 1.0;
+        assert!(
+            m_gain["cagr"].is_finite(),
+            "expected finite CAGR, got {}",
+            m_gain["cagr"]
+        );
+        assert!(
+            (m_gain["cagr"] - expected_cagr).abs() / expected_cagr < 1.0e-10,
+            "expected {}, got {}",
+            expected_cagr,
+            m_gain["cagr"]
         );
     }
 }

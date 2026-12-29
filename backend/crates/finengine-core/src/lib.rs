@@ -159,6 +159,18 @@ fn simulate_gbm_checkpoints_impl(
     if dt < 0.0 {
         return Err(format!("dt must be non-negative, got {}", dt));
     }
+    if sigma_annual < 0.0 {
+        return Err(format!(
+            "sigma_annual must be non-negative, got {}",
+            sigma_annual
+        ));
+    }
+    if initial_value <= 0.0 {
+        return Err(format!(
+            "initial_value must be positive, got {}",
+            initial_value
+        ));
+    }
     let expected_len = num_paths
         .checked_mul(steps)
         .ok_or_else(|| "num_paths * steps overflowed usize".to_string())?;
@@ -168,6 +180,9 @@ fn simulate_gbm_checkpoints_impl(
             shocks_flat.len(),
             expected_len
         ));
+    }
+    if shocks_flat.iter().any(|z| !z.is_finite()) {
+        return Err("shocks must contain only finite values".to_string());
     }
     for &cp in checkpoint_steps {
         if cp > steps {
@@ -188,10 +203,13 @@ fn simulate_gbm_checkpoints_impl(
 
     let drift = (mu_annual - 0.5 * sigma_annual * sigma_annual) * dt;
     let diffusion = sigma_annual * dt.sqrt();
+    if !drift.is_finite() || !diffusion.is_finite() {
+        return Err("GBM drift or diffusion overflowed to non-finite value".to_string());
+    }
 
     let results: Vec<(f64, Vec<f64>)> = (0..num_paths)
         .into_par_iter()
-        .map(|p| {
+        .map(|p| -> Result<(f64, Vec<f64>), String> {
             let row = &shocks_flat[p * steps..(p + 1) * steps];
             let mut cps = vec![0.0_f64; n_cp];
             let mut cp_ptr = 0usize;
@@ -204,9 +222,15 @@ fn simulate_gbm_checkpoints_impl(
             let mut log_acc = 0.0_f64;
             for (k, &shock) in row.iter().enumerate() {
                 log_acc += drift + diffusion * shock;
+                if !log_acc.is_finite() {
+                    return Err("GBM log wealth overflowed to non-finite value".to_string());
+                }
                 let step_num = k + 1;
                 if cp_ptr < n_cp && sorted_cps[cp_ptr].0 == step_num {
                     let val = initial_value * log_acc.exp();
+                    if !val.is_finite() {
+                        return Err("GBM wealth overflowed to non-finite value".to_string());
+                    }
                     while cp_ptr < n_cp && sorted_cps[cp_ptr].0 == step_num {
                         cps[sorted_cps[cp_ptr].1] = val;
                         cp_ptr += 1;
@@ -215,9 +239,12 @@ fn simulate_gbm_checkpoints_impl(
             }
 
             let terminal = initial_value * log_acc.exp();
-            (terminal, cps)
+            if !terminal.is_finite() {
+                return Err("GBM terminal wealth overflowed to non-finite value".to_string());
+            }
+            Ok((terminal, cps))
         })
-        .collect();
+        .collect::<Result<Vec<_>, String>>()?;
 
     let mut terminals = Vec::with_capacity(num_paths);
     let mut matrix = Vec::with_capacity(num_paths);
@@ -717,7 +744,7 @@ fn compute_xirr_impl(amounts: &[f64], day_offsets: &[f64]) -> Result<Option<f64>
         if !net_cf.is_finite() || !gross_abs.is_finite() {
             return Ok(None);
         }
-        if net_cf.abs() > 1.0e-12 * gross_abs.max(1.0) {
+        if gross_abs > 0.0 && net_cf.abs() > 1.0e-12 * gross_abs {
             nz_days.push(day);
             nz_amounts.push(net_cf);
         }
@@ -1255,5 +1282,54 @@ mod tests {
                 .unwrap();
         assert_eq!(terms, vec![100.0]);
         assert_eq!(cps, vec![vec![100.0, 100.0, 100.0]]);
+    }
+
+    #[test]
+    fn test_xirr_tiny_scale_1e_neg100() {
+        let rate = compute_xirr_impl(&[-1.0e-100, 1.5e-100], &[0.0, 365.0])
+            .unwrap()
+            .expect("expected valid XIRR for [-1e-100, 1.5e-100]");
+        assert!((rate - 0.5).abs() < 1.0e-12, "expected 0.5, got {}", rate);
+    }
+
+    #[test]
+    fn test_gbm_guards_sigma_initial_shocks_and_exp_overflow() {
+        // Negative sigma rejected
+        assert!(
+            simulate_gbm_checkpoints_impl(0.08, -0.2, 100.0, 0.01, 2, &[0.0, 0.0], 1, &[0, 2])
+                .is_err()
+        );
+        // Non-positive initial_value rejected
+        assert!(
+            simulate_gbm_checkpoints_impl(0.08, 0.2, 0.0, 0.01, 2, &[0.0, 0.0], 1, &[0, 2])
+                .is_err()
+        );
+        assert!(
+            simulate_gbm_checkpoints_impl(0.08, 0.2, -10.0, 0.01, 2, &[0.0, 0.0], 1, &[0, 2])
+                .is_err()
+        );
+        // Non-finite shocks rejected (including when dt == 0.0)
+        assert!(
+            simulate_gbm_checkpoints_impl(0.08, 0.2, 100.0, 0.01, 2, &[0.0, f64::NAN], 1, &[0, 2])
+                .is_err()
+        );
+        assert!(
+            simulate_gbm_checkpoints_impl(
+                0.08,
+                0.2,
+                100.0,
+                0.0,
+                2,
+                &[f64::INFINITY, 0.0],
+                1,
+                &[0, 2]
+            )
+            .is_err()
+        );
+        // exp() / wealth overflow rejected
+        assert!(
+            simulate_gbm_checkpoints_impl(0.08, 0.2, 100.0, 1.0, 1, &[10_000.0], 1, &[1])
+                .is_err()
+        );
     }
 }

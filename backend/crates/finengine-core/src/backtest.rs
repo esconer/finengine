@@ -183,7 +183,7 @@ pub(crate) fn backtest_walkforward_pnl_impl(
                         current_weights[j] = 0.0;
                     }
                 }
-                if rem_sum.abs() > WEALTH_EPS {
+                if rem_sum.abs() > WEALTH_EPS && rem_sum.abs() >= 0.1 * rem_gross {
                     let scale = 1.0 / rem_sum.abs();
                     for w in &mut current_weights {
                         *w *= scale;
@@ -562,5 +562,24 @@ mod tests {
                 "CE3 expected Err for cost_bps={bad_cost} with zero turnover"
             );
         }
+    }
+
+    #[test]
+    fn test_walkforward_pnl_near_zero_net_sum_nan_avoids_leverage_explosion() {
+        // Weights [-0.5, 0.51, 0.5], leg 2 NaN -> rem = [-0.5, 0.51, 0.0]
+        // rem_sum = 0.01, rem_gross = 1.01, orig_gross = 1.51.
+        // |rem_sum| = 0.01 < 0.1 * 1.01 -> must scale by orig_gross / rem_gross, NOT 1 / 0.01 = 100x.
+        let returns = vec![0.02, -0.02, f64::NAN];
+        let weights = vec![-0.5, 0.51, 0.5];
+        let (rets, _eq, _tos, _drag) =
+            backtest_walkforward_pnl_impl(&returns, 1, 3, &weights, 1, &[0], 0.0, None).unwrap();
+        let scale = 1.51_f64 / 1.01_f64;
+        let expected_ret = (-0.5 * scale) * 0.02 + (0.51 * scale) * (-0.02);
+        assert!(
+            (rets[0] - expected_ret).abs() < 1.0e-12,
+            "expected gross-preserving return {}, got {}",
+            expected_ret,
+            rets[0]
+        );
     }
 }
