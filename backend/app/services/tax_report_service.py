@@ -26,7 +26,7 @@ from collections import defaultdict
 from datetime import date
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import false, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.ledger import PortfolioTransaction
@@ -40,6 +40,7 @@ from app.services.ledger_service import (
     _INDIAN_STCG_TAX_RATE_PRE_BUDGET2024,
     _parse_indian_fy,
     generate_indian_tax_report,
+    resolve_portfolio_ticker_scope,
 )
 
 SEC_194_DIVIDEND_THRESHOLD_PRE_FY2526_INR = 5000.0
@@ -380,6 +381,8 @@ async def compute_dividend_tds_summary(
     normalized_fy, start_dt, end_dt = _parse_indian_fy(fy)
     fy_short = _format_fy_short(normalized_fy)
 
+    ticker_scope = await resolve_portfolio_ticker_scope(db, portfolio_id)
+
     stmt = (
         select(PortfolioTransaction)
         .where(
@@ -389,6 +392,11 @@ async def compute_dividend_tds_summary(
         )
         .order_by(PortfolioTransaction.trade_date.asc(), PortfolioTransaction.id.asc())
     )
+    if ticker_scope is not None:
+        if ticker_scope:
+            stmt = stmt.where(PortfolioTransaction.ticker.in_(ticker_scope))
+        else:
+            stmt = stmt.where(false())
     result = await db.execute(stmt)
     txns = result.scalars().all()
 

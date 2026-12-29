@@ -378,11 +378,29 @@ async def build_family_consolidated_view(
     # Propagate known per-ticker unit prices across legs of the same canonical
     # ticker so mixed priced/unpriced overlapping holdings stay consistent
     # across portfolios, consolidated_holdings, and sector_allocation.
-    known_unit_price: dict[str, float] = {}
+    priced_legs_acc: dict[str, dict[str, list[float]]] = {}
     for _, _, positions in portfolio_bundles:
         for m in positions:
-            if m["unit_price"] is not None and m["ticker"] not in known_unit_price:
-                known_unit_price[m["ticker"]] = m["unit_price"]
+            unit_px = m["unit_price"]
+            if unit_px is None:
+                continue
+            acc = priced_legs_acc.setdefault(
+                m["ticker"],
+                {"weighted": [], "qtys": [], "prices": []},
+            )
+            qty = float(m["quantity"])
+            if qty > 0.0:
+                acc["weighted"].append(qty * unit_px)
+                acc["qtys"].append(qty)
+            acc["prices"].append(unit_px)
+
+    known_unit_price: dict[str, float] = {}
+    for tkr, acc in priced_legs_acc.items():
+        total_qty = math.fsum(acc["qtys"])
+        if total_qty > 0.0:
+            known_unit_price[tkr] = math.fsum(acc["weighted"]) / total_qty
+        elif acc["prices"]:
+            known_unit_price[tkr] = math.fsum(acc["prices"]) / float(len(acc["prices"]))
 
     for _, _, positions in portfolio_bundles:
         for m in positions:

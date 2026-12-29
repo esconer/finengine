@@ -18,7 +18,7 @@ from collections import defaultdict
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, false, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -1267,6 +1267,60 @@ def _resolve_lake_fmv_2018(
     return val if (math.isfinite(val) and val > 0.0) else None
 
 
+async def resolve_portfolio_ticker_scope(
+    db: AsyncSession,
+    portfolio_id: Union[int, str, None],
+) -> Optional[set[str]]:
+    """Resolve the set of ticker strings scoped to ``portfolio_id``.
+
+    Returns:
+    - ``None`` for the default single-ledger portfolio (``None``, ``""``,
+      ``"default"``, ``0``, ``"0"``, or legacy ``1`` when no ``FamilyPortfolio``
+      row with ``id == 1`` exists).
+    - A set of uppercase raw + canonical ticker strings for an existing
+      ``FamilyPortfolio`` row.
+    - An empty ``set()`` for any non-default or unknown portfolio id so callers
+      fail closed instead of leaking rows from another portfolio.
+    """
+    if portfolio_id is None:
+        return None
+    raw = str(portfolio_id).strip()
+    if not raw or raw.lower() in ("default", "p1"):
+        return None
+    try:
+        pid = int(raw)
+    except ValueError:
+        return set()
+    if pid == 0:
+        return None
+
+    from app.services.family_portfolio_service import (
+        FamilyPortfolio,
+        FamilyPosition,
+        ensure_family_portfolio_tables,
+    )
+
+    await ensure_family_portfolio_tables(db)
+    pf_row = (
+        await db.execute(select(FamilyPortfolio).where(FamilyPortfolio.id == pid))
+    ).scalar_one_or_none()
+    if pf_row is None:
+        return None if pid == 1 else set()
+
+    pos_res = await db.execute(
+        select(FamilyPosition.ticker).where(FamilyPosition.portfolio_id == pid)
+    )
+    tickers: set[str] = set()
+    for tk_raw in pos_res.scalars().all():
+        if not tk_raw:
+            continue
+        norm = str(tk_raw).strip().upper()
+        if norm:
+            tickers.add(norm)
+            tickers.add(canonical_ticker(norm))
+    return tickers
+
+
 async def generate_indian_tax_report(
     db: AsyncSession,
     portfolio_id: str,
@@ -1295,6 +1349,8 @@ async def generate_indian_tax_report(
                 base_tk = norm_tk.split(".")[0]
                 normalized_fmv.setdefault(base_tk, val)
 
+    ticker_scope = await resolve_portfolio_ticker_scope(db, portfolio_id)
+
     buy_txn = aliased(PortfolioTransaction)
     sell_txn = aliased(PortfolioTransaction)
     stmt = (
@@ -1312,6 +1368,11 @@ async def generate_indian_tax_report(
         .outerjoin(buy_txn, TaxLot.buy_transaction_id == buy_txn.id)
         .outerjoin(sell_txn, RealizedLotDisposal.sell_transaction_id == sell_txn.id)
     )
+    if ticker_scope is not None:
+        if ticker_scope:
+            stmt = stmt.where(RealizedLotDisposal.ticker.in_(ticker_scope))
+        else:
+            stmt = stmt.where(false())
 
     normalized_fy: Optional[str] = None
     fy_start_dt: Optional[datetime] = None

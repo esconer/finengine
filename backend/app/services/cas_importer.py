@@ -27,7 +27,7 @@ from app.services.ledger_service import LedgerValidationError, record_transactio
 
 _ISIN_RE = re.compile(r"\b(IN[EF][A-Z0-9]{9})\b")
 _FOLIO_RE = re.compile(
-    r"Folio\s*(?:No\.?|Number)?\s*[:#\-]?\s*([A-Za-z0-9][A-Za-z0-9/\-]{2,32})",
+    r"Folio\s*(?:No\.?|Number)?\s*[:#\-]?\s*([A-Za-z0-9][A-Za-z0-9/\-]{1,32})",
     re.IGNORECASE,
 )
 _DATE_PREFIX_RE = re.compile(
@@ -425,14 +425,27 @@ def parse_cas_pdf_bytes(pdf_bytes: bytes, *, password: str | None = None) -> Dic
     }
 
 
+_FOLIO_NOTE_RE = re.compile(r"(?:^|\|)\s*folio=([^|]+)", re.IGNORECASE)
+
+
+def _extract_folio_from_notes(notes: Optional[str]) -> str:
+    """Extract normalized folio identifier from persisted CAS transaction notes."""
+    if not notes:
+        return ""
+    match = _FOLIO_NOTE_RE.search(notes)
+    return match.group(1).strip().upper() if match else ""
+
+
 def _cas_dedup_signature(
     symbol: str,
     trade_date_iso: str,
     txn_type: str,
     quantity: float,
     price: float,
-) -> Tuple[str, str, str, str, str]:
+    folio: str = "",
+) -> Tuple[str, str, str, str, str, str]:
     return (
+        folio.strip().upper(),
         symbol.strip().upper(),
         trade_date_iso[:10],
         txn_type.strip().upper(),
@@ -479,7 +492,7 @@ async def import_cas_pdf(
     warnings: List[str] = list(parsed["warnings"])
 
     existing_res = await db.execute(select(PortfolioTransaction))
-    existing_sigs: set[Tuple[str, str, str, str, str]] = set()
+    existing_sigs: set[Tuple[str, str, str, str, str, str]] = set()
     existing_keys: set[str] = set()
     for row in existing_res.scalars().all():
         if row.idempotency_key:
@@ -492,6 +505,7 @@ async def import_cas_pdf(
                     row.txn_type,
                     float(row.quantity),
                     float(row.price),
+                    folio=_extract_folio_from_notes(row.notes),
                 )
             )
 
@@ -503,7 +517,7 @@ async def import_cas_pdf(
 
     duplicates_skipped = 0
     to_insert: List[Tuple[Dict[str, Any], str]] = []
-    seen_in_batch: set[Tuple[str, str, str, str, str]] = set()
+    seen_in_batch: set[Tuple[str, str, str, str, str, str]] = set()
 
     for item in ordered_txns:
         sig = _cas_dedup_signature(
@@ -512,6 +526,7 @@ async def import_cas_pdf(
             item["txn_type"],
             item["quantity"],
             item["price"],
+            folio=item["folio"],
         )
         idem_key = _cas_idempotency_key(
             portfolio_id,
