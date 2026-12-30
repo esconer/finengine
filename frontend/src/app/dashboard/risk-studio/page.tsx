@@ -746,7 +746,7 @@ export default function RiskStudioPage() {
             value={fmtPct(riskContribution?.portfolio_volatility_annualized)}
             icon={Activity}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('portfolio_volatility')} />
           </div>
         </div>
@@ -757,7 +757,7 @@ export default function RiskStudioPage() {
             value={fmtPct(tailRisk?.evt_pot_var_99 ?? tailRisk?.evt_var_99)}
             icon={Flame}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('evt_pot_var_99')} />
           </div>
         </div>
@@ -768,7 +768,7 @@ export default function RiskStudioPage() {
             value={fmtPct(tailRisk?.evt_pot_es_99 ?? tailRisk?.evt_es_99)}
             icon={ShieldAlert}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('evt_pot_es_99')} />
           </div>
         </div>
@@ -779,7 +779,7 @@ export default function RiskStudioPage() {
             value={correlation?.alert_level ?? 'N/A'}
             icon={Layers}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('correlation_regime')} />
           </div>
         </div>
