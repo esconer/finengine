@@ -743,10 +743,10 @@ export default function PortfolioManagePage() {
                                         <TrendingDown className="h-8 w-8 text-red-600" />
                                     )}
                                 </div>
-                                <div className="ml-4">
+                                <div className="ml-4 min-w-0">
                                     <p className="text-sm font-medium text-gray-500 dark:text-gray-400">Total Gain/Loss</p>
                                     <p className={cn(
-                                        'text-2xl font-semibold tabular-nums',
+                                        'text-xl xl:text-2xl font-semibold tabular-nums whitespace-nowrap',
                                         totalGainLoss >= 0 ? 'text-green-600' : 'text-red-600'
                                     )}>
                                         {totalGainLoss >= 0 ? '+' : ''}

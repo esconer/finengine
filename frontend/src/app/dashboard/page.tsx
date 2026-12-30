@@ -592,7 +592,7 @@ export default function DashboardSummary() {
             </p>
           )}
           {!analyticsLoading && volCardValue === null && (
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-2 px-1 leading-snug">
               Holding-window realized vol (√252 annualized) — needs ≥ 30 trading days
             </p>
           )}

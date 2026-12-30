@@ -72,7 +72,7 @@ export function RealtimeStatus() {
       data-testid="realtime-status"
       data-live-state={state}
       aria-label="Real-time connection status"
-      className="fixed bottom-4 left-4 z-40 flex items-center gap-2 rounded-lg border border-gray-200 bg-white/95 px-3 py-2 text-xs text-gray-700 shadow-sm dark:border-gray-700 dark:bg-gray-900/95 dark:text-gray-200"
+      className="pointer-events-none fixed bottom-2 right-2 md:bottom-4 md:left-4 md:right-auto z-40 flex items-center gap-1.5 md:gap-2 rounded-lg border border-gray-200 bg-white/90 px-2 py-1 md:px-3 md:py-2 text-[11px] md:text-xs text-gray-700 shadow-sm backdrop-blur-sm dark:border-gray-700 dark:bg-gray-900/90 dark:text-gray-200"
     >
       {state === 'connected' ? (
         <Activity className="h-3.5 w-3.5 text-emerald-500" />
