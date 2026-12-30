@@ -318,9 +318,22 @@ def _bench():
     )
 
 
+def _freeze_analytics_clock(monkeypatch, year=2026, month=9, day=25, hour=12):
+    from datetime import datetime as _dt
+    from app.api import analytics as _analytics_mod
+
+    class _FrozenClock(_dt):
+        @classmethod
+        def now(cls, tz=None):
+            return _dt(year, month, day, hour, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(_analytics_mod, "datetime", _FrozenClock)
+
+
 @pytest.mark.asyncio
-async def test_default_response_is_still_the_bare_array():
+async def test_default_response_is_still_the_bare_array(monkeypatch):
     """Six existing consumers assume an array; the default must not change."""
+    _freeze_analytics_clock(monkeypatch)
     dates = _bdays(40)
 
     result = await get_performance_history(
@@ -350,7 +363,8 @@ async def test_query_placeholder_is_not_treated_as_an_opt_in():
 
 
 @pytest.mark.asyncio
-async def test_opt_in_returns_the_envelope():
+async def test_opt_in_returns_the_envelope(monkeypatch):
+    _freeze_analytics_clock(monkeypatch)
     dates = _bdays(40)
 
     result = await get_performance_history(
@@ -371,15 +385,7 @@ async def test_opt_in_returns_the_envelope():
 @pytest.mark.asyncio
 async def test_opt_in_envelope_reports_a_stale_short_delivery(monkeypatch):
     """The v3 dashboard shape: 90 requested, far fewer delivered, 3 days stale."""
-    from datetime import datetime as _dt
-    from app.api import analytics as _analytics_mod
-
-    class _FrozenClock(_dt):
-        @classmethod
-        def now(cls, tz=None):
-            return _dt(2026, 9, 25, 12, 0, 0, tzinfo=tz)
-
-    monkeypatch.setattr(_analytics_mod, "datetime", _FrozenClock)
+    _freeze_analytics_clock(monkeypatch)
     dates = _bdays(20, end="2026-09-22")
     position = _position("AAA.NS", added_on=pd.Timestamp("2026-08-20").to_pydatetime())
 

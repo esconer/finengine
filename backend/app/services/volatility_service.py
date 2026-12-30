@@ -188,6 +188,7 @@ def _percentile_rank_basis(
 
 _VALID_VOL_MODELS = frozenset({"garch", "gjr_garch", "egarch"})
 _VALID_INNOVATION_DISTS = frozenset({"normal", "t"})
+_EGARCH_SIMULATION_SEED = 42
 
 _GARCH_CACHE_MAXSIZE = 256
 _GARCH_CACHE: "OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]]" = OrderedDict()
@@ -544,11 +545,20 @@ class VolatilityService:
                 )
 
             if norm_vol_model == "egarch" and horizon > 1:
+                # arch v8/v9 ignores `random_state` on the simulation branch and
+                # reads only the callable `rng`. Rebuild the fitted distribution
+                # class with a fixed seed and pass its parsed distribution
+                # parameters so both Normal (dp=[]) and Student-t (dp=[nu])
+                # preserve their fitted innovation law deterministically.
+                _, _, dist_params = res.model._parse_parameters(
+                    np.asarray(res.params, dtype=float)
+                )
+                seeded_dist = type(res.model.distribution)(seed=_EGARCH_SIMULATION_SEED)
                 forecasts = res.forecast(
                     horizon=horizon,
                     method="simulation",
                     simulations=500,
-                    random_state=42,
+                    rng=seeded_dist.simulate(dist_params),
                     reindex=False,
                 )
             else:
