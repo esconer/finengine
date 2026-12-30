@@ -279,6 +279,7 @@ async def get_risk_contribution(
             "universe_coverage": coverage,
             "data_status": _core._data_status(coverage, partial=len(port_ret) < _core.MIN_ANNUALIZE_DAYS),
             "latest_observation_date": _core._latest_observation_date(port_ret),
+            "as_of_semantics": "portfolio_return_series_end",
             "calculation_window": {"start": start, "end": end, "days": len(port_ret)},
             "excluded_assets": {
                 "volatility": sorted(volatility_excluded_assets),

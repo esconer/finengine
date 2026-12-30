@@ -136,6 +136,7 @@ async def run_optimization(
                 "weight_normalization": _core._weight_normalization_block({single_t: 1.0}),
                 "risk_free_rate": rf,
                 "latest_observation_date": _core._latest_observation_date(prices),
+                "as_of_semantics": "eod_close_series",
                 "history_window": _core._history_window(
                     start, end, measured_returns, price_frame=prices
                 ),
@@ -176,6 +177,7 @@ async def run_optimization(
                 "weight_normalization": _core._weight_normalization_block({}),
                 "risk_free_rate": rf,
                 "latest_observation_date": _core._latest_observation_date(returns_df),
+                "as_of_semantics": "portfolio_return_series_end",
                 "history_window": _core._history_window(start, end, returns_df),
                 "error": "Insufficient common return history for optimization",
             }
@@ -283,6 +285,7 @@ async def run_optimization(
             "weight_normalization": _core._weight_normalization_block(reported_recommended),
             "risk_free_rate": rf,
             "latest_observation_date": _core._latest_observation_date(returns_df),
+            "as_of_semantics": "portfolio_return_series_end",
             "history_window": _core._history_window(start, end, returns_df),
             "disclaimer": "Educational optimization output; not investment advice.",
         }

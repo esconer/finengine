@@ -40,6 +40,10 @@ async def get_india_institutional_flows(
                 "incomplete_dates": [flow.get("date") for flow in flows],
                 "data_status": "partial" if flows else "unavailable",
             }
+        flow_result.setdefault(
+            "as_of_semantics",
+            "latest_flow_session_date" if flow_result.get("as_of") else None,
+        )
         return {
             "lookback_days": lookback_days,
             **flow_result,
@@ -73,6 +77,7 @@ async def get_delivery_anomalies(
                 "message": "No tickers found",
                 "data_status": "unavailable",
                 "as_of": None,
+                "as_of_semantics": None,
             }
 
         from app.services.india_data_service import IndiaDataService
@@ -92,6 +97,10 @@ async def get_delivery_anomalies(
                 "data_status": "available" if delivery_result else "unavailable",
                 "as_of": None,
             }
+        delivery_result.setdefault(
+            "as_of_semantics",
+            "latest_delivery_session_date" if delivery_result.get("as_of") else None,
+        )
         return {
             "lookback_days": lookback_days,
             "sigma_threshold": sigma_threshold,

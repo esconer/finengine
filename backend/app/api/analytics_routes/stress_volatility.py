@@ -112,6 +112,7 @@ async def run_stress_test(
         adjustment = adjustment if isinstance(adjustment, Mapping) else {}
         stress_result["measurement_window"] = measured_window
         stress_result["latest_observation_date"] = _core._latest_observation_date(price_data)
+        stress_result["as_of_semantics"] = "eod_close_series"
         stress_result["volatility_adjustment_window"] = {
             "basis": "measured_annualized_volatility_over_this_frame",
             "min_observations": adjustment.get("min_observations"),
@@ -420,6 +421,7 @@ async def get_volatility_sizing(
         response["execution_normalization_rule"] = _core.WEIGHT_NORMALIZATION_RULE
         # Freshness is the newest delivered observation, never the requested end.
         response["latest_observation_date"] = _core._latest_observation_date(price_data)
+        response["as_of_semantics"] = "eod_close_series"
         response["history_window"] = _core._history_window(
             start, end, delivered_returns, price_frame=price_data
         )
@@ -577,6 +579,7 @@ async def get_volatility_cone(
                 coverage, partial=len(port_ret) < _core.MIN_ANNUALIZE_DAYS
             )
             cone_data["latest_observation_date"] = _core._latest_observation_date(port_ret)
+            cone_data["as_of_semantics"] = "portfolio_return_series_end"
         return cone_data
     except HTTPException:
         raise

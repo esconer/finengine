@@ -84,9 +84,19 @@ async def get_mutual_fund_aum(
             end=end,
             category=cleaned_cat,
         )
+        latest = records[-1] if records else None
+        as_of: Optional[str] = None
+        if isinstance(latest, dict):
+            for key in ("date", "month", "Date", "Month"):
+                val = latest.get(key)
+                if val is not None and str(val).strip():
+                    as_of = str(val).strip()
+                    break
         return {
             "count": len(records),
-            "latest": records[-1] if records else None,
+            "as_of": as_of,
+            "data_status": "available" if records else "empty",
+            "latest": latest,
             "records": records,
         }
     except HTTPException:

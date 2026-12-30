@@ -398,6 +398,7 @@ async def get_realized_risk(
             "warnings": warnings_list,
             "data_range": {"start": start, "end": end},
             "latest_observation_date": _core._latest_observation_date(price_data),
+            "as_of_semantics": "eod_close_series",
             "history_coverage": history_coverage,
             "methodology": "Real-time calculations using quantstats and statistical models"
         }
@@ -742,6 +743,7 @@ async def get_forecast_risk(
             "model_params": forecast_result.get("model_params", {"p": 1, "q": 1, "type": model}),
             "data_range": {"start": start, "end": end},
             "latest_observation_date": _core._latest_observation_date(price_data),
+            "as_of_semantics": "eod_close_series",
             "methodology": f"Volatility forecasting using {model} model with {horizon}-day horizon",
             "precision": _core._forecast_precision_block(
                 model=model,
@@ -1252,6 +1254,7 @@ async def get_analytics_summary(
             ),
             "last_updated": _core.datetime.now(timezone.utc).isoformat(),
             "latest_observation_date": _core._latest_observation_date(price_data),
+            "as_of_semantics": "eod_close_series",
             "portfolio_return_observations": covered_days,
             "instrument_risk": {
                 "basis": _core.FULL_HISTORY_BASIS,

@@ -309,6 +309,7 @@ async def get_factor_exposure(
             "adjusted_r_squared": factor_result.get("adjusted_r_squared"),
             "data_range": {"start": start, "end": end},
             "latest_observation_date": _core._latest_observation_date(price_data),
+            "as_of_semantics": "eod_close_series",
             "model_window": full_history.get("window"),
             "full_history": full_history,
             "history_coverage": history_coverage,
@@ -546,6 +547,7 @@ async def run_monte_carlo(
                 "explicit_initial_value" if request.initial_value is not None else "db_native_market_value"
             )
             result["latest_observation_date"] = _core._latest_observation_date(port_ret)
+            result["as_of_semantics"] = "portfolio_return_series_end"
             result["data_status"] = _core._data_status(
                 coverage, partial=len(port_ret) < _core.MIN_ANNUALIZE_DAYS
             )
