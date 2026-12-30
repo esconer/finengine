@@ -19,7 +19,6 @@ const nextConfig: NextConfig = {
       '@tanstack/react-table',
       '@tanstack/react-query',
       'jspdf',
-      'xlsx',
     ],
   },
   // API proxy for FastAPI backend — origin derived from the same env axios uses

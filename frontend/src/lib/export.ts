@@ -7,7 +7,6 @@ import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from 'recharts';
 import { jsPDF } from 'jspdf';
-import * as XLSX from 'xlsx';
 import { saveAs } from 'file-saver';
 import { formatCurrency } from './utils';
 import { CSVExporter, escapeCsvCell, rowsToCsv, downloadCsv, type CsvExportableData } from './exportCsv';
@@ -210,22 +209,65 @@ export class PDFExporter {
 }
 
 // Excel Export Utilities
+const EXCEL_MIME_TYPE =
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+function sanitizeSheetName(name: string, maxLength: number = 31): string {
+    const cleaned = name.replace(/[\\/?*[\]:]/g, ' ').trim() || 'Sheet';
+    return cleaned.substring(0, maxLength);
+}
+
+function appendJsonRows(
+    worksheet: import('exceljs').Worksheet,
+    rows: Record<string, any>[],
+    columns?: string[]
+): void {
+    if (!rows.length && (!columns || !columns.length)) {
+        return;
+    }
+    const headers =
+        columns && columns.length > 0
+            ? columns
+            : Object.keys(rows[0] ?? {});
+    worksheet.addRow(headers);
+    rows.forEach((row) => {
+        worksheet.addRow(headers.map((header) => row?.[header] ?? ''));
+    });
+}
+
+async function createWorkbook(): Promise<import('exceljs').Workbook> {
+    const excelJsModule = await import('exceljs');
+    const Workbook = excelJsModule.Workbook ?? excelJsModule.default?.Workbook;
+    if (!Workbook) {
+        throw new Error('Failed to load ExcelJS Workbook constructor.');
+    }
+    return new Workbook();
+}
+
+async function saveWorkbook(
+    workbook: import('exceljs').Workbook,
+    filename: string
+): Promise<void> {
+    const buffer = await workbook.xlsx.writeBuffer();
+    const bytes = buffer instanceof ArrayBuffer ? buffer : new Uint8Array(buffer);
+    const excelBlob = new Blob([bytes], { type: EXCEL_MIME_TYPE });
+    saveAs(excelBlob, `${filename}.xlsx`);
+}
+
 export class ExcelExporter {
-    static exportToExcel(data: ExportableData[], filename: string): void {
-        const workbook = XLSX.utils.book_new();
+    static async exportToExcel(data: ExportableData[], filename: string): Promise<void> {
+        const workbook = await createWorkbook();
 
-        data.forEach((sheetData, index) => {
-            const worksheet = XLSX.utils.json_to_sheet(sheetData.data, {
-                header: sheetData.columns
-            });
-
-            // Add sheet name
-            const sheetName = sheetData.title.substring(0, 31); // Excel sheet name limit
-            XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+        data.forEach((sheetData) => {
+            const sheetName = sanitizeSheetName(sheetData.title);
+            const worksheet = workbook.addWorksheet(sheetName);
+            appendJsonRows(worksheet, sheetData.data, sheetData.columns);
 
             // Add metadata sheet if available
             if (sheetData.metadata) {
-                const metadataSheet = XLSX.utils.json_to_sheet([
+                const metadataSheetName = `${sanitizeSheetName(sheetData.title, 22)}_metadata`;
+                const metadataSheet = workbook.addWorksheet(metadataSheetName);
+                const metadataRows = [
                     { key: 'title', value: sheetData.title },
                     { key: 'generatedAt', value: sheetData.metadata.generatedAt },
                     ...Object.entries(sheetData.metadata.filters || {}).map(([key, value]) => ({
@@ -236,24 +278,23 @@ export class ExcelExporter {
                         key: `summary_${key}`,
                         value: JSON.stringify(value)
                     }))
-                ]);
-                XLSX.utils.book_append_sheet(workbook, metadataSheet, `${sheetName}_metadata`);
+                ];
+                appendJsonRows(metadataSheet, metadataRows, ['key', 'value']);
             }
         });
 
-        const excelBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-        const excelBlob = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        saveAs(excelBlob, `${filename}.xlsx`);
+        await saveWorkbook(workbook, filename);
     }
 
-    static exportSingleSheet(data: any[], filename: string, sheetName: string = 'Data'): void {
-        const worksheet = XLSX.utils.json_to_sheet(data);
-        const workbook = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
-
-        const excelBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-        const excelBlob = new Blob([excelBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        saveAs(excelBlob, `${filename}.xlsx`);
+    static async exportSingleSheet(
+        data: any[],
+        filename: string,
+        sheetName: string = 'Data'
+    ): Promise<void> {
+        const workbook = await createWorkbook();
+        const worksheet = workbook.addWorksheet(sanitizeSheetName(sheetName));
+        appendJsonRows(worksheet, data);
+        await saveWorkbook(workbook, filename);
     }
 }
 
@@ -891,8 +932,8 @@ export class ExportService {
         pdf.save(filename);
     }
 
-    static exportExcel(data: ExportableData[], filename: string): void {
-        ExcelExporter.exportToExcel(data, filename);
+    static async exportExcel(data: ExportableData[], filename: string): Promise<void> {
+        await ExcelExporter.exportToExcel(data, filename);
     }
 
     static exportCSV(data: any[], filename: string): void {
