@@ -1709,6 +1709,101 @@ _DEMO_INDIAN_TRANSACTIONS = [
 ]
 
 
+_DEFAULT_GLOBAL_DATA_SERVICE = GlobalDataService
+_DEMO_HISTORY_BENCHMARK = "^NSEI"
+_DEMO_HISTORY_LOOKBACK_DAYS = 400
+_DEMO_HISTORY_BOOTSTRAP_TIMEOUT_S = 5.0
+
+
+async def _bootstrap_demo_history(
+    db: AsyncSession,
+    tickers: List[str],
+    *,
+    days: int = _DEMO_HISTORY_LOOKBACK_DAYS,
+    timeout_seconds: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Best-effort historical OHLCV warm-up for demo tickers and benchmark.
+
+    Never raises on network errors or timeouts so offline/unit-test environments
+    always complete cleanly.
+    """
+    import os
+
+    unique_tickers: List[str] = list(dict.fromkeys([*tickers, _DEMO_HISTORY_BENCHMARK]))
+    if os.getenv("FINENGINE_DISABLE_DEMO_HISTORY_BOOTSTRAP") == "1" or (
+        os.getenv("PYTEST_CURRENT_TEST")
+        and GlobalDataService is _DEFAULT_GLOBAL_DATA_SERVICE
+    ):
+        return {
+            "warmed": False,
+            "tickers_requested": len(unique_tickers),
+            "tickers_warmed": 0,
+            "lookback_days": days,
+            "skipped": "disabled_in_env",
+        }
+
+    effective_timeout = (
+        _DEMO_HISTORY_BOOTSTRAP_TIMEOUT_S
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    end_date = date.today()
+    start_date = end_date - timedelta(days=days)
+    start_str = start_date.isoformat()
+    end_str = end_date.isoformat()
+
+    try:
+        data_service = GlobalDataService(db).get_service()
+        results = await asyncio.wait_for(
+            asyncio.gather(
+                *(
+                    data_service.fetch_historical_data(ticker, start_str, end_str)
+                    for ticker in unique_tickers
+                ),
+                return_exceptions=True,
+            ),
+            timeout=effective_timeout,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "Demo history bootstrap timed out after %.2fs for %d tickers",
+            effective_timeout,
+            len(unique_tickers),
+        )
+        return {
+            "warmed": False,
+            "tickers_requested": len(unique_tickers),
+            "tickers_warmed": 0,
+            "lookback_days": days,
+            "timed_out": True,
+        }
+    except Exception as exc:
+        logger.warning("Demo history bootstrap failed: %s", type(exc).__name__)
+        return {
+            "warmed": False,
+            "tickers_requested": len(unique_tickers),
+            "tickers_warmed": 0,
+            "lookback_days": days,
+        }
+
+    warmed_count = 0
+    for ticker, res in zip(unique_tickers, results):
+        if isinstance(res, Exception):
+            logger.debug(
+                "Demo history bootstrap skipped %s: %s", ticker, type(res).__name__
+            )
+            continue
+        if res is not None and not getattr(res, "empty", True):
+            warmed_count += 1
+
+    return {
+        "warmed": warmed_count > 0,
+        "tickers_requested": len(unique_tickers),
+        "tickers_warmed": warmed_count,
+        "lookback_days": days,
+    }
+
+
 @router.post("/seed-demo")
 async def seed_demo_portfolio(
     replace: bool = Query(default=False, description="Replace existing positions and demo transactions"),
@@ -1782,11 +1877,17 @@ async def seed_demo_portfolio(
         await record_transaction(db, payload)
         txn_added += 1
     clear_service_memos()
+
+    demo_tickers = [item["ticker"] for item in _DEMO_INDIAN_POSITIONS]
+    history_status = await _bootstrap_demo_history(db, demo_tickers)
+
     return {
         "status": "seeded",
         "positions_added": pos_added,
         "transactions_added": txn_added,
         "currency": "INR",
+        "history_warmed": bool(history_status["warmed"]),
+        "history_bootstrap": history_status,
     }
 
 

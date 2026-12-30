@@ -53,6 +53,40 @@ class BackupRunRequest(BaseModel):
 # ---- Corporate Filings & Bulk/Block Deals ----------------------------------
 
 
+_FILING_KEY_FALLBACKS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("filing_timestamp", ("filing_timestamp", "FilingTimestamp", "date", "Date", "timestamp")),
+    ("company_name", ("company_name", "CompanyName", "company", "Company")),
+    ("scrip_code", ("scrip_code", "ScripCode", "scrip", "symbol")),
+    ("headline", ("headline", "Headline", "title", "Title", "subject")),
+    ("category", ("category", "Category")),
+    ("document_type", ("document_type", "DocumentType", "doc_type", "type")),
+    ("pdf_url", ("pdf_url", "PDFUrl", "pdfUrl", "url", "URL")),
+    ("news_id", ("news_id", "NewsId", "newsId", "id", "ID")),
+)
+
+
+def _normalize_filing_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a shallow copy of a filing row with canonical lowercase keys populated.
+
+    Preserves all original PascalCase/BSE keys intact for backward compatibility.
+    """
+    normalized: Dict[str, Any] = dict(item)
+    for canonical_key, candidates in _FILING_KEY_FALLBACKS:
+        resolved: Any = None
+        for key in candidates:
+            if key not in normalized:
+                continue
+            val = normalized[key]
+            if val is None:
+                continue
+            if isinstance(val, str) and not val.strip():
+                continue
+            resolved = val
+            break
+        normalized[canonical_key] = resolved
+    return normalized
+
+
 @router.get("/filings")
 async def list_corporate_filings(
     ticker: Optional[str] = Query(default=None, description="Optional stock ticker filter"),
@@ -61,10 +95,14 @@ async def list_corporate_filings(
 ) -> Dict[str, Any]:
     """Return corporate filings/announcements from local bfinance wire with offline fallback."""
     items = await service.get_corporate_filings_async(ticker=ticker, limit=limit)
+    normalized_items = [
+        _normalize_filing_item(item) if isinstance(item, dict) else item
+        for item in items
+    ]
     return {
         "ticker": ticker.strip().upper() if ticker and ticker.strip() else None,
-        "count": len(items),
-        "items": items,
+        "count": len(normalized_items),
+        "items": normalized_items,
     }
 
 
