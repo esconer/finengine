@@ -806,17 +806,19 @@ function AlertsTerminalInner() {
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800/80 max-h-[420px] overflow-y-auto">
                 {filings.map((item, idx) => {
-                  const filingDate = item.date ?? item.filing_date ?? item.published_at ?? 'N/A';
-                  const ticker = (item.ticker ?? item.symbol ?? 'N/A').toUpperCase();
-                  const headline = item.headline ?? item.subject ?? item.title ?? 'Untitled filing';
-                  const category = item.category ?? item.exchange ?? item.source ?? null;
+                  const raw = item as Record<string, any>;
+                  const rawTs = item.date ?? item.filing_date ?? item.published_at ?? raw.FilingTimestamp ?? null;
+                  const filingDate = typeof rawTs === 'string' && rawTs.length >= 10 ? rawTs.slice(0, 10) : (rawTs ?? 'N/A');
+                  const ticker = String(item.ticker ?? item.symbol ?? raw.CompanyName ?? raw.ScripCode ?? 'N/A').toUpperCase();
+                  const headline = item.headline ?? raw.Headline ?? item.subject ?? item.title ?? 'Untitled filing';
+                  const category = item.category ?? raw.Category ?? raw.DocumentType ?? item.exchange ?? item.source ?? null;
                   const safeLink = sanitizeHttpUrl(
-                    item.source_url ?? item.url ?? item.attachment_url
+                    item.source_url ?? item.url ?? item.attachment_url ?? raw.PDFUrl
                   );
 
                   return (
                     <div
-                      key={item.id ?? `${ticker}-${filingDate}-${idx}`}
+                      key={item.id ?? raw.NewsId ?? `${ticker}-${filingDate}-${idx}`}
                       className="px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                     >
                       <div className="min-w-0 space-y-1">

@@ -283,12 +283,19 @@ export default function MutualFundsPage() {
             .sort((a, b) => ((b.aum_cr ?? 0) - (a.aum_cr ?? 0)));
     }, [aumData]);
 
+    const isSummaryAumCategory = (cat: string) =>
+        /^(grand\s+total|total\b)/i.test(cat.trim()) || /\bsub\s*-?\s*total\b/i.test(cat);
+
     const computedTotalAumCr = useMemo<number | null>(() => {
         if (isFiniteNum(aumData?.total_aum_cr)) return aumData.total_aum_cr;
         if (latestAumRows.length === 0) return null;
+        const grandTotal = latestAumRows.find((r) => /^grand\s+total$/i.test(r.category.trim()));
+        if (grandTotal && isFiniteNum(grandTotal.aum_cr)) return grandTotal.aum_cr;
+        const leafRows = latestAumRows.filter((r) => !isSummaryAumCategory(r.category));
+        const targetRows = leafRows.length > 0 ? leafRows : latestAumRows;
         let sum = 0;
         let hasAny = false;
-        for (const row of latestAumRows) {
+        for (const row of targetRows) {
             if (isFiniteNum(row.aum_cr)) {
                 sum += row.aum_cr;
                 hasAny = true;
@@ -300,9 +307,13 @@ export default function MutualFundsPage() {
     const computedTotalNetFlowCr = useMemo<number | null>(() => {
         if (isFiniteNum(aumData?.total_net_flow_cr)) return aumData.total_net_flow_cr;
         if (latestAumRows.length === 0) return null;
+        const grandTotal = latestAumRows.find((r) => /^grand\s+total$/i.test(r.category.trim()));
+        if (grandTotal && isFiniteNum(grandTotal.net_flow_cr)) return grandTotal.net_flow_cr;
+        const leafRows = latestAumRows.filter((r) => !isSummaryAumCategory(r.category));
+        const targetRows = leafRows.length > 0 ? leafRows : latestAumRows;
         let sum = 0;
         let hasAny = false;
-        for (const row of latestAumRows) {
+        for (const row of targetRows) {
             if (isFiniteNum(row.net_flow_cr)) {
                 sum += row.net_flow_cr;
                 hasAny = true;

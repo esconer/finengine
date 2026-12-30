@@ -755,7 +755,7 @@ export default function TearSheetPage() {
                 icon={TrendingUp}
                 loading={loading}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={openExplainer('total_return')} />
               </div>
             </div>
@@ -767,7 +767,7 @@ export default function TearSheetPage() {
                 icon={Activity}
                 loading={loading}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={openExplainer('cagr')} />
               </div>
             </div>
@@ -780,7 +780,7 @@ export default function TearSheetPage() {
                 loading={loading}
                 helpKey="sharpe_ratio"
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={openExplainer('sharpe_ratio')} />
               </div>
             </div>
@@ -793,7 +793,7 @@ export default function TearSheetPage() {
                 loading={loading}
                 helpKey="max_drawdown"
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={openExplainer('max_drawdown')} />
               </div>
             </div>

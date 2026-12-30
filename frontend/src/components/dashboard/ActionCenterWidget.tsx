@@ -343,7 +343,14 @@ export function ActionCenterWidget({ className }: ActionCenterWidgetProps) {
 
                   <div className="flex sm:flex-col items-center sm:items-end justify-between gap-1 shrink-0 tabular-nums">
                     <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      {formatCurrency(Math.abs(ticket.delta_inr), 'INR')}
+                      {formatCurrency(
+                        ticket.recommended_shares != null &&
+                          ticket.recommended_shares > 0 &&
+                          ticket.current_price_inr != null
+                          ? Math.round(ticket.recommended_shares * ticket.current_price_inr * 100) / 100
+                          : Math.abs(ticket.delta_inr),
+                        'INR'
+                      )}
                     </span>
                     <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                       {formatShares(ticket.recommended_shares)}

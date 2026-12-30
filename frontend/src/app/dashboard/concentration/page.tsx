@@ -817,7 +817,7 @@ export default function ConcentrationPage() {
             icon={Target}
             loading={loading}
           />
-          <div className="absolute top-3 right-3 z-10">
+          <div className="absolute bottom-3 right-3 z-10">
             <HelpBtn itemKey="largest_position" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -829,7 +829,7 @@ export default function ConcentrationPage() {
             icon={BarChart3}
             loading={loading}
           />
-          <div className="absolute top-3 right-3 z-10">
+          <div className="absolute bottom-3 right-3 z-10">
             <HelpBtn itemKey="top_3_holdings" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -842,7 +842,7 @@ export default function ConcentrationPage() {
             loading={loading}
             helpKey="hhi_concentration"
           />
-          <div className="absolute top-3 right-3 z-10">
+          <div className="absolute bottom-3 right-3 z-10">
             <HelpBtn itemKey="herfindahl_index" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -854,7 +854,7 @@ export default function ConcentrationPage() {
             icon={TrendingUp}
             loading={loading}
           />
-          <div className="absolute top-3 right-3 z-10">
+          <div className="absolute bottom-3 right-3 z-10">
             <HelpBtn itemKey="effective_positions" onOpen={setActiveExplainer} />
           </div>
         </div>

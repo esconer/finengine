@@ -859,7 +859,7 @@ export default function LiquidityPage() {
               loading={loading}
               helpKey="adv_liquidity"
             />
-            <div className="absolute top-4 right-4 z-10">
+            <div className="absolute bottom-4 right-4 z-10">
               <HelpBtn onClick={() => setActiveExplainer('overall_score')} />
             </div>
           </div>
@@ -871,7 +871,7 @@ export default function LiquidityPage() {
               icon={Clock}
               loading={loading}
             />
-            <div className="absolute top-4 right-4 z-10">
+            <div className="absolute bottom-4 right-4 z-10">
               <HelpBtn onClick={() => setActiveExplainer('days_to_liquidate')} />
             </div>
           </div>
@@ -883,7 +883,7 @@ export default function LiquidityPage() {
               icon={AlertTriangle}
               loading={loading}
             />
-            <div className="absolute top-4 right-4 z-10">
+            <div className="absolute bottom-4 right-4 z-10">
               <HelpBtn onClick={() => setActiveExplainer('liquidity_risk_level')} />
             </div>
           </div>
@@ -897,7 +897,7 @@ export default function LiquidityPage() {
               icon={TrendingDown}
               loading={loading}
             />
-            <div className="absolute top-4 right-4 z-10">
+            <div className="absolute bottom-4 right-4 z-10">
               <HelpBtn onClick={() => setActiveExplainer('high_liquidity_positions')} />
             </div>
           </div>

@@ -1782,7 +1782,7 @@ export default function VolatilitySizingPage() {
             icon={Target}
             loading={loading}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('target_volatility')} />
           </div>
         </div>
@@ -1799,7 +1799,7 @@ export default function VolatilitySizingPage() {
               ? 'EWMA conditional estimate (RiskMetrics λ=0.94) · 252d window — current vol for sizing; differs from Forecast Risk (forward projection) & Realized Risk (trailing realized)'
               : `${selectedModel} conditional estimate · 252d window — current vol for sizing; differs from Forecast Risk (forward projection) & Realized Risk (trailing realized)`}
           </p>
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('estimated_portfolio_vol')} />
           </div>
         </div>
@@ -1811,7 +1811,7 @@ export default function VolatilitySizingPage() {
             icon={TrendingUp}
             loading={loading}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('model_selector')} />
           </div>
         </div>
@@ -1823,7 +1823,7 @@ export default function VolatilitySizingPage() {
             icon={Zap}
             loading={loading}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn onClick={() => setActiveExplainer('total_positions')} />
           </div>
         </div>

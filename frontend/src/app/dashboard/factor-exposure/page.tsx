@@ -659,9 +659,9 @@ export default function FactorExposurePage() {
           <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
           <div className="text-xs text-amber-900 dark:text-amber-200">
             <span className="font-bold">Data Quality Notice:</span>{' '}
-            {limitedHistoryCount} instrument (
+            {limitedHistoryCount} {limitedHistoryCount === 1 ? 'instrument' : 'instruments'} (
             {limitedPositions.map((p) => p.ticker).join(', ')}
-            ) has fewer than 30 trading days of historical price history on the exchange feed. Univariate Beta and Alpha regression estimates for these newly listed tickers may be constrained.
+            ) {limitedHistoryCount === 1 ? 'has' : 'have'} fewer than 30 trading days of historical price history on the exchange feed. Univariate Beta and Alpha regression estimates for these newly listed tickers may be constrained.
           </div>
         </div>
       )}
@@ -698,7 +698,7 @@ export default function FactorExposurePage() {
             loading={loading}
             helpKey="factor_beta"
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="market_beta" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -710,7 +710,7 @@ export default function FactorExposurePage() {
             icon={TrendingUp}
             loading={loading}
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="jensens_alpha" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -722,7 +722,7 @@ export default function FactorExposurePage() {
             icon={BarChart3}
             loading={loading}
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="r_squared" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -742,7 +742,7 @@ export default function FactorExposurePage() {
             icon={Settings}
             loading={loading}
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="model_fit_quality" onOpen={setActiveExplainer} />
           </div>
         </div>

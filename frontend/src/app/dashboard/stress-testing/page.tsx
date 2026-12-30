@@ -1228,7 +1228,7 @@ export default function StressTestingPage() {
             loading={loading && stressTestResults.length === 0}
             helpKey="stress_impact"
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="worst_case" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -1240,7 +1240,7 @@ export default function StressTestingPage() {
             icon={TrendingDown}
             loading={loading && stressTestResults.length === 0}
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="best_case" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -1252,7 +1252,7 @@ export default function StressTestingPage() {
             icon={Activity}
             loading={loading && stressTestResults.length === 0}
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="avg_impact" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -1264,7 +1264,7 @@ export default function StressTestingPage() {
             icon={TestTube}
             loading={loading}
           />
-          <div className="absolute top-4 right-4">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn itemKey="scenarios_tested" onOpen={setActiveExplainer} />
           </div>
         </div>

@@ -622,7 +622,7 @@ export default function RegimePage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="relative group">
               <MetricCard title="Current Regime" value={current.label} icon={Radar} helpKey="hmm_regime" />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('current_regime')} />
               </div>
             </div>
@@ -633,7 +633,7 @@ export default function RegimePage() {
                 value={`${data.stability_pct.toFixed(1)}%`}
                 icon={Gauge}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('stability')} />
               </div>
             </div>
@@ -644,7 +644,7 @@ export default function RegimePage() {
                 value={currentState ? fmtPct(currentState.ann_vol) : 'N/A'}
                 icon={Waves}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('benchmark_vol')} />
               </div>
             </div>
@@ -655,7 +655,7 @@ export default function RegimePage() {
                 value={currentState ? `${currentState.historical_days_pct.toFixed(0)}%` : 'N/A'}
                 icon={CalendarRange}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('days_in_regime')} />
               </div>
             </div>

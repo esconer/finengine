@@ -807,7 +807,7 @@ export default function ForecastRiskPage() {
             loading={loading}
             helpKey="var_95"
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn explainerKey="var" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -819,7 +819,7 @@ export default function ForecastRiskPage() {
             icon={Calculator}
             loading={loading}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn explainerKey="cvar" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -834,7 +834,7 @@ export default function ForecastRiskPage() {
           <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
             {selectedModel} forward projection · {forecastHorizon}d horizon — differs from Volatility Sizing (current conditional) &amp; Realized Risk (trailing realized) by model + window
           </p>
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn explainerKey="volatility" onOpen={setActiveExplainer} />
           </div>
         </div>
@@ -854,7 +854,7 @@ export default function ForecastRiskPage() {
             icon={Target}
             loading={loading}
           />
-          <div className="absolute top-4 right-4 z-10">
+          <div className="absolute bottom-4 right-4 z-10">
             <HelpBtn explainerKey="confidence" onOpen={setActiveExplainer} />
           </div>
         </div>

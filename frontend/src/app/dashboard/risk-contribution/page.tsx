@@ -589,7 +589,7 @@ export default function RiskContributionPage() {
                 value={fmtPct(data.portfolio_volatility_annualized)}
                 icon={Activity}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('portfolio_volatility')} />
               </div>
             </div>
@@ -600,7 +600,7 @@ export default function RiskContributionPage() {
                 value={fmtPct(data.portfolio_var_95_daily)}
                 icon={Crosshair}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('var_95')} />
               </div>
             </div>
@@ -615,7 +615,7 @@ export default function RiskContributionPage() {
                 }
                 icon={Layers}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('cvar_95')} />
               </div>
             </div>
@@ -626,7 +626,7 @@ export default function RiskContributionPage() {
                 value={topDriver ? `${topDriver[0]} · ${(topDriver[1] * 100).toFixed(1)}%` : 'N/A'}
                 icon={BarChart3}
               />
-              <div className="absolute top-4 right-4 z-10">
+              <div className="absolute bottom-4 right-4 z-10">
                 <HelpBtn onClick={() => setActiveExplainer('top_risk_driver')} />
               </div>
             </div>
