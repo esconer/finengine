@@ -360,7 +360,7 @@ interface TearSheetData {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 export default function TearSheetPage() {
-  const isProMode = typeof useUIStore === 'function' ? useUIStore((s) => s?.experienceMode) === 'pro' : (useUIStore as { getState?: () => { experienceMode?: string } })?.getState?.()?.experienceMode === 'pro';
+  const isProMode = useUIStore((s) => s?.experienceMode) === 'pro';
   const [data, setData] = useState<TearSheetData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

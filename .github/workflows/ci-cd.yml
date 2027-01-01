@@ -218,6 +218,9 @@ jobs:
   # Security Scanning
   security:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
     - name: Checkout code
       uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -247,6 +250,7 @@ jobs:
     # `production-images` needs it, nothing published. Verified: the SHA below
     # is the commit `refs/tags/v3.1.5` in actions/dependency-review-action.
     - name: Run dependency check
+      if: github.event_name == 'pull_request'
       uses: actions/dependency-review-action@c74b580d73376b7750d3d2a50bfb8adc2c937507 # v3.1.5
 
   # Integration Tests
@@ -329,8 +333,21 @@ jobs:
         docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
         echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
 
-    - name: Notify image publish status
+    - name: Check Slack webhook configuration
+      id: check_slack
       if: always()
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+      run: |
+        if [ -n "$SLACK_WEBHOOK_URL" ]; then
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+          echo "SLACK_WEBHOOK secret not configured; skipping Slack notification."
+        fi
+
+    - name: Notify image publish status
+      if: always() && steps.check_slack.outputs.configured == 'true'
       uses: 8398a7/action-slack@77eaa4f1c608a7d68b38af4e3f739dcd8cba273e # v3.19.0
       with:
         status: ${{ job.status }}
@@ -347,7 +364,20 @@ jobs:
     needs: [production-images]
     if: failure()
     steps:
+    - name: Check Slack webhook configuration
+      id: check_slack
+      env:
+        SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK }}
+      run: |
+        if [ -n "$SLACK_WEBHOOK_URL" ]; then
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "configured=false" >> "$GITHUB_OUTPUT"
+          echo "SLACK_WEBHOOK secret not configured; skipping failure notification."
+        fi
+
     - name: Notify failure
+      if: steps.check_slack.outputs.configured == 'true'
       uses: 8398a7/action-slack@77eaa4f1c608a7d68b38af4e3f739dcd8cba273e # v3.19.0
       with:
         status: failure

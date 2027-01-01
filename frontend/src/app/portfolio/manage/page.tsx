@@ -117,7 +117,7 @@ export default function PortfolioManagePage() {
     const [actionMessage, setActionMessage] = useState<string | null>(null);
     const [currency, setCurrency] = useState<Currency>('INR');
     const { setPortfolioSnapshot, setPositionCount } = usePortfolioStore();
-    const uiState = typeof useUIStore === 'function' ? useUIStore() : undefined;
+    const uiState = useUIStore();
     const isSimpleMode = uiState?.experienceMode === 'simple';
     const [showForecastCols, setShowForecastCols] = useState(false);
     const showForecast = !isSimpleMode || showForecastCols;

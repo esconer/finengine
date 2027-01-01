@@ -71,7 +71,13 @@ vi.mock('@/lib/api', () => ({
 }));
 
 vi.mock('@/lib/store', () => ({
-  useUIStore: { getState: () => ({ updateLastUpdated: updateLastUpdatedMock }) },
+  useUIStore: Object.assign(
+    (selector?: (s: { experienceMode: string; updateLastUpdated: () => void }) => unknown) => {
+      const uiState = { experienceMode: 'simple', updateLastUpdated: updateLastUpdatedMock };
+      return selector ? selector(uiState) : uiState;
+    },
+    { getState: () => ({ updateLastUpdated: updateLastUpdatedMock }) },
+  ),
 }));
 
 describe('TearSheetPage — Phase 3 full-history headlines', () => {
