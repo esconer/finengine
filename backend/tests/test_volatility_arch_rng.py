@@ -9,7 +9,7 @@ from arch.univariate.base import ARCHModelResult
 from app.services.volatility_service import VolatilityService, clear_garch_cache
 
 
-def _sample_returns(seed: int = 7, size: int = 300) -> np.ndarray:
+def _sample_returns(seed: int = 42, size: int = 300) -> np.ndarray:
     rng = np.random.default_rng(seed)
     return rng.standard_t(df=6, size=size) * 0.012
 

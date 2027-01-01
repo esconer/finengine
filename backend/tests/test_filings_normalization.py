@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd

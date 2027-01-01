@@ -597,9 +597,15 @@ class VolatilityService:
                 persistence = float(beta_sum)
             else:
                 persistence = float(alpha_sum + beta_sum)
-            if not np.isfinite(persistence) or persistence >= 1.0:
+            is_non_stationary = (
+                not np.isfinite(persistence)
+                or (abs(persistence) >= 1.0 if norm_vol_model == "egarch" else persistence >= 1.0)
+            )
+            if is_non_stationary:
                 raise ValueError(
-                    f"{model_label} fit is non-stationary (persistence={persistence:.6f} >= 1.0)"
+                    f"{model_label} fit is non-stationary (persistence={persistence:.6f}, |persistence| >= 1.0)"
+                    if norm_vol_model == "egarch"
+                    else f"{model_label} fit is non-stationary (persistence={persistence:.6f} >= 1.0)"
                 )
 
             params: Dict[str, Any] = {
