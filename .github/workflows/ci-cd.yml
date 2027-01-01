@@ -280,6 +280,7 @@ jobs:
         trap cleanup EXIT
         docker compose -f docker-compose.yml up -d --build --wait
         python backend/tests/integration/test_compose_services.py
+        mkdir -p /tmp/pw-smoke
         bun add --no-save --cwd /tmp/pw-smoke playwright
         /tmp/pw-smoke/node_modules/.bin/playwright install --with-deps chromium
         NODE_PATH=/tmp/pw-smoke/node_modules node scripts/e2e_smoke.mjs
