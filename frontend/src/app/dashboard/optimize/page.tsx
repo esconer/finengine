@@ -77,6 +77,7 @@ interface TradesRequiredBasis {
 }
 
 interface OptimizeResult {
+  as_of_semantics?: string | null;
   strategy: string;
   weights: Record<string, number>;
   expected_annual_return: number | null;
@@ -702,6 +703,7 @@ export default function OptimizePage() {
       <SectionProvenance
         section="Optimizer"
         asOf={result?.latest_observation_date ?? null}
+        asOfSemantics={result?.as_of_semantics ?? null}
         coverage={sectionCoverage(result?.universe_coverage)}
         warnings={result?.warnings ?? null}
       />

@@ -455,6 +455,7 @@ export default function RealizedRiskPage() {
       <SectionProvenance
         section="Realized risk"
         asOf={realizedRisk?.latest_observation_date ?? null}
+        asOfSemantics={realizedRisk?.as_of_semantics ?? null}
         coverage={sectionCoverage(realizedRisk?.universe_coverage)}
       />
 

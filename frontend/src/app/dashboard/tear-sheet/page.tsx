@@ -330,6 +330,7 @@ function HelpBtn({
 }
 
 interface TearSheetData {
+  as_of_semantics?: string | null;
   window: { start: string; end: string };
   holdings: Record<string, number>;
   metrics: Record<string, number | null>;
@@ -699,6 +700,7 @@ export default function TearSheetPage() {
       <SectionProvenance
         section="Tear-sheet"
         asOf={data?.latest_observation_date ?? null}
+        asOfSemantics={data?.as_of_semantics ?? null}
         coverage={sectionCoverage(data?.universe_coverage)}
         warnings={data?.warnings ?? null}
       />

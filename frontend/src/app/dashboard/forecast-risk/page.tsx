@@ -336,6 +336,7 @@ type ForecastPositionRow = {
 };
 
 interface ForecastData {
+  as_of_semantics?: string | null;
   model: string;
   horizon: number;
   portfolio: {
@@ -739,6 +740,7 @@ export default function ForecastRiskPage() {
       <SectionProvenance
         section="Forecast risk"
         asOf={forecastData?.latest_observation_date ?? null}
+        asOfSemantics={forecastData?.as_of_semantics ?? null}
         coverage={sectionCoverage(forecastData?.universe_coverage)}
         warnings={forecastData?.warnings ?? null}
       />

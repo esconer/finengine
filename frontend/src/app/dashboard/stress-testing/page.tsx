@@ -118,6 +118,7 @@ interface StressDisclosures {
 }
 
 interface StressTestResult extends StressDisclosures {
+  as_of_semantics?: string | null;
   scenario: string;
   scenario_description?: string;
   max_drawdown: number | null;
@@ -1055,6 +1056,7 @@ export default function StressTestingPage() {
       <SectionProvenance
         section={`Stress testing — ${activeScenarioName}`}
         asOf={activeResult?.latest_observation_date ?? null}
+        asOfSemantics={activeResult?.as_of_semantics ?? null}
         coverage={sectionCoverage(activeResult?.universe_coverage)}
         warnings={activeResult?.warnings ?? null}
       />

@@ -288,6 +288,7 @@ interface FactorPositionRow {
 }
 
 interface FactorData {
+  as_of_semantics?: string | null;
   portfolio: {
     alpha?: number | null;
     annualized_alpha?: number | null;
@@ -627,6 +628,7 @@ export default function FactorExposurePage() {
       <SectionProvenance
         section="Factor exposure"
         asOf={factorData?.latest_observation_date ?? null}
+        asOfSemantics={factorData?.as_of_semantics ?? null}
         coverage={sectionCoverage(factorData?.universe_coverage)}
         warnings={factorData?.warnings ?? null}
       />

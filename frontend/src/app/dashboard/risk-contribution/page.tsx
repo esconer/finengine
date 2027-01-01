@@ -301,6 +301,7 @@ function ContributionBars({
  * provenance line reads them; nothing below reinterprets a metric.
  */
 type RiskContributionProvenance = RiskContributionResponse & {
+  as_of_semantics?: string | null;
   /** Newest delivered observation the decomposition was measured on. */
   latest_observation_date?: string | null;
   warnings?: string[] | null;
@@ -544,6 +545,7 @@ export default function RiskContributionPage() {
       <SectionProvenance
         section="Risk contribution"
         asOf={data?.latest_observation_date ?? null}
+        asOfSemantics={data?.as_of_semantics ?? null}
         coverage={sectionCoverage(data?.universe_coverage)}
         warnings={data?.warnings ?? null}
       />

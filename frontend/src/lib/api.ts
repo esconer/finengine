@@ -296,6 +296,7 @@ export interface RealizedRiskWarning {
 }
 
 export interface RealizedRiskEnvelope {
+  as_of_semantics?: string | null;
   portfolio: RealizedRiskPortfolioBlock;
   positions: Record<string, RealizedRiskPositionRow>;
   instrument_risk: {

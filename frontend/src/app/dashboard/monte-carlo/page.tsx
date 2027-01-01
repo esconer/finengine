@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 
 interface MonteCarloResult {
+  as_of_semantics?: string | null;
   method: string;
   initial_value: number;
   target_value: number;
@@ -670,6 +671,7 @@ export default function MonteCarloPage() {
       <SectionProvenance
         section="Goal probability"
         asOf={result?.latest_observation_date ?? null}
+        asOfSemantics={result?.as_of_semantics ?? null}
         coverage={sectionCoverage(result?.universe_coverage)}
         warnings={result?.warnings ?? null}
       />
